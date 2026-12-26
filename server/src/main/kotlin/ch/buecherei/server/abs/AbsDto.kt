@@ -17,6 +17,9 @@ data class AbsBenutzer(
 )
 
 @Serializable
+data class AbsMe(val mediaProgress: List<AbsFortschritt> = emptyList())
+
+@Serializable
 data class AbsBibliotheken(val libraries: List<AbsBibliothek>)
 
 @Serializable

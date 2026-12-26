@@ -8,6 +8,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -63,6 +64,7 @@ class AbsClientTest {
                     assertEquals("0", req.url.parameters["limit"])
                     antwort("items.json")
                 }
+                "/api/me" -> antwort("me.json")
                 else -> respond("", HttpStatusCode.NotFound)
             }
         }
@@ -97,8 +99,28 @@ class AbsClientTest {
 
     @Test
     fun inArbeitLiestItems() = runTest {
-        val abs = client { antwort("in-progress.json") }
-        assertEquals(listOf("li_cbr"), abs.inArbeit("TEST-TOKEN").map { it.id })
+        val abs = client { req ->
+            if (req.url.encodedPath == "/api/me") antwort("me.json") else antwort("in-progress.json")
+        }
+        val liste = abs.inArbeit("TEST-TOKEN")
+        assertEquals(listOf("li_cbr"), liste.map { it.id })
+        assertEquals(0.37, liste.single().fortschritt)
+    }
+
+    @Test
+    fun listeHatFortschritt() = runTest {
+        val abs = client { req ->
+            when (req.url.encodedPath) {
+                "/api/libraries" -> antwort("libraries.json")
+                "/api/libraries/lib_buecher/items" -> antwort("items.json")
+                "/api/me" -> antwort("me.json")
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+        val liste = abs.buecher("TEST-TOKEN")
+        // ebookProgress > 0 gewinnt, sonst progress
+        assertEquals(0.37, liste.single { it.id == "li_cbr" }.fortschritt)
+        assertEquals(0.5, liste.single { it.id == "li_hoerbuch" }.fortschritt)
     }
 
     @Test
@@ -143,14 +165,26 @@ class AbsClientTest {
     }
 
     @Test
-    fun ebookReichtRangeDurch() = runTest {
+    fun ebookReichtRangeDurchUndGibt206AnBlock() = runTest {
         var range: String? = null
         val abs = client { req ->
             range = req.headers[HttpHeaders.Range]
-            respond("x", HttpStatusCode.PartialContent)
+            respond("xyz", HttpStatusCode.PartialContent)
         }
-        abs.ebook("TEST-TOKEN", "li_cbr", "bytes=0-9")
+        val status = abs.ebook("TEST-TOKEN", "li_cbr", "bytes=0-9") { it.status }
         assertEquals("bytes=0-9", range)
+        assertEquals(HttpStatusCode.PartialContent, status)
+    }
+
+    @Test
+    fun coverStreamtUndFehlerRuftBlockNichtAuf() = runTest {
+        val ok = client { respond("bild", HttpStatusCode.OK) }
+        assertEquals("bild", ok.cover("TEST-TOKEN", "li_cbr") { it.bodyAsText() })
+        val kaputt = client { respond("", HttpStatusCode.NotFound) }
+        var aufgerufen = false
+        val e = assertFailsWith<AbsFehler> { kaputt.cover("TEST-TOKEN", "li_cbr") { aufgerufen = true } }
+        assertEquals(404, e.status)
+        assertEquals(false, aufgerufen)
     }
 
     @Test

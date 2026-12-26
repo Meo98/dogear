@@ -18,6 +18,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -63,20 +64,32 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
 
     suspend fun buecher(token: String): List<BuchKurz> {
         val bibliotheken = api(token, "/api/libraries").body<AbsBibliotheken>().libraries
+        val anteile = fortschrittProItem(token)
         return bibliotheken.filter { it.mediaType == "book" }.flatMap { bib ->
             api(token, "/api/libraries/${bib.id}/items?sort=addedAt&desc=1&limit=0")
-                .body<AbsItemListe>().results.map { it.zuKurz() }
+                .body<AbsItemListe>().results.map { it.zuKurz(anteile[it.id]) }
         }
     }
 
-    suspend fun inArbeit(token: String): List<BuchKurz> =
-        api(token, "/api/me/items-in-progress").body<AbsInArbeit>().libraryItems.map { it.zuKurz() }
+    suspend fun inArbeit(token: String): List<BuchKurz> {
+        val anteile = fortschrittProItem(token)
+        return api(token, "/api/me/items-in-progress").body<AbsInArbeit>().libraryItems
+            .map { it.zuKurz(anteile[it.id]) }
+    }
+
+    /** Ein Aufruf `GET /api/me`: Fortschritt je libraryItemId (ebookProgress, wenn > 0, sonst progress). */
+    private suspend fun fortschrittProItem(token: String): Map<String, Double> =
+        api(token, "/api/me").body<AbsMe>().mediaProgress
+            .mapNotNull { mp ->
+                val id = mp.libraryItemId ?: return@mapNotNull null
+                id to (mp.ebookProgress?.takeIf { it > 0 } ?: mp.progress)
+            }.toMap()
 
     suspend fun buch(token: String, id: String): BuchDetail {
         val item = api(token, "/api/items/$id?expanded=1").body<AbsItem>()
         val meta = item.media.metadata
         return BuchDetail(
-            kurz = item.zuKurz(),
+            kurz = item.zuKurz(fortschritt(token, id)?.anteil),
             beschreibung = meta.descriptionPlain ?: meta.description,
             seiten = null,
             dauerSekunden = item.media.duration?.takeIf { it > 0 },
@@ -115,10 +128,24 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
         }.geprueft()
     }
 
-    suspend fun cover(token: String, id: String): HttpResponse = api(token, "/api/items/$id/cover")
+    /** Streamt das Cover: [block] liest den Body, solange die Verbindung offen ist. */
+    suspend fun <T> cover(token: String, id: String, block: suspend (HttpResponse) -> T): T =
+        streamen(token, "/api/items/$id/cover", null, block)
 
-    suspend fun ebook(token: String, id: String, range: String?): HttpResponse =
-        api(token, "/api/items/$id/ebook") { if (range != null) header(HttpHeaders.Range, range) }
+    /** Streamt die E-Book-Datei; `Range` wird durchgereicht, 206 geht an [block]. */
+    suspend fun <T> ebook(token: String, id: String, range: String?, block: suspend (HttpResponse) -> T): T =
+        streamen(token, "/api/items/$id/ebook", range, block)
+
+    private suspend fun <T> streamen(
+        token: String,
+        pfad: String,
+        range: String?,
+        block: suspend (HttpResponse) -> T,
+    ): T =
+        http.prepareGet("$basis$pfad") {
+            bearerAuth(token)
+            if (range != null) header(HttpHeaders.Range, range)
+        }.execute { antwort -> block(antwort.geprueft()) }
 
     private suspend fun api(
         token: String,
@@ -135,7 +162,7 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
         return this
     }
 
-    private fun AbsItem.zuKurz(): BuchKurz {
+    private fun AbsItem.zuKurz(fortschritt: Double?): BuchKurz {
         val m = media
         val format = when {
             m.ebookFormat != null -> BuchFormat.ausEndung(m.ebookFormat)
@@ -149,7 +176,7 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             reihe = m.metadata.seriesName?.takeIf { it.isNotBlank() },
             format = format,
             hinzugefuegt = addedAt,
-            fortschritt = null,
+            fortschritt = fortschritt,
         )
     }
 }
