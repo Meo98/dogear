@@ -28,6 +28,7 @@ import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.flow.first
 import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 
 sealed class ApiFehler(meldung: String) : Exception(meldung) {
     object AnmeldungAbgelaufen : ApiFehler("Anmeldung abgelaufen")
@@ -57,19 +58,19 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
         if (antwort.status == HttpStatusCode.Unauthorized) {
             throw ApiFehler.Server(meldung(antwort) ?: "Benutzername oder Passwort falsch")
         }
-        return pruefen(antwort).body()
+        return lesen(pruefen(antwort))
     }
 
     suspend fun bibliothek(typ: String? = null): List<BuchKurz> =
-        angemeldet("/api/bibliothek" + if (typ != null) "?typ=$typ" else "").body()
+        lesen(angemeldet("/api/bibliothek" + if (typ != null) "?typ=$typ" else ""))
 
-    suspend fun weiter(): List<BuchKurz> = angemeldet("/api/weiter").body()
+    suspend fun weiter(): List<BuchKurz> = lesen(angemeldet("/api/weiter"))
 
-    suspend fun buch(id: String): BuchDetail = angemeldet("/api/buch/$id").body()
+    suspend fun buch(id: String): BuchDetail = lesen(angemeldet("/api/buch/$id"))
 
     suspend fun fortschritt(id: String): Fortschritt? {
         val antwort = angemeldet("/api/buch/$id/fortschritt")
-        return if (antwort.status == HttpStatusCode.NoContent) null else antwort.body()
+        return if (antwort.status == HttpStatusCode.NoContent) null else lesen(antwort)
     }
 
     suspend fun fortschrittSetzen(id: String, f: FortschrittSetzen) {
@@ -79,7 +80,7 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
         }
     }
 
-    suspend fun comicInhalt(id: String): ComicInhalt = angemeldet("/api/buch/$id/comic").body()
+    suspend fun comicInhalt(id: String): ComicInhalt = lesen(angemeldet("/api/buch/$id/comic"))
 
     suspend fun seitenUrl(id: String, index: Int, groesse: String = "gross"): String =
         "${serverUrl()}/api/buch/$id/comic/seite/$index?groesse=$groesse"
@@ -96,7 +97,16 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
 
     private suspend fun serverUrl(): String = basis(zustand().serverUrl)
 
-    private fun basis(url: String) = url.trim().trimEnd('/')
+    /** Server-Adresse bereinigen; ohne http(s)://Host wäre jede Anfrage sinnlos. */
+    private fun basis(url: String): String {
+        val u = url.trim().trimEnd('/')
+        if (!ADRESSE.matches(u)) throw ApiFehler.Server("Adresse ungültig")
+        return u
+    }
+
+    private companion object {
+        val ADRESSE = Regex("^https?://[^/\\s]+(/\\S*)?$", RegexOption.IGNORE_CASE)
+    }
 
     private suspend fun angemeldet(
         pfad: String,
@@ -122,8 +132,26 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
     private suspend fun aufruf(block: suspend () -> HttpResponse): HttpResponse =
         try {
             block()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             throw ApiFehler.NichtErreichbar
+        } catch (e: IllegalArgumentException) {
+            // Ktor: URL ohne Schema o. ä. (URLParserException ist eine IllegalStateException)
+            throw ApiFehler.Server("Adresse ungültig")
+        } catch (e: IllegalStateException) {
+            throw ApiFehler.Server("Adresse ungültig")
+        }
+
+    /** Antwort-Body lesen; HTML oder kaputtes JSON wird zu einem Fehler statt zum Absturz. */
+    private suspend inline fun <reified T> lesen(antwort: HttpResponse): T =
+        try {
+            antwort.body()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // SerializationException, NoTransformationFoundException, JsonConvertException
+            throw ApiFehler.Server("Unerwartete Antwort vom Server")
         }
 
     private suspend fun pruefen(antwort: HttpResponse): HttpResponse {

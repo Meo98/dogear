@@ -52,4 +52,61 @@ class ServerApiTest {
         assertEquals("Bearer TOKEN", auth)
         assertEquals("https://x.test/api/weiter", url)
     }
+
+    @Test
+    fun `anmelden 401 meldet nicht ab`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val engine = MockEngine { respond("""{"meldung":"Benutzername oder Passwort falsch"}""", HttpStatusCode.Unauthorized, json) }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        val e = assertFailsWith<ApiFehler.Server> { api.anmelden("https://x.test", "leser", "falsch") }
+        assertEquals("Benutzername oder Passwort falsch", e.meldung)
+        assertEquals("TOKEN", s.zustand.first()?.token)
+    }
+
+    @Test
+    fun `io fehler wird nicht erreichbar`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val engine = MockEngine { throw java.io.IOException("Netz weg") }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        assertFailsWith<ApiFehler.NichtErreichbar> { api.weiter() }
+        Unit
+    }
+
+    @Test
+    fun `200 mit html wird unerwartete antwort`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val html = headersOf(HttpHeaders.ContentType, "text/html")
+        val engine = MockEngine { respond("<html>Login</html>", HttpStatusCode.OK, html) }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        assertEquals(ApiFehler.Server("Unerwartete Antwort vom Server"), assertFailsWith<ApiFehler.Server> { api.weiter() })
+        assertEquals(ApiFehler.Server("Unerwartete Antwort vom Server"), assertFailsWith<ApiFehler.Server> { api.anmelden("https://x.test", "a", "b") })
+    }
+
+    @Test
+    fun `200 mit kaputtem json wird unerwartete antwort`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val engine = MockEngine { respond("""{"unsinn":1}""", HttpStatusCode.OK, json) }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        assertFailsWith<ApiFehler.Server> { api.weiter() }
+        Unit
+    }
+
+    @Test
+    fun `url ohne schema wird adresse ungueltig`() = runBlocking {
+        val s = sitzung()
+        s.speichern("meo", "TOKEN", "leser")
+        val engine = MockEngine { respond("[]", HttpStatusCode.OK, json) }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        assertEquals(ApiFehler.Server("Adresse ungültig"), assertFailsWith<ApiFehler.Server> { api.weiter() })
+        assertEquals(ApiFehler.Server("Adresse ungültig"), assertFailsWith<ApiFehler.Server> { api.anmelden("meo", "a", "b") })
+    }
 }
