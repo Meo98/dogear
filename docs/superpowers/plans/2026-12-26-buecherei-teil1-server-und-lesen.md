@@ -19,6 +19,7 @@
 - Handy: immer `adb -s <handy-seriennummer>` (ohne `-s` trifft adb den Chromecast <chromecast-ip>).
 - Leseposition: EPUB/PDF als Readium-Locator-JSON in ABS `ebookLocation`, Prozent in `ebookProgress` (0..1). Comics: `{"typ":"comic","seite":n}`.
 - Oberfläche und Code-Kommentare auf Deutsch. Eigene Marke «Bücherei»; kein Google-Name, -Logo, keine Google-Farben.
+- der Betreiber bekommt keine Übungsaufgaben in diesem Projekt; er wird nur für `fr`, sudo-Befehle und Anmeldungen gebraucht.
 - Dauerhafte Änderungen an meo nur deklarativ in `~/nixos-config`; vor Push beide Hosts bauen (`nh os build --hostname meo` und `--hostname meo-work`); aktivieren macht der Betreiber mit `fr`.
 
 ## Review Focus
@@ -77,7 +78,7 @@
     - `suspend fun cover(token: String, id: String): HttpResponse` und `suspend fun ebook(token: String, id: String, range: String?): HttpResponse` (`GET /api/items/{id}/ebook`, Header `Range` durchreichen)
 - Format-Regel: `media.ebookFormat` → `BuchFormat.ausEndung`; kein `ebookFormat`, aber `numAudioFiles > 0` (bzw. `numTracks`) → `HOERBUCH`.
 
-- [ ] **Step 1: Fixtures aufnehmen** – der Betreiber meldet sich einmal im Terminal an (Token nur in eine Shell-Variable), dann `curl`-Antworten von `/api/libraries`, `/api/libraries/{id}/items`, `/api/items/{id}?expanded=1` (ein CBR, ein Hörbuch), `/api/me/items-in-progress`, `/api/me/progress/{id}` in die Fixture-Dateien. Danach Token, `userId`, E-Mail und Serverpfade ausser `/srv/medien/...` aus den Dateien entfernen; `rg -i "token|@"` darüber muss leer sein.
+- [ ] **Step 1: Fixtures aufnehmen** – Token beschaffen, ohne dass es in Dateien oder Logs landet: der Betreiber führt dafür **einen** von Claude vorbereiteten Befehl aus (`! …`, Passwort per `read -s`, Token in eine Datei mit Rechten 600 im Scratchpad). Dann `curl`-Antworten von `/api/libraries`, `/api/libraries/{id}/items`, `/api/items/{id}?expanded=1` (ein CBR, ein Hörbuch), `/api/me/items-in-progress`, `/api/me/progress/{id}` in die Fixture-Dateien. Danach Token, `userId`, E-Mail und Serverpfade ausser `/srv/medien/...` aus den Dateien entfernen; `rg -i "token|@"` darüber muss leer sein.
 - [ ] **Step 2: Tests mit Ktor `MockEngine` schreiben** – `anmeldenLiefertToken` (Body hat Benutzer + Passwort; Antwort-Token = Platzhalter der Fixture), `buecherErkenntCbrUndHoerbuch` (Formate `CBR` und `HOERBUCH`, Titel mit Umlaut korrekt), `fortschritt404IstNull`, `fortschrittSetzenSchicktPatch` (Methode PATCH, `ebookProgress=0.37`, `ebookLocation` unverändert durchgereicht), `abs401WirftAbsFehler` (`status == 401`).
 - [ ] **Step 3: Rot prüfen** – `./gradlew :server:test --tests '*AbsClientTest*'` → FAIL.
 - [ ] **Step 4: `AbsClient` und DTOs umsetzen** – Ktor-Client mit `ContentNegotiation(BuecherJson)`; `Authorization: Bearer <token>` auf jeder `/api`-Anfrage; Nicht-2xx → `AbsFehler(status)`.
@@ -149,7 +150,7 @@
 
 - [ ] **Step 1: `deps.json` erzeugen und Paket bauen** – `nix build .#server.mitmCache.updateScript && ./result`, dann `nix build .#server`. Erwartet: `result/bin/buecherei-server` existiert, startet, `/api/status` antwortet.
 - [ ] **Step 2: `buecherei.nix` ohne Tailnet-Unit schreiben** – Dienst wie unter Interfaces. `unrar` ist unfree: mit `nix eval` prüfen, dass `allowUnfree` auf meo gilt.
-- [ ] **Step 3: Mitmach-Aufgabe der Betreiber: Tailnet-Unit** – der Betreiber schreibt `systemd.services.buecherei-tailnet` selbst. Hinweise steigern: (1) Ziel: «Bücherei soll im Tailnet auf 8924 erreichbar sein, wie Audiobookshelf auf 8922.» (2) Richtung: «Schau in `medien-anfragen.nix`, wie die ABS-Unit gebaut ist.» (3) Kopieren und Port/Ziel/Beschreibung ändern. Danach prüft Claude den Diff und fragt: «Warum darf hier nicht `--https=8095` stehen?»
+- [ ] **Step 3: Tailnet-Unit schreiben** – `systemd.services.buecherei-tailnet` nach dem Muster der ABS-Unit in `medien-anfragen.nix` (Port 8924 → `http://127.0.0.1:8095`).
 - [ ] **Step 4: Beide Hosts bauen** – `nh os build --hostname meo` und `nh os build --hostname meo-work` → beide grün; meo-work enthält den Dienst nicht. CI siehe Entscheid.
 - [ ] **Step 5: der Betreiber aktiviert mit `fr`** – danach `systemctl status buecherei` → active; `curl -s https://meo.tailec8a46.ts.net:8924/api/status` → `"app":"buecherei"`; eine Comic-Seite über die Tailnet-URL holen.
 - [ ] **Step 6: Commit** (buecherei: `flake.nix`, `nix/`) – `git commit -m "Nix-Paket für den Server"`. nixos-config committet `fr`.
@@ -233,7 +234,7 @@
   - EPUB: `EpubNavigatorFragment` in `AndroidFragment`; Einstellungen Schriftgrösse, Thema Hell/Sepia/Dunkel; Inhaltsverzeichnis aus `publication.tableOfContents`; unten Fortschritt in %.
   - PDF: `PdfNavigatorFragment` mit Pdfium-Adapter.
   - Speichern: `currentLocator`-Flow, 2 s Debounce und beim Verlassen.
-- Testmaterial: Es liegt kein EPUB/PDF in der Bibliothek. **der Betreiber** legt ein Test-EPUB und -PDF seiner Wahl nach `/srv/medien/buecher` (Claude legt nichts in die Bibliothek); danach ABS-Scan.
+- Testmaterial: Es liegt kein EPUB/PDF in der Bibliothek. Claude lädt ein gemeinfreies EPUB und PDF (Projekt Gutenberg, z. B. Kafka «Die Verwandlung») in den Scratchpad. der Betreiber kopiert sie mit **einem** vorbereiteten sudo-Befehl nach `/srv/medien/buecher/Testbücher/` (Gruppe `medien`; meo ist nicht in der Gruppe). Danach ABS-Scan. Nach dem Abschluss von Teil 1 der Betreiber fragen, ob die Testbücher bleiben.
 
 - [ ] **Step 1: Tests schreiben** – `LocatorTest`: `rundreise` (Locator mit `href="kap3.xhtml"`, `progression=0.4`, `totalProgression=0.27`, Textausschnitt → speichern → laden: gleiche `href`, `progression`, `text.highlight`; `anteil == 0.27`), `comicLocatorIstNull`, `kaputtesJsonIstNull`.
 - [ ] **Step 2: Rot prüfen** – `./gradlew :app:testDebugUnitTest --tests '*LocatorTest*'` → FAIL.
@@ -245,5 +246,5 @@
 
 - [ ] **Step 1: Ganze Testsuite** – `./gradlew :shared:test :server:test :app:testDebugUnitTest` → alles grün.
 - [ ] **Step 2: Signierte APK** – Schlüssel unter `~/Dokumente/Private/buecherei/.keystore/` (in `.gitignore`); APK nach `~/Dokumente/Private/buecherei/apk/buecherei-0.1.0.apk`; `adb -s <handy-seriennummer> install -r …`.
-- [ ] **Step 3: Doku** – `README.md` (Aufbau, Ports, Bauen, Installieren, Link auf Spec und Plan); Projektnotiz per Skill `notiz`; Eintrag in `~/nixos-config/docs/LERNPFAD.md` zur Mitmach-Aufgabe aus Task 5.
+- [ ] **Step 3: Doku** – `README.md` (Aufbau, Ports, Bauen, Installieren, Link auf Spec und Plan); Projektnotiz per Skill `notiz`.
 - [ ] **Step 4: Commit** – `git commit -m "Teil 1 fertig: Lesen auf dem Handy"`
