@@ -15,6 +15,10 @@ application {
 
 dependencies {
     implementation(project(":shared"))
+    implementation(libs.ktor.server.core)
+    implementation(libs.ktor.server.netty)
+    implementation(libs.ktor.server.content.negotiation)
+    implementation(libs.ktor.server.status.pages)
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)
     implementation(libs.ktor.client.content.negotiation)
@@ -23,6 +27,7 @@ dependencies {
     implementation(libs.logback.classic)
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)
+    testImplementation(libs.ktor.server.test.host)
     testImplementation(libs.ktor.client.mock)
     testImplementation(libs.kotlinx.coroutines.test)
 }

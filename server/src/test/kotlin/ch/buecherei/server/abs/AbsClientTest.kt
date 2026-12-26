@@ -98,9 +98,36 @@ class AbsClientTest {
     }
 
     @Test
+    fun fortschrittRegelGiltAuchFuerEinzelabfrage() = runTest {
+        // ebookProgress 0 -> progress zählt, wie in den Listen
+        val abs = client {
+            respond(
+                """{"libraryItemId":"li_hoerbuch","progress":0.5,"ebookProgress":0,"isFinished":false,"lastUpdate":1}""",
+                HttpStatusCode.OK, json,
+            )
+        }
+        assertEquals(0.5, abs.fortschritt("TEST-TOKEN", "li_hoerbuch")!!.anteil)
+    }
+
+    @Test
+    fun buchDetailUeberlebtFortschrittFehlerAusserAnmeldung() = runTest {
+        fun abs(status: HttpStatusCode) = client { req ->
+            if (req.url.encodedPath.startsWith("/api/me/progress/")) respond("x", status)
+            else antwort("item-hoerbuch.json")
+        }
+        assertNull(abs(HttpStatusCode.InternalServerError).buch("TEST-TOKEN", "li_hoerbuch").kurz.fortschritt)
+        assertEquals(401, assertFailsWith<AbsFehler> {
+            abs(HttpStatusCode.Unauthorized).buch("TEST-TOKEN", "li_hoerbuch")
+        }.status)
+    }
+
+    @Test
     fun inArbeitLiestItems() = runTest {
         val abs = client { req ->
-            if (req.url.encodedPath == "/api/me") antwort("me.json") else antwort("in-progress.json")
+            if (req.url.encodedPath == "/api/me") antwort("me.json") else {
+                assertEquals("1000", req.url.parameters["limit"])
+                antwort("in-progress.json")
+            }
         }
         val liste = abs.inArbeit("TEST-TOKEN")
         assertEquals(listOf("li_cbr"), liste.map { it.id })

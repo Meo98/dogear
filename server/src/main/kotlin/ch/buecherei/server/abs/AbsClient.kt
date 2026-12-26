@@ -73,7 +73,7 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
 
     suspend fun inArbeit(token: String): List<BuchKurz> {
         val anteile = fortschrittProItem(token)
-        return api(token, "/api/me/items-in-progress").body<AbsInArbeit>().libraryItems
+        return api(token, "/api/me/items-in-progress?limit=1000").body<AbsInArbeit>().libraryItems
             .map { it.zuKurz(anteile[it.id]) }
     }
 
@@ -82,14 +82,23 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
         api(token, "/api/me").body<AbsMe>().mediaProgress
             .mapNotNull { mp ->
                 val id = mp.libraryItemId ?: return@mapNotNull null
-                id to (mp.ebookProgress?.takeIf { it > 0 } ?: mp.progress)
+                id to mp.anteil()
             }.toMap()
+
+    /** Fortschritt für die Detailansicht: 401 geht weiter, andere Fehler heissen «kein Fortschritt». */
+    private suspend fun fortschrittOderNull(token: String, id: String): Double? =
+        try {
+            fortschritt(token, id)?.anteil
+        } catch (e: AbsFehler) {
+            if (e.status == 401) throw e
+            null
+        }
 
     suspend fun buch(token: String, id: String): BuchDetail {
         val item = api(token, "/api/items/$id?expanded=1").body<AbsItem>()
         val meta = item.media.metadata
         return BuchDetail(
-            kurz = item.zuKurz(fortschritt(token, id)?.anteil),
+            kurz = item.zuKurz(fortschrittOderNull(token, id)),
             beschreibung = meta.descriptionPlain ?: meta.description,
             seiten = null,
             dauerSekunden = item.media.duration?.takeIf { it > 0 },
@@ -109,7 +118,7 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
         val f = antwort.geprueft().body<AbsFortschritt>()
         return Fortschritt(
             buchId = f.libraryItemId ?: id,
-            anteil = f.ebookProgress ?: f.progress,
+            anteil = f.anteil(),
             locator = f.ebookLocation,
             fertig = f.isFinished,
             aktualisiert = f.lastUpdate,
@@ -156,6 +165,9 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             bearerAuth(token)
             extra()
         }.geprueft()
+
+    /** Regel: ebookProgress, wenn > 0, sonst progress. */
+    private fun AbsFortschritt.anteil(): Double = ebookProgress?.takeIf { it > 0 } ?: progress
 
     private suspend fun HttpResponse.geprueft(): HttpResponse {
         if (!status.isSuccess()) throw AbsFehler(status.value, "ABS antwortete ${status.value}: ${bodyAsText().take(200)}")
