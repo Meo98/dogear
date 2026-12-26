@@ -29,14 +29,26 @@ class StartViewModel(private val api: ServerApi) : ViewModel() {
         laden()
     }
 
-    private fun laden() {
+    /**
+     * Stilles Neuladen, z. B. nach der Rückkehr vom Leser: die alte Anzeige bleibt stehen, bis
+     * die neuen Daten da sind; ein Fehler ersetzt sie nicht. Läuft schon ein Laden, passiert nichts.
+     */
+    fun aktualisieren() {
+        if (_zustand.value is Laden.Laeuft) return
         viewModelScope.launch {
-            _zustand.value = ladeAls {
-                val weiter = api.weiter()
-                val alle = api.bibliothek("alle")
-                StartDaten(weiter, alle.sortedByDescending { it.hinzugefuegt }.take(10), alle)
-            }
+            val neu = ladeAls { holen() }
+            if (neu is Laden.Fertig) _zustand.value = neu
         }
+    }
+
+    private suspend fun holen(): StartDaten {
+        val weiter = api.weiter()
+        val alle = api.bibliothek("alle")
+        return StartDaten(weiter, alle.sortedByDescending { it.hinzugefuegt }.take(10), alle)
+    }
+
+    private fun laden() {
+        viewModelScope.launch { _zustand.value = ladeAls { holen() } }
     }
 
     class Fabrik(private val api: ServerApi) : ViewModelProvider.Factory {

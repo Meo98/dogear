@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dogear.app.daten.ServerApi
 import app.dogear.app.ui.BuchKachel
@@ -24,6 +25,8 @@ import app.dogear.shared.BuchKurz
 
 @Composable
 fun BibliothekScreen(vm: BibliothekViewModel, api: ServerApi, onBuch: (BuchKurz) -> Unit, modifier: Modifier = Modifier) {
+    // Zurück vom Leser oder aus dem Hintergrund: Fortschritt und «Weiterlesen» neu holen.
+    LifecycleResumeEffect(Unit) { vm.aktualisieren(); onPauseOrDispose {} }
     val z by vm.zustand.collectAsStateWithLifecycle()
     val filter by vm.filter.collectAsStateWithLifecycle()
     Column(modifier) {

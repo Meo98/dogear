@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dogear.app.daten.ServerApi
 import app.dogear.app.ui.Cover
@@ -45,6 +46,8 @@ fun dauerText(sekunden: Double): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailScreen(vm: DetailViewModel, api: ServerApi, onZurueck: () -> Unit, onLesen: (BuchDetail) -> Unit) {
+    // Zurück vom Leser: Fortschritt und Beschriftung «Weiterlesen» aktualisieren.
+    LifecycleResumeEffect(Unit) { vm.aktualisieren(); onPauseOrDispose {} }
     val z by vm.zustand.collectAsStateWithLifecycle()
     Scaffold(
         topBar = {

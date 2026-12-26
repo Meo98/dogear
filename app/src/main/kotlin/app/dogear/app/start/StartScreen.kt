@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dogear.app.daten.ServerApi
 import app.dogear.app.ui.BuchKachel
@@ -40,6 +41,8 @@ fun StartScreen(
     onBuch: (BuchKurz) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Zurück vom Leser oder aus dem Hintergrund: Fortschritt und «Weiterlesen» neu holen.
+    LifecycleResumeEffect(Unit) { vm.aktualisieren(); onPauseOrDispose {} }
     val z by vm.zustand.collectAsStateWithLifecycle()
     when (val s = z) {
         Laden.Laeuft -> LadeAnzeige(modifier)

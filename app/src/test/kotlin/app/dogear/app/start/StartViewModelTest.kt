@@ -80,4 +80,40 @@ class StartViewModelTest {
         assertEquals(1, daten.alle.size)
         assertEquals(2, versuche)
     }
+
+    @Test
+    fun `aktualisierenZeigtNeueDatenOhneLadezustand`() = runBlocking {
+        var runde = 0
+        val api = testApi { req ->
+            if (req.url.encodedPath == "/api/weiter") {
+                respond(liste(if (runde == 0) emptyList() else listOf(testBuch(3))), HttpStatusCode.OK, json)
+            } else respond(liste(listOf(testBuch(3))), HttpStatusCode.OK, json)
+        }
+        val vm = StartViewModel(api)
+        assertEquals(0, vm.fertig().wert.weiter.size)
+
+        runde = 1
+        vm.aktualisieren()
+        assertIs<Laden.Fertig<StartDaten>>(vm.zustand.value) // kein Wechsel auf Laeuft
+        val neu = withTimeout(5000) { vm.zustand.first { it is Laden.Fertig && it.wert.weiter.isNotEmpty() } }
+
+        assertEquals(listOf("b3"), (neu as Laden.Fertig<StartDaten>).wert.weiter.map { it.id })
+    }
+
+    @Test
+    fun `aktualisierenBehaeltAlteDatenBeiFehler`() = runBlocking {
+        var kaputt = false
+        val api = testApi { req ->
+            if (kaputt) throw IOException("weg")
+            respond(if (req.url.encodedPath == "/api/weiter") "[]" else liste(listOf(testBuch(1))), HttpStatusCode.OK, json)
+        }
+        val vm = StartViewModel(api)
+        vm.fertig()
+
+        kaputt = true
+        vm.aktualisieren()
+        kotlinx.coroutines.delay(300)
+
+        assertEquals(1, (vm.zustand.value as Laden.Fertig<StartDaten>).wert.alle.size)
+    }
 }

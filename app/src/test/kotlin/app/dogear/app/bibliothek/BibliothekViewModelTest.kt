@@ -51,4 +51,26 @@ class BibliothekViewModelTest {
         assertEquals(BibliothekFilter.HOERBUECHER, vm.filter.value)
         assertEquals("b7", (z as Laden.Fertig).wert.single().id)
     }
+
+    @Test
+    fun `aktualisierenLaedtDenAktuellenFilterNeu`() = runBlocking {
+        val typen = mutableListOf<String?>()
+        var fortschritt: Double? = null
+        val api = testApi { req ->
+            typen += req.url.parameters["typ"]
+            val b = testBuch(1).copy(fortschritt = fortschritt)
+            respond(DogearJson.encodeToString(ListSerializer(BuchKurz.serializer()), listOf(b)), HttpStatusCode.OK, json)
+        }
+        val vm = BibliothekViewModel(api)
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.filter(BibliothekFilter.BUECHER)
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+
+        fortschritt = 0.4
+        vm.aktualisieren()
+        assertEquals(true, vm.zustand.value is Laden.Fertig) // alte Liste bleibt sichtbar
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig && it.wert.single().fortschritt == 0.4 } }
+
+        assertEquals(listOf<String?>(null, "buecher", "buecher"), typen)
+    }
 }

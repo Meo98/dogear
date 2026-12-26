@@ -39,6 +39,17 @@ class BibliothekViewModel(private val api: ServerApi) : ViewModel() {
 
     fun nochmals() = laden()
 
+    /** Stilles Neuladen (Rückkehr vom Leser): alte Liste bleibt sichtbar, Fehler ersetzen sie nicht. */
+    fun aktualisieren() {
+        if (_zustand.value is Laden.Laeuft) return
+        val typ = _filter.value.typ
+        auftrag?.cancel()
+        auftrag = viewModelScope.launch {
+            val neu = ladeAls { api.bibliothek(typ) }
+            if (neu is Laden.Fertig) _zustand.value = neu
+        }
+    }
+
     private fun laden() {
         _zustand.value = Laden.Laeuft
         val typ = _filter.value.typ

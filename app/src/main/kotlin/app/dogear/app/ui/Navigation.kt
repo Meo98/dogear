@@ -31,6 +31,10 @@ import app.dogear.app.bibliothek.BibliothekScreen
 import app.dogear.app.bibliothek.BibliothekViewModel
 import app.dogear.app.detail.DetailScreen
 import app.dogear.app.detail.DetailViewModel
+import app.dogear.app.lesen.comic.ComicReaderScreen
+import app.dogear.app.lesen.comic.ComicReaderViewModel
+import app.dogear.shared.BuchFormat
+import java.util.UUID
 import app.dogear.app.start.StartScreen
 import app.dogear.app.start.StartViewModel
 import app.dogear.app.daten.ServerApi
@@ -63,20 +67,38 @@ fun Navigation(sitzung: Sitzung, api: ServerApi) {
 
 private data class Geladen(val zustand: SitzungZustand?)
 
+/** ViewModel-Schlüssel einer Sitzung: nach Abmelden + Anmelden gibt es neue, frisch geladene Instanzen. */
+fun sitzungsSchluessel(art: String, sitzungId: String) = "$art-$sitzungId"
+
 @Composable
 private fun Hauptansicht(api: ServerApi) {
     var aktuell by rememberSaveable { mutableStateOf(Ziel.START) }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Neue Kennung je Anmeldung: rememberSaveable überlebt Drehen, aber nicht das Verlassen der Hauptansicht.
+    val sitzungId = rememberSaveable { UUID.randomUUID().toString() }
+    // Comic-Leser: Buch-ID und Titel; solange gesetzt, liegt der Leser über dem Detail.
+    var leser by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
     val buch = detailId
     if (buch != null) {
+        val lesen = leser
+        if (lesen != null) {
+            val rvm: ComicReaderViewModel = viewModel(
+                key = sitzungsSchluessel("comic-${lesen.first}", sitzungId),
+                factory = ComicReaderViewModel.Fabrik(api, lesen.first),
+            )
+            ComicReaderScreen(rvm, api, lesen.first, lesen.second, onZurueck = { leser = null })
+            return
+        }
         BackHandler { detailId = null }
-        val vm: DetailViewModel = viewModel(key = "detail-$buch", factory = DetailViewModel.Fabrik(api, buch))
-        // Der Leser kommt in Task 8; bis dahin tut «Lesen» nichts.
-        DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = {})
+        val vm: DetailViewModel = viewModel(key = sitzungsSchluessel("detail-$buch", sitzungId), factory = DetailViewModel.Fabrik(api, buch))
+        DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
+            // EPUB und PDF folgen in Task 9.
+            if (d.kurz.format == BuchFormat.CBR || d.kurz.format == BuchFormat.CBZ) leser = d.kurz.id to d.kurz.titel
+        })
         return
     }
-    val startVm: StartViewModel = viewModel(factory = StartViewModel.Fabrik(api))
-    val bibVm: BibliothekViewModel = viewModel(factory = BibliothekViewModel.Fabrik(api))
+    val startVm: StartViewModel = viewModel(key = sitzungsSchluessel("start", sitzungId), factory = StartViewModel.Fabrik(api))
+    val bibVm: BibliothekViewModel = viewModel(key = sitzungsSchluessel("bibliothek", sitzungId), factory = BibliothekViewModel.Fabrik(api))
     Scaffold(
         bottomBar = {
             NavigationBar {

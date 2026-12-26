@@ -23,6 +23,15 @@ class DetailViewModel(private val api: ServerApi, private val id: String) : View
         laden()
     }
 
+    /** Stilles Neuladen nach dem Lesen (Fortschritt, «Weiterlesen»). */
+    fun aktualisieren() {
+        if (_zustand.value is Laden.Laeuft) return
+        viewModelScope.launch {
+            val neu = ladeAls { api.buch(id) }
+            if (neu is Laden.Fertig) _zustand.value = neu
+        }
+    }
+
     private fun laden() {
         viewModelScope.launch { _zustand.value = ladeAls { api.buch(id) } }
     }
