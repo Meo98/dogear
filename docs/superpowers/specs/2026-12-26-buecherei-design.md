@@ -1,6 +1,6 @@
 # Bücherei – Design
 
-Stand: 2026-12-26. Status: Entwurf, wartet auf Freigabe durch der Betreiber.
+Stand: 2026-12-26. Status: von der Betreiber freigegeben (2026-12-26).
 
 ## Absicht und Warum
 
