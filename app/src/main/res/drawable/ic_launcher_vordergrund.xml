@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Aufgeschlagenes Buch, zwei Seiten -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,38 Q42,34 54,40 L54,74 Q42,68 30,72 Z" />
+    <path
+        android:fillColor="#E4EFE9"
+        android:pathData="M54,40 Q66,34 78,38 L78,72 Q66,68 54,74 Z" />
+</vector>

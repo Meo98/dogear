@@ -22,6 +22,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "buecherei"
 
-// app kommt in einem späteren Task dazu.
 include(":shared")
 include(":server")
+
+// Die App braucht das Android-SDK; der Nix-Bau des Servers sieht kein app/-Verzeichnis.
+if (file("app").isDirectory) include(":app")
