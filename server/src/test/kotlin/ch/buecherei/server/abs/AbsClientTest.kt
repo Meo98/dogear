@@ -1,0 +1,162 @@
+package ch.buecherei.server.abs
+
+import ch.buecherei.shared.BuchFormat
+import ch.buecherei.shared.FortschrittSetzen
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+
+class AbsClientTest {
+
+    private fun fixture(name: String): String =
+        checkNotNull(javaClass.getResource("/abs/$name")) { "Fixture fehlt: $name" }.readText()
+
+    private val json = headersOf(HttpHeaders.ContentType, "application/json")
+
+    private fun MockRequestHandleScope.antwort(name: String): HttpResponseData =
+        respond(fixture(name), HttpStatusCode.OK, json)
+
+    private fun client(handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData): AbsClient =
+        AbsClient("http://abs.test", AbsClient.httpClient(MockEngine(handler)))
+
+    @Test
+    fun anmeldenLiefertToken() = runTest {
+        var body = ""
+        val abs = client { req ->
+            assertEquals(HttpMethod.Post, req.method)
+            assertEquals("/login", req.url.encodedPath)
+            body = String(req.body.toByteArray())
+            antwort("login.json")
+        }
+        val a = abs.anmelden("leser", "geheim")
+        assertEquals("TEST-TOKEN", a.token)
+        assertEquals("leser", a.benutzer)
+        val obj = Json.parseToJsonElement(body).jsonObject
+        assertEquals("leser", obj["username"]!!.jsonPrimitive.content)
+        assertEquals("geheim", obj["password"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun buecherErkenntCbrUndHoerbuch() = runTest {
+        val abs = client { req ->
+            assertEquals("Bearer TEST-TOKEN", req.headers[HttpHeaders.Authorization])
+            when (req.url.encodedPath) {
+                "/api/libraries" -> antwort("libraries.json")
+                "/api/libraries/lib_buecher/items" -> {
+                    assertEquals("addedAt", req.url.parameters["sort"])
+                    assertEquals("0", req.url.parameters["limit"])
+                    antwort("items.json")
+                }
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+        val liste = abs.buecher("TEST-TOKEN")
+        assertEquals(2, liste.size)
+        val cbr = liste.single { it.format == BuchFormat.CBR }
+        assertEquals("Die Stadt der Träumenden Bücher 01 - Buchhaim", cbr.titel)
+        assertEquals("Walter Moers", cbr.autor)
+        assertEquals(1766650000000, cbr.hinzugefuegt)
+        assertEquals("Testhörbuch", liste.single { it.format == BuchFormat.HOERBUCH }.titel)
+    }
+
+    @Test
+    fun buchDetailUndDateipfad() = runTest {
+        val abs = client { req ->
+            when (req.url.encodedPath) {
+                "/api/items/li_cbr" -> antwort("item-cbr.json")
+                "/api/items/li_hoerbuch" -> antwort("item-hoerbuch.json")
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+        val d = abs.buch("TEST-TOKEN", "li_hoerbuch")
+        assertEquals(BuchFormat.HOERBUCH, d.kurz.format)
+        assertEquals(3600.5, d.dauerSekunden)
+        assertEquals("Ein Hörbuch zum Testen.", d.beschreibung)
+        assertEquals(
+            "/srv/medien/buecher/Die Stadt der Träumenden Bücher 01 - Buchhaim.cbr",
+            abs.dateipfad("TEST-TOKEN", "li_cbr"),
+        )
+        assertFailsWith<AbsFehler> { abs.dateipfad("TEST-TOKEN", "li_hoerbuch") }
+    }
+
+    @Test
+    fun inArbeitLiestItems() = runTest {
+        val abs = client { antwort("in-progress.json") }
+        assertEquals(listOf("li_cbr"), abs.inArbeit("TEST-TOKEN").map { it.id })
+    }
+
+    @Test
+    fun fortschrittWirdAbgebildet() = runTest {
+        val abs = client { antwort("progress.json") }
+        val f = abs.fortschritt("TEST-TOKEN", "li_cbr")!!
+        assertEquals("li_cbr", f.buchId)
+        assertEquals(0.37, f.anteil)
+        assertEquals("""{"typ":"comic","seite":12}""", f.locator)
+        assertEquals(false, f.fertig)
+        assertEquals(1766700000000, f.aktualisiert)
+    }
+
+    @Test
+    fun fortschritt404IstNull() = runTest {
+        val abs = client { respond("Not Found", HttpStatusCode.NotFound) }
+        assertNull(abs.fortschritt("TEST-TOKEN", "li_cbr"))
+    }
+
+    @Test
+    fun fortschrittSetzenSchicktPatch() = runTest {
+        var methode: HttpMethod? = null
+        var pfad = ""
+        var body = ""
+        val abs = client { req ->
+            methode = req.method
+            pfad = req.url.encodedPath
+            body = String(req.body.toByteArray())
+            respond("", HttpStatusCode.OK)
+        }
+        val locator = """{"typ":"comic","seite":12}"""
+        abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(0.37, locator, false))
+        assertEquals(HttpMethod.Patch, methode)
+        assertEquals("/api/me/progress/li_cbr", pfad)
+        val obj = Json.parseToJsonElement(body).jsonObject
+        assertEquals(0.37, obj["ebookProgress"]!!.jsonPrimitive.content.toDouble())
+        assertEquals(locator, obj["ebookLocation"]!!.jsonPrimitive.content)
+        assertEquals("false", obj["isFinished"]!!.jsonPrimitive.content)
+
+        abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(0.5, null))
+        assertEquals(JsonNull, Json.parseToJsonElement(body).jsonObject["ebookLocation"])
+    }
+
+    @Test
+    fun ebookReichtRangeDurch() = runTest {
+        var range: String? = null
+        val abs = client { req ->
+            range = req.headers[HttpHeaders.Range]
+            respond("x", HttpStatusCode.PartialContent)
+        }
+        abs.ebook("TEST-TOKEN", "li_cbr", "bytes=0-9")
+        assertEquals("bytes=0-9", range)
+    }
+
+    @Test
+    fun abs401WirftAbsFehler() = runTest {
+        val abs = client { respond("Unauthorized", HttpStatusCode.Unauthorized) }
+        val e = assertFailsWith<AbsFehler> { abs.buecher("TEST-TOKEN") }
+        assertEquals(401, e.status)
+    }
+}

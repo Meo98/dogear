@@ -22,5 +22,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "buecherei"
 
-// server und app kommen in späteren Tasks dazu.
+// app kommt in einem späteren Task dazu.
 include(":shared")
+include(":server")
