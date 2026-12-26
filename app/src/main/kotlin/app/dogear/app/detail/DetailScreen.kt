@@ -1,0 +1,107 @@
+package app.dogear.app.detail
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.dogear.app.daten.ServerApi
+import app.dogear.app.ui.Cover
+import app.dogear.app.ui.FehlerAnzeige
+import app.dogear.app.ui.LadeAnzeige
+import app.dogear.app.ui.Laden
+import app.dogear.shared.BuchDetail
+import app.dogear.shared.BuchFormat
+
+/** «3 h 25 min» bzw. «45 min». */
+fun dauerText(sekunden: Double): String {
+    val min = (sekunden / 60).toInt()
+    return if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DetailScreen(vm: DetailViewModel, api: ServerApi, onZurueck: () -> Unit, onLesen: (BuchDetail) -> Unit) {
+    val z by vm.zustand.collectAsStateWithLifecycle()
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {},
+                navigationIcon = {
+                    IconButton(onClick = onZurueck) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück") }
+                },
+            )
+        },
+    ) { innen ->
+        val m = Modifier.padding(innen)
+        when (val s = z) {
+            Laden.Laeuft -> LadeAnzeige(m)
+            is Laden.Fehler -> FehlerAnzeige(s.text, vm::nochmals, m)
+            is Laden.Fertig -> DetailInhalt(s.wert, api, onLesen, m)
+        }
+    }
+}
+
+@Composable
+private fun DetailInhalt(d: BuchDetail, api: ServerApi, onLesen: (BuchDetail) -> Unit, modifier: Modifier) {
+    val k = d.kurz
+    val hoerbuch = k.format == BuchFormat.HOERBUCH
+    val gelesen = (k.fortschritt ?: 0.0) > 0.0
+    var offen by rememberSaveable { mutableStateOf(false) }
+    Column(
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Cover(k, api, Modifier.width(200.dp))
+        Text(k.titel, style = MaterialTheme.typography.headlineSmall)
+        k.autor?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+        k.reihe?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary) }
+        val umfang = listOfNotNull(
+            d.seiten?.let { "$it Seiten" },
+            d.dauerSekunden?.let { dauerText(it) },
+            if (gelesen) "${((k.fortschritt ?: 0.0) * 100).toInt().coerceAtLeast(1)} % gelesen" else null,
+        ).joinToString(" · ")
+        if (umfang.isNotEmpty()) Text(umfang, style = MaterialTheme.typography.bodyMedium)
+        if (hoerbuch) {
+            Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) { Text("Anhören") }
+            Text("kommt in Teil 2", style = MaterialTheme.typography.bodySmall)
+        } else {
+            Button(onClick = { onLesen(d) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (gelesen) "Weiterlesen" else "Lesen")
+            }
+        }
+        d.beschreibung?.takeIf { it.isNotBlank() }?.let { text ->
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = if (offen) Int.MAX_VALUE else 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = { offen = !offen }) { Text(if (offen) "Weniger" else "Mehr") }
+        }
+    }
+}

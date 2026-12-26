@@ -20,9 +20,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+
+const val FELD_BENUTZER = "feld_benutzer"
+const val FELD_PASSWORT = "feld_passwort"
 
 @Composable
 fun AnmeldenScreen(vm: AnmeldenViewModel) {
@@ -42,11 +49,14 @@ fun AnmeldenScreen(vm: AnmeldenViewModel) {
             )
             OutlinedTextField(
                 value = z.benutzer, onValueChange = vm::benutzer, label = { Text("Benutzername") },
-                singleLine = true, modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                // Autofill: Passwortmanager erkennen das Feld als Benutzername.
+                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Username }.testTag(FELD_BENUTZER),
             )
             OutlinedTextField(
                 value = z.passwort, onValueChange = vm::passwort, label = { Text("Passwort") },
-                singleLine = true, modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password }.testTag(FELD_PASSWORT),
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             )
