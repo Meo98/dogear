@@ -114,8 +114,8 @@ class ComicReaderViewModel(
             gespeicherteSeite = s
         } catch (e: CancellationException) {
             throw e
-        } catch (e: ApiFehler) {
-            // Netz weg: beim nächsten Blättern oder Verlassen noch einmal versuchen.
+        } catch (e: Exception) {
+            // Netz weg oder Serverfehler: beim nächsten Blättern oder Verlassen noch einmal versuchen.
         }
     }
 

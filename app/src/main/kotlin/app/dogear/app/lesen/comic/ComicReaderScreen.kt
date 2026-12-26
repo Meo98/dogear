@@ -85,10 +85,12 @@ private fun Leser(vm: ComicReaderViewModel, api: ServerApi, buchId: String, tite
     }
     var leiste by rememberSaveable { mutableStateOf(false) }
     val seite by vm.seite.collectAsStateWithLifecycle()
-    // Start dort, wo die Seite liegt; beim Drehen ändert sich die Gruppierung, die Seite bleibt.
-    val pager = rememberPagerState(initialPage = gruppen.indexOfFirst { seite in it }.coerceAtLeast(0)) { gruppen.size }
+    // rememberPagerState stellt beim Neuerstellen (Drehen) den alten Index wieder her; der gehört aber
+    // zur alten Gruppierung. Darum nach dem Start auf die Gruppe der gemerkten Seite springen.
+    val pager = rememberPagerState(initialPage = gruppeVonSeite(gruppen, seite)) { gruppen.size }
     LaunchedEffect(pager, gruppen) {
-        snapshotFlow { pager.currentPage }.collect { vm.seiteGewechselt(gruppen[it].last()) }
+        pager.scrollToPage(gruppeVonSeite(gruppen, vm.seite.value))
+        snapshotFlow { pager.currentPage }.collect { vm.seiteGewechselt(neueSeite(gruppen, it, vm.seite.value)) }
     }
     Box(Modifier.fillMaxSize()) {
         HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 2) { nr ->
@@ -112,8 +114,8 @@ private fun Leser(vm: ComicReaderViewModel, api: ServerApi, buchId: String, tite
                     Text(titel, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            Seitenregler(pager.currentPage, gruppen, anzahl, Modifier.align(Alignment.BottomCenter)) { ziel ->
-                vm.seiteGewechselt(gruppen[ziel].last())
+            Seitenregler(pager.currentPage, seite, gruppen, anzahl, Modifier.align(Alignment.BottomCenter)) { ziel ->
+                vm.seiteGewechselt(neueSeite(gruppen, ziel, vm.seite.value))
                 pager.requestScrollToPage(ziel)
             }
         }
@@ -121,12 +123,13 @@ private fun Leser(vm: ComicReaderViewModel, api: ServerApi, buchId: String, tite
 }
 
 @Composable
-private fun Seitenregler(aktuell: Int, gruppen: List<List<Int>>, anzahl: Int, modifier: Modifier, springen: (Int) -> Unit) {
+private fun Seitenregler(aktuell: Int, seite: Int, gruppen: List<List<Int>>, anzahl: Int, modifier: Modifier, springen: (Int) -> Unit) {
     // Der Regler folgt dem Finger frei; gesprungen wird erst beim Loslassen.
     var zieht by remember { mutableStateOf(false) }
     var wert by remember { mutableFloatStateOf(aktuell.toFloat()) }
     if (!zieht) wert = aktuell.toFloat()
-    val anzeige = gruppen[wert.toInt().coerceIn(0, gruppen.lastIndex)].last() + 1
+    // Im Ruhezustand die echte Seite zeigen (in einer Doppelseite nicht automatisch die zweite).
+    val anzeige = if (zieht) gruppen[wert.toInt().coerceIn(0, gruppen.lastIndex)].last() + 1 else seite + 1
     Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), contentColor = MaterialTheme.colorScheme.onSurface) {
         Column(Modifier.navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text("Seite $anzeige von $anzahl", style = MaterialTheme.typography.labelLarge, modifier = Modifier.align(Alignment.CenterHorizontally))

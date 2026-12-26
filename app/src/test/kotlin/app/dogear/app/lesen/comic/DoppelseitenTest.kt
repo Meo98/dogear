@@ -23,3 +23,33 @@ class DoppelseitenTest {
         assertEquals(0.5, comicAnteil(4, 10))
     }
 }
+
+class SeitenAbbildungTest {
+    private val hoch = (0 until 50).map { listOf(it) }
+    private val quer = doppelseiten(50)
+
+    @Test
+    fun `gruppeVonSeiteFindetDieGruppeDerSeite`() {
+        assertEquals(20, gruppeVonSeite(hoch, 20))
+        assertEquals(10, gruppeVonSeite(quer, 20)) // [19,20]
+        assertEquals(0, gruppeVonSeite(quer, 0))
+        assertEquals(0, gruppeVonSeite(quer, 999)) // unbekannt → Anfang
+    }
+
+    @Test
+    fun `neueSeiteBleibtInnerhalbDerGruppe`() {
+        assertEquals(19, neueSeite(quer, 10, 19)) // liegt schon drin → unverändert
+        assertEquals(20, neueSeite(quer, 10, 20))
+        assertEquals(22, neueSeite(quer, 11, 20)) // weitergeblättert → letzte der Gruppe [21,22]
+    }
+
+    @Test
+    fun `drehenBewegtDiePositionNicht`() {
+        var seite = 3
+        repeat(4) {
+            seite = neueSeite(quer, gruppeVonSeite(quer, seite), seite) // hoch → quer
+            seite = neueSeite(hoch, gruppeVonSeite(hoch, seite), seite) // quer → hoch
+        }
+        assertEquals(3, seite)
+    }
+}
