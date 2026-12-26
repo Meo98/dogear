@@ -9,8 +9,8 @@ kotlin {
 }
 
 application {
-    applicationName = "buecherei-server"
-    mainClass.set("ch.buecherei.server.MainKt")
+    applicationName = "dogear-server"
+    mainClass.set("app.dogear.server.MainKt")
 }
 
 dependencies {

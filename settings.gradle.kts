@@ -20,7 +20,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "buecherei"
+rootProject.name = "dogear"
 
 include(":shared")
 include(":server")

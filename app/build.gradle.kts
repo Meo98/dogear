@@ -6,17 +6,17 @@ plugins {
 }
 
 android {
-    namespace = "ch.buecherei.app"
+    namespace = "app.dogear.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "ch.buecherei.app"
+        applicationId = "app.dogear"
         minSdk = 28
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
         // Vorgabe-Server der Anmeldemaske; kommt aus ~/.gradle/gradle.properties, nicht aus dem Repo.
-        buildConfigField("String", "STANDARD_SERVER", "\"${providers.gradleProperty("buecherei.server").getOrElse("")}\"")
+        buildConfigField("String", "STANDARD_SERVER", "\"${providers.gradleProperty("dogear.server").getOrElse("")}\"")
     }
 
     buildFeatures {

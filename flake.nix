@@ -1,5 +1,5 @@
 {
-  description = "Bücherei: Lese-Server vor Audiobookshelf";
+  description = "Dogear: Lese-Server vor Audiobookshelf";
 
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 

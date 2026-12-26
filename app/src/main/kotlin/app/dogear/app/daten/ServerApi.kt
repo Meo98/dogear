@@ -1,0 +1,168 @@
+package app.dogear.app.daten
+
+import app.dogear.shared.AnmeldeAnfrage
+import app.dogear.shared.AnmeldeAntwort
+import app.dogear.shared.BuchDetail
+import app.dogear.shared.BuchKurz
+import app.dogear.shared.DogearJson
+import app.dogear.shared.ComicInhalt
+import app.dogear.shared.Fehler
+import app.dogear.shared.Fortschritt
+import app.dogear.shared.FortschrittSetzen
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.put
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.statement.HttpResponse
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.flow.first
+import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
+
+sealed class ApiFehler(meldung: String) : Exception(meldung) {
+    object AnmeldungAbgelaufen : ApiFehler("Anmeldung abgelaufen")
+    object NichtErreichbar : ApiFehler("Server nicht erreichbar")
+    data class Server(val meldung: String) : ApiFehler(meldung)
+}
+
+fun neuerHttpClient(engine: HttpClientEngine? = null): HttpClient {
+    val konfig: io.ktor.client.HttpClientConfig<*>.() -> Unit = {
+        install(ContentNegotiation) { json(DogearJson) }
+        expectSuccess = false
+    }
+    return if (engine == null) HttpClient(OkHttp, konfig) else HttpClient(engine, konfig)
+}
+
+/** Dünner Client für die Dogear-API. Bei 401 wird die Sitzung beendet. */
+class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
+
+    /** Anmeldung vor bestehender Sitzung: URL kommt aus der Maske, 401 heisst falsche Zugangsdaten. */
+    suspend fun anmelden(serverUrl: String, benutzer: String, passwort: String): AnmeldeAntwort {
+        val antwort = aufruf {
+            http.post(basis(serverUrl) + "/api/anmelden") {
+                contentType(ContentType.Application.Json)
+                setBody(AnmeldeAnfrage(benutzer, passwort))
+            }
+        }
+        if (antwort.status == HttpStatusCode.Unauthorized) {
+            throw ApiFehler.Server(meldung(antwort) ?: "Benutzername oder Passwort falsch")
+        }
+        return lesen(pruefen(antwort))
+    }
+
+    suspend fun bibliothek(typ: String? = null): List<BuchKurz> =
+        lesen(angemeldet("/api/bibliothek" + if (typ != null) "?typ=$typ" else ""))
+
+    suspend fun weiter(): List<BuchKurz> = lesen(angemeldet("/api/weiter"))
+
+    suspend fun buch(id: String): BuchDetail = lesen(angemeldet("/api/buch/$id"))
+
+    suspend fun fortschritt(id: String): Fortschritt? {
+        val antwort = angemeldet("/api/buch/$id/fortschritt")
+        return if (antwort.status == HttpStatusCode.NoContent) null else lesen(antwort)
+    }
+
+    suspend fun fortschrittSetzen(id: String, f: FortschrittSetzen) {
+        angemeldet("/api/buch/$id/fortschritt", methode = "PUT") {
+            contentType(ContentType.Application.Json)
+            setBody(f)
+        }
+    }
+
+    suspend fun comicInhalt(id: String): ComicInhalt = lesen(angemeldet("/api/buch/$id/comic"))
+
+    suspend fun seitenUrl(id: String, index: Int, groesse: String = "gross"): String =
+        "${serverUrl()}/api/buch/$id/comic/seite/$index?groesse=$groesse"
+
+    suspend fun dateiUrl(id: String): String = "${serverUrl()}/api/buch/$id/datei"
+
+    suspend fun coverUrl(id: String): String = "${serverUrl()}/api/buch/$id/cover"
+
+    /** Header für Bild- und Datei-Ladevorgänge ausserhalb dieses Clients. */
+    suspend fun authHeader(): Pair<String, String> = HttpHeaders.Authorization to "Bearer ${zustand().token}"
+
+    private suspend fun zustand(): SitzungZustand =
+        sitzung.zustand.first() ?: throw ApiFehler.AnmeldungAbgelaufen
+
+    private suspend fun serverUrl(): String = basis(zustand().serverUrl)
+
+    /** Server-Adresse bereinigen; ohne http(s)://Host wäre jede Anfrage sinnlos. */
+    private fun basis(url: String): String {
+        val u = url.trim().trimEnd('/')
+        if (!ADRESSE.matches(u)) throw ApiFehler.Server("Adresse ungültig")
+        return u
+    }
+
+    private companion object {
+        val ADRESSE = Regex("^https?://[^/\\s]+(/\\S*)?$", RegexOption.IGNORE_CASE)
+    }
+
+    private suspend fun angemeldet(
+        pfad: String,
+        methode: String = "GET",
+        block: HttpRequestBuilder.() -> Unit = {},
+    ): HttpResponse {
+        val z = zustand()
+        val url = basis(z.serverUrl) + pfad
+        val antwort = aufruf {
+            val b: HttpRequestBuilder.() -> Unit = {
+                header(HttpHeaders.Authorization, "Bearer ${z.token}")
+                block()
+            }
+            if (methode == "PUT") http.put(url, b) else http.get(url, b)
+        }
+        if (antwort.status == HttpStatusCode.Unauthorized) {
+            sitzung.abmelden()
+            throw ApiFehler.AnmeldungAbgelaufen
+        }
+        return pruefen(antwort)
+    }
+
+    private suspend fun aufruf(block: suspend () -> HttpResponse): HttpResponse =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            throw ApiFehler.NichtErreichbar
+        } catch (e: IllegalArgumentException) {
+            // Ktor: URL ohne Schema o. ä. (URLParserException ist eine IllegalStateException)
+            throw ApiFehler.Server("Adresse ungültig")
+        } catch (e: IllegalStateException) {
+            throw ApiFehler.Server("Adresse ungültig")
+        }
+
+    /** Antwort-Body lesen; HTML oder kaputtes JSON wird zu einem Fehler statt zum Absturz. */
+    private suspend inline fun <reified T> lesen(antwort: HttpResponse): T =
+        try {
+            antwort.body()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // SerializationException, NoTransformationFoundException, JsonConvertException
+            throw ApiFehler.Server("Unerwartete Antwort vom Server")
+        }
+
+    private suspend fun pruefen(antwort: HttpResponse): HttpResponse {
+        if (antwort.status.value in 200..299) return antwort
+        throw ApiFehler.Server(meldung(antwort) ?: "Fehler ${antwort.status.value}")
+    }
+
+    private suspend fun meldung(antwort: HttpResponse): String? =
+        try {
+            antwort.body<Fehler>().meldung
+        } catch (e: Exception) {
+            null
+        }
+}

@@ -1,4 +1,4 @@
-# Bücherei – Design
+# Dogear – Design
 
 Stand: 2026-12-26. Status: von der Betreiber freigegeben (2026-12-26).
 
@@ -19,14 +19,14 @@ Was stört (der Betreiber):
 3. Auf dem Handy lassen sich Bücher nicht öffnen. Befund: in `/srv/medien/buecher` liegen nur zwei
    **CBR**-Comics (RAR, je ~430–550 MB); die ABS-Handy-App kommt damit nicht klar.
 
-Bücherei ist **eine** Oberfläche für Suchen, Anfordern, Lesen und Hören, im Stil von Google Books,
+Dogear ist **eine** Oberfläche für Suchen, Anfordern, Lesen und Hören, im Stil von Google Books,
 als **echte Android-App** und als **Web-Oberfläche mit gleichem Funktionsumfang** (beides des Betreibers
 Vorgabe).
 
 ## Erfolg
 
-- der Betreiber öffnet nur noch Bücherei (Handy und Browser), nie mehr ABS oder Shelfmark direkt.
-- Ein Titel, der nicht da ist, lässt sich in Bücherei suchen, anfordern und nach dem Download
+- der Betreiber öffnet nur noch Dogear (Handy und Browser), nie mehr ABS oder Shelfmark direkt.
+- Ein Titel, der nicht da ist, lässt sich in Dogear suchen, anfordern und nach dem Download
   lesen/hören, ohne die App zu wechseln.
 - Die zwei vorhandenen CBR-Comics öffnen sich auf dem Handy flüssig.
 - Ein Hörbuch läuft im Hintergrund mit Sperrbildschirm- und Kopfhörersteuerung.
@@ -93,7 +93,7 @@ Vorgabe).
           \                     /
            \  HTTPS (Tailnet :8924)
             v                 v
-        Bücherei-Server (Kotlin/Ktor, 127.0.0.1:8095)
+        Dogear-Server (Kotlin/Ktor, 127.0.0.1:8095)
           |            |                 |
    ABS-API :13378   Shelfmark :8084   /srv/medien/buecher (Comics lesen)
 ```
@@ -101,7 +101,7 @@ Vorgabe).
 Technikwahl Server Kotlin/Ktor und Web SvelteKit: **Claudes Entscheid** (geteilte Datenmodelle mit
 der App; statischer Web-Build, den der Server ausliefert). der Betreiber hat nicht widersprochen.
 
-### Bücherei-Server
+### Dogear-Server
 
 - Einzige Schnittstelle für App und Web; liefert auch die statische Web-Oberfläche aus.
 - **Anmeldung:** reicht Benutzername/Passwort an ABS `/login` weiter; der Client erhält ein Token,
@@ -114,7 +114,7 @@ der App; statischer Web-Build, den der Server ausliefert). der Betreiber hat nic
   Seiten als verkleinertes WebP/JPEG mit Platten-Cache. Offline-Download eines Comics = die
   verkleinerten Seitenbilder, nicht das Original-Archiv (Claudes Entscheid: spart Platz am Handy).
 - **Gemeinsame Datenmodelle** als Kotlin-Modul, das Server und App teilen.
-- NixOS-Modul `modules/meo/buecherei.nix` in nixos-config: systemd-Dienst, eigener Benutzer in
+- NixOS-Modul `modules/meo/dogear.nix` in nixos-config: systemd-Dienst, eigener Benutzer in
   Gruppe `medien` (lesend auf `/srv/medien`), tailscale-serve-Unit für :8924. Paket per Nix gebaut.
 
 ### Android-App (Kotlin, Jetpack Compose, Material 3)
@@ -140,7 +140,7 @@ der App; statischer Web-Build, den der Server ausliefert). der Betreiber hat nic
 
 ### Aussehen
 
-Aufbau nach Google Books, eigene Marke «Bücherei»:
+Aufbau nach Google Books, eigene Marke «Dogear»:
 
 ```
 ┌──────────────────────────────────────┐
@@ -159,7 +159,7 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
 
 ## Entscheide nach Builder-Prüfung (Claudes Entscheide, von der Betreiber prüfbar)
 
-- **Eigener Speicher:** Der Server hat eine kleine SQLite-DB in `/var/lib/buecherei`
+- **Eigener Speicher:** Der Server hat eine kleine SQLite-DB in `/var/lib/dogear`
   (StateDirectory). Sie hält: Zuordnung Shelfmark-Anfrage → späteres ABS-Item, Anfrage-Stand,
   Fortschritts-Ereignisse mit Zeitstempel (für die Sync-Regel). ABS bekommt weiterhin jeden
   gültigen Stand und bleibt Quelle der Wahrheit für Bibliothek und letzten Fortschritt.
@@ -171,7 +171,7 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
 - **MOBI/FB2/AZW3:** Der Server wandelt beim ersten Öffnen mit Calibre `ebook-convert` nach EPUB
   um und legt das Ergebnis in den Cache. App und Web lesen dann dasselbe EPUB. Beim Anfordern
   wird EPUB bevorzugt, wenn Shelfmark mehrere Formate anbietet.
-- **Audio:** läuft durch den Bücherei-Server (Range-Requests durchreichen). So bleibt es bei
+- **Audio:** läuft durch den Dogear-Server (Range-Requests durchreichen). So bleibt es bei
   einer einzigen Adresse; ABS muss nicht mehr im Tailnet hängen.
 
 ## Leseposition genau zwischen Geräten (des Betreibers Vorgabe: «genau»)
@@ -182,10 +182,10 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
   Locator aus der App lässt sich deshalb im Web direkt öffnen und umgekehrt. Es braucht keine
   Umrechnung. Google Books macht es im Prinzip gleich: eine Engine, die Position liegt auf dem Server.
 - Das TS-Toolkit liest kein rohes EPUB, sondern Readium-Web-Publications. Diese liefert ein
-  **Readium-Publikationsserver** (go-toolkit) auf meo, nur auf localhost. Der Bücherei-Server reicht
+  **Readium-Publikationsserver** (go-toolkit) auf meo, nur auf localhost. Der Dogear-Server reicht
   ihn durch. Ob das go-toolkit in nixpkgs ist oder ob man es paketiert, prüft der Builder.
 - Der Locator wird als JSON im ABS-Feld `ebookLocation` gespeichert, der Prozentwert zusätzlich in
-  `ebookProgress`. Zur Sicherheit legt ihn die Bücherei-DB mit Zeitstempel ebenfalls ab.
+  `ebookProgress`. Zur Sicherheit legt ihn die Dogear-DB mit Zeitstempel ebenfalls ab.
 - PDF: Die Position ist die Seitennummer plus Scrollanteil, auf beiden Seiten exakt.
   Comics: Seitenindex. Hörbücher: Sekunden.
 - Abnahme: In der App mitten in einem Absatz eines EPUB stoppen, im Web öffnen. Derselbe Absatz

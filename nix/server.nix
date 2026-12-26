@@ -1,4 +1,4 @@
-# Bücherei-Server als Nix-Paket.
+# Dogear-Server als Nix-Paket.
 # Gradle-Abhängigkeiten kommen aus deps.json (mitm-cache), damit der Bau im
 # Sandbox ohne Netz läuft. Neu erzeugen nach jeder Änderung an den
 # Abhängigkeiten:  nix build .#server.mitmCache.updateScript && ./result
@@ -14,7 +14,7 @@
   gnused,
 }:
 stdenv.mkDerivation (finalAttrs: {
-  pname = "buecherei-server";
+  pname = "dogear-server";
   version = "0.1.0";
 
   # Nur was Gradle für :server braucht; Doku, App und Notizen bleiben draussen.
@@ -55,7 +55,7 @@ stdenv.mkDerivation (finalAttrs: {
   gradleCheckTask = ":server:test";
   nativeCheckInputs = [unrar];
   # Ohne UTF-8-Locale kodiert die JVM Dateinamen als ASCII (InvalidPathException
-  # beim Umlaut-Test). Der Dienst setzt dasselbe in buecherei.nix.
+  # beim Umlaut-Test). Der Dienst setzt dasselbe in dogear.nix.
   env = {
     LANG = "C.UTF-8";
     LC_ALL = "C.UTF-8";
@@ -64,10 +64,10 @@ stdenv.mkDerivation (finalAttrs: {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/share $out/bin
-    cp -r server/build/install/buecherei-server $out/share/
+    cp -r server/build/install/dogear-server $out/share/
     # Startskript aus installDist; Java, unrar und die Werkzeuge des
     # Skripts fest verdrahten, damit es auch im kargen systemd-PATH läuft.
-    makeWrapper $out/share/buecherei-server/bin/buecherei-server $out/bin/buecherei-server \
+    makeWrapper $out/share/dogear-server/bin/dogear-server $out/bin/dogear-server \
       --set JAVA_HOME ${jdk17_headless} \
       --set-default UNRAR ${lib.getExe unrar} \
       --prefix PATH : ${lib.makeBinPath [coreutils findutils gnused]}
@@ -75,8 +75,8 @@ stdenv.mkDerivation (finalAttrs: {
   '';
 
   meta = {
-    description = "Bücherei: Lese-Server vor Audiobookshelf (Comics, EPUB, PDF)";
-    mainProgram = "buecherei-server";
+    description = "Dogear: Lese-Server vor Audiobookshelf (Comics, EPUB, PDF)";
+    mainProgram = "dogear-server";
     platforms = lib.platforms.linux;
     sourceProvenance = with lib.sourceTypes; [
       fromSource

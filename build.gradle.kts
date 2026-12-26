@@ -7,6 +7,6 @@ plugins {
 }
 
 allprojects {
-    group = "ch.buecherei"
+    group = "app.dogear"
     version = "0.1.0"
 }
