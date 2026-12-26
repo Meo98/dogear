@@ -19,7 +19,7 @@
 - Handy: immer `adb -s <handy-seriennummer>` (ohne `-s` trifft adb den Chromecast <chromecast-ip>).
 - Leseposition: EPUB/PDF als Readium-Locator-JSON in ABS `ebookLocation`, Prozent in `ebookProgress` (0..1). Comics: `{"typ":"comic","seite":n}`.
 - Oberfläche und Code-Kommentare auf Deutsch. Eigene Marke «Dogear»; kein Google-Name, -Logo, keine Google-Farben.
-- der Betreiber bekommt keine Übungsaufgaben in diesem Projekt; er wird nur für `fr`, sudo-Befehle und Anmeldungen gebraucht.
+- Der Betreiber bekommt keine Übungsaufgaben in diesem Projekt; er wird nur für `fr`, sudo-Befehle und Anmeldungen gebraucht.
 - Dauerhafte Änderungen an meo nur deklarativ in `~/nixos-config`; vor Push beide Hosts bauen (`nh os build --hostname meo` und `--hostname meo-work`); aktivieren macht der Betreiber mit `fr`.
 
 ## Review Focus
@@ -146,13 +146,13 @@
 **Interfaces:**
 - Consumes: Startbefehl `dogear-server` (aus `installDist`), Umgebungsvariablen aus Task 3.
 - Produces: `systemd.services.dogear` (User `dogear`, `SupplementaryGroups = medien`, `CacheDirectory = dogear`, `StateDirectory = dogear`, `ProtectSystem = strict`, `ReadOnlyPaths = /srv/medien`, `After = audiobookshelf.service`) und `systemd.services.dogear-tailnet` (`tailscale serve --bg --https=8924 http://127.0.0.1:8095`).
-- Entscheid: Flake-Input zuerst `git+file:///home/meo/Dokumente/Private/buecherei` (Probelauf, nur meo). Bricht das den CI-Build `meo-ci`: **anhalten** und der Betreiber fragen, ob ein privates GitHub-Repo `Meo98/dogear` angelegt werden soll (Push nach aussen braucht sein Ja).
+- Entscheid: Flake-Input zuerst `git+file:///home/meo/Dokumente/Private/buecherei` (Probelauf, nur meo). Bricht das den CI-Build `meo-ci`: **anhalten** und den Betreiber fragen, ob ein privates GitHub-Repo `Meo98/dogear` angelegt werden soll (Push nach aussen braucht sein Ja).
 
 - [ ] **Step 1: `deps.json` erzeugen und Paket bauen** – `nix build .#server.mitmCache.updateScript && ./result`, dann `nix build .#server`. Erwartet: `result/bin/dogear-server` existiert, startet, `/api/status` antwortet.
 - [ ] **Step 2: `dogear.nix` ohne Tailnet-Unit schreiben** – Dienst wie unter Interfaces. `unrar` ist unfree: mit `nix eval` prüfen, dass `allowUnfree` auf meo gilt.
 - [ ] **Step 3: Tailnet-Unit schreiben** – `systemd.services.dogear-tailnet` nach dem Muster der ABS-Unit in `medien-anfragen.nix` (Port 8924 → `http://127.0.0.1:8095`).
 - [ ] **Step 4: Beide Hosts bauen** – `nh os build --hostname meo` und `nh os build --hostname meo-work` → beide grün; meo-work enthält den Dienst nicht. CI siehe Entscheid.
-- [ ] **Step 5: der Betreiber aktiviert mit `fr`** – danach `systemctl status dogear` → active; `curl -s https://meo.tailec8a46.ts.net:8924/api/status` → `"app":"dogear"`; eine Comic-Seite über die Tailnet-URL holen.
+- [ ] **Step 5: Der Betreiber aktiviert mit `fr`** – danach `systemctl status dogear` → active; `curl -s https://meo.tailec8a46.ts.net:8924/api/status` → `"app":"dogear"`; eine Comic-Seite über die Tailnet-URL holen.
 - [ ] **Step 6: Commit** (dogear: `flake.nix`, `nix/`) – `git commit -m "Nix-Paket für den Server"`. nixos-config committet `fr`.
 
 ### Task 6: Android-App – Gerüst, Design, Anmeldung
@@ -234,12 +234,12 @@
   - EPUB: `EpubNavigatorFragment` in `AndroidFragment`; Einstellungen Schriftgrösse, Thema Hell/Sepia/Dunkel; Inhaltsverzeichnis aus `publication.tableOfContents`; unten Fortschritt in %.
   - PDF: `PdfNavigatorFragment` mit Pdfium-Adapter.
   - Speichern: `currentLocator`-Flow, 2 s Debounce und beim Verlassen.
-- Testmaterial: Es liegt kein EPUB/PDF in der Bibliothek. Claude lädt ein gemeinfreies EPUB und PDF (Projekt Gutenberg, z. B. Kafka «Die Verwandlung») in den Scratchpad. der Betreiber kopiert sie mit **einem** vorbereiteten sudo-Befehl nach `/srv/medien/buecher/Testbücher/` (Gruppe `medien`; meo ist nicht in der Gruppe). Danach ABS-Scan. Nach dem Abschluss von Teil 1 der Betreiber fragen, ob die Testbücher bleiben.
+- Testmaterial: Es liegt kein EPUB/PDF in der Bibliothek. Claude lädt ein gemeinfreies EPUB und PDF (Projekt Gutenberg, z. B. Kafka «Die Verwandlung») in den Scratchpad. Der Betreiber kopiert sie mit **einem** vorbereiteten sudo-Befehl nach `/srv/medien/buecher/Testbücher/` (Gruppe `medien`; meo ist nicht in der Gruppe). Danach ABS-Scan. Nach dem Abschluss von Teil 1 den Betreiber fragen, ob die Testbücher bleiben.
 
 - [ ] **Step 1: Tests schreiben** – `LocatorTest`: `rundreise` (Locator mit `href="kap3.xhtml"`, `progression=0.4`, `totalProgression=0.27`, Textausschnitt → speichern → laden: gleiche `href`, `progression`, `text.highlight`; `anteil == 0.27`), `comicLocatorIstNull`, `kaputtesJsonIstNull`.
 - [ ] **Step 2: Rot prüfen** – `./gradlew :app:testDebugUnitTest --tests '*LocatorTest*'` → FAIL.
 - [ ] **Step 3: Umsetzen** wie unter Interfaces.
-- [ ] **Step 4: Grün prüfen**, dann am Handy mit des Betreibers Testdateien: EPUB mitten im Absatz stoppen, App neu starten → derselbe Absatz oben; `curl …/api/buch/<id>/fortschritt` zeigt Locator mit `href` und `text`. PDF → gleiche Seite. Dunkles Thema und Schriftgrösse wirken.
+- [ ] **Step 4: Grün prüfen**, dann am Handy mit den Testdateien des Betreibers: EPUB mitten im Absatz stoppen, App neu starten → derselbe Absatz oben; `curl …/api/buch/<id>/fortschritt` zeigt Locator mit `href` und `text`. PDF → gleiche Seite. Dunkles Thema und Schriftgrösse wirken.
 - [ ] **Step 5: Commit** – `git commit -m "App: Readium-Reader für EPUB und PDF"`
 
 ### Task 10: Abschluss Teil 1

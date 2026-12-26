@@ -1,10 +1,10 @@
 # Dogear – Design
 
-Stand: 2026-12-26. Status: von der Betreiber freigegeben (2026-12-26).
+Stand: 2026-12-26. Status: vom Betreiber freigegeben (2026-12-26).
 
 ## Absicht und Warum
 
-der Betreiber betreibt auf meo einen Medienserver (siehe `~/nixos-config/modules/meo/medien-anfragen.nix`).
+Der Betreiber hat auf meo einen Medienserver (siehe `~/nixos-config/modules/meo/medien-anfragen.nix`).
 Für Bücher laufen heute zwei getrennte Apps:
 
 - **Audiobookshelf (ABS)** :13378, Tailnet :8922 – Bibliothek, Hörbuch-Wiedergabe, E-Book-Anzeige,
@@ -12,7 +12,7 @@ Für Bücher laufen heute zwei getrennte Apps:
 - **Shelfmark** :8084, Tailnet :8923 – Suche über Prowlarr, Download über SABnzbd (Usenet),
   legt Dateien nach `/srv/medien/buecher` bzw. `/srv/medien/hoerbuecher`.
 
-Was stört (der Betreiber):
+Was stört (den Betreiber):
 
 1. Das Aussehen beider Apps.
 2. Das Hin und Her zwischen zwei Apps (suchen/anfordern hier, lesen/hören dort).
@@ -20,12 +20,12 @@ Was stört (der Betreiber):
    **CBR**-Comics (RAR, je ~430–550 MB); die ABS-Handy-App kommt damit nicht klar.
 
 Dogear ist **eine** Oberfläche für Suchen, Anfordern, Lesen und Hören, im Stil von Google Books,
-als **echte Android-App** und als **Web-Oberfläche mit gleichem Funktionsumfang** (beides des Betreibers
-Vorgabe).
+als **echte Android-App** und als **Web-Oberfläche mit gleichem Funktionsumfang** (beides Vorgabe des
+Betreibers).
 
 ## Erfolg
 
-- der Betreiber öffnet nur noch Dogear (Handy und Browser), nie mehr ABS oder Shelfmark direkt.
+- Der Betreiber öffnet nur noch Dogear (Handy und Browser), nie mehr ABS oder Shelfmark direkt.
 - Ein Titel, der nicht da ist, lässt sich in Dogear suchen, anfordern und nach dem Download
   lesen/hören, ohne die App zu wechseln.
 - Die zwei vorhandenen CBR-Comics öffnen sich auf dem Handy flüssig.
@@ -45,7 +45,7 @@ Vorgabe).
   Schriftgrösse, Hell/Sepia/Dunkel, Inhaltsverzeichnis, Fortschritt in %.
 - Comic-Ansicht: Seiten blättern, zoomen, Doppelseite im Querformat.
 - Hörbuch-Player: Kapitel, ±30 s, Geschwindigkeit, Schlaftimer, Hintergrund, Media-Session.
-- Offline (nur App, des Betreibers Vorgabe): pro Buch herunterladen, Speicherplatz anzeigen, löschen;
+- Offline (nur App, Vorgabe des Betreibers): pro Buch herunterladen, Speicherplatz anzeigen, löschen;
   Fortschritt wird lokal gespeichert und beim nächsten Kontakt synchronisiert.
 - Anmeldung mit dem bestehenden ABS-Konto.
 
@@ -73,16 +73,16 @@ Vorgabe).
   sonst EADDRINUSE).
 - Geheimnisse (ABS-/Shelfmark-Schlüssel) zur Laufzeit aus `/var/lib/medien-geheimnisse`,
   nie im Repo (nixos-config ist öffentlich).
-- Handy: des Betreibers Android-Gerät, adb-Seriennummer `<handy-seriennummer>` (immer `adb -s` verwenden,
+- Handy: Android-Gerät des Betreibers, adb-Seriennummer `<handy-seriennummer>` (immer `adb -s` verwenden,
   sonst trifft adb den Chromecast). Android-SDK auf meo unter `~/Android/Sdk` (android-dev.nix).
 - Code-Kommentare und Oberfläche auf Deutsch.
 
 ## Bauweisen (Approaches)
 
 - **A) Eine Web-App, per Capacitor als APK verpackt.** Ein Code, am schnellsten. Verworfen:
-  der Betreiber will eine echte Android-App.
+  Der Betreiber will eine echte Android-App.
 - **B) Echte Android-App (Kotlin/Compose) + eigene Web-Oberfläche + kleiner Vermittler-Server.**
-  Bestes Handy-Gefühl, zwei Oberflächen-Codebasen. **Von der Betreiber gewählt.**
+  Bestes Handy-Gefühl, zwei Oberflächen-Codebasen. **Vom Betreiber gewählt.**
 - **C) ABS-Web und ABS-App forken und umgestalten.** Schnell alle Funktionen, aber Dauerkonflikte
   mit Upstream, Shelfmark müsste eingeflickt werden, CBR-Problem bleibt. Verworfen.
 
@@ -99,7 +99,7 @@ Vorgabe).
 ```
 
 Technikwahl Server Kotlin/Ktor und Web SvelteKit: **Claudes Entscheid** (geteilte Datenmodelle mit
-der App; statischer Web-Build, den der Server ausliefert). der Betreiber hat nicht widersprochen.
+der App; statischer Web-Build, den der Server ausliefert). Der Betreiber hat nicht widersprochen.
 
 ### Dogear-Server
 
@@ -157,7 +157,7 @@ Aufbau nach Google Books, eigene Marke «Dogear»:
 Viel Weissraum, Cover im Mittelpunkt, Material 3 mit eigener Akzentfarbe, Dunkelmodus.
 Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite an.
 
-## Entscheide nach Builder-Prüfung (Claudes Entscheide, von der Betreiber prüfbar)
+## Entscheide nach Builder-Prüfung (Claudes Entscheide, vom Betreiber prüfbar)
 
 - **Eigener Speicher:** Der Server hat eine kleine SQLite-DB in `/var/lib/dogear`
   (StateDirectory). Sie hält: Zuordnung Shelfmark-Anfrage → späteres ABS-Item, Anfrage-Stand,
@@ -174,7 +174,7 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
 - **Audio:** läuft durch den Dogear-Server (Range-Requests durchreichen). So bleibt es bei
   einer einzigen Adresse; ABS muss nicht mehr im Tailnet hängen.
 
-## Leseposition genau zwischen Geräten (des Betreibers Vorgabe: «genau»)
+## Leseposition genau zwischen Geräten (Vorgabe des Betreibers: «genau»)
 
 - Auf beiden Seiten läuft **dieselbe Reader-Familie: Readium**. Die App nutzt das Kotlin-Toolkit, das
   Web das TS-Toolkit. Beide verwenden das **Readium-Locator**-Format (JSON mit `href`,
@@ -193,7 +193,7 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
 - Risiko: Das Readium-TS-Toolkit ist jünger als das Kotlin-Toolkit. Falls es für ein Buch
   versagt, fällt das Web auf `totalProgression` zurück. Die App bleibt davon unberührt.
 
-## Reihenfolge (des Betreibers Vorgabe: Handy hat Vorrang)
+## Reihenfolge (Vorgabe des Betreibers: Handy hat Vorrang)
 
 1. Server-Grundgerüst + NixOS-Modul + Anmeldung + Bibliothek.
 2. App: Start, Bibliothek, Detailseite, Comic-Reader (CBR), EPUB/PDF mit Readium, Fortschritt.
