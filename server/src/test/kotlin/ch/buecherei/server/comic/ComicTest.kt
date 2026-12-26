@@ -91,6 +91,19 @@ class ComicTest {
     }
 
     @Test
+    fun webpSeiteWirdAlsJpegGeliefert() = runBlocking<Unit> {
+        val dir = tmp()
+        val webp = checkNotNull(javaClass.getResource("/comic/seite.webp")).readBytes()
+        val pfad = dir.resolve("webp.cbz")
+        zip(pfad, listOf("1.webp" to webp))
+        val dienst = ComicDienst(dir.resolve("cache"))
+        assertEquals(1, dienst.inhalt("w", pfad).seiten.size)
+        val bild = ImageIO.read(dienst.seite("w", pfad, 0, Groesse.GROSS).toFile())
+        assertEquals(64, bild.width)
+        assertEquals(48, bild.height)
+    }
+
+    @Test
     fun umlautPfadFunktioniert() = runBlocking<Unit> {
         val dir = tmp()
         val pfad = cbz(dir, "Die Träumenden Bücher 01.cbz")
