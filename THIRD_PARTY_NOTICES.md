@@ -4,7 +4,7 @@ Dogear itself is licensed under the MIT license (see [LICENSE](LICENSE)). It is 
 on the libraries below. The licenses were taken from the Maven POM files of the exact
 versions in use (`gradle/libs.versions.toml` and their resolved runtime dependencies),
 not guessed. Test-only libraries (JUnit, kotlin-test, ktor-client-mock,
-ktor-server-test-host, kotlinx-coroutines-test) are not shipped and are listed at the
+ktor-server-test-host, kotlinx-coroutines-test, Robolectric) are not shipped and are listed at the
 end for completeness.
 
 ## Shipped in the server (`nix build .#server`, `:server:installDist`)
@@ -32,21 +32,40 @@ source is available at https://github.com/qos-ch/logback.
 
 | Library | Version | License | Link |
 | --- | --- | --- | --- |
-| AndroidX Core, Activity (Compose), Lifecycle (ViewModel/Runtime Compose), Navigation Compose, DataStore Preferences, SavedState, Startup, Tracing, ProfileInstaller, Annotation, Collection, Emoji2, Autofill, CustomView, Interpolator, VersionedParcelable, Arch Core, Concurrent Futures, Graphics | see `gradle/libs.versions.toml` (Core 1.15.0, Activity 1.9.3, Lifecycle 2.8.7, Navigation 2.8.5, DataStore 1.1.1) | Apache-2.0 | https://developer.android.com/jetpack/androidx |
+| AndroidX Core, Activity (Compose), Lifecycle (ViewModel/Runtime Compose, LiveData), Navigation Compose, DataStore Preferences, Fragment (incl. Fragment Compose), AppCompat, ConstraintLayout, RecyclerView, ViewPager, WebKit, Browser, Media, Media3 (ExoPlayer, Session), Legacy Support, ViewBinding and their small support modules, SavedState, Startup, Tracing, ProfileInstaller, Annotation, Collection, Emoji2, Autofill, CustomView, Interpolator, VersionedParcelable, Arch Core, Concurrent Futures, Graphics | see `gradle/libs.versions.toml` (Core 1.16.0, Activity 1.9.3, Lifecycle 2.9.0, Navigation 2.8.5, Fragment 1.8.7, Media3 1.7.1, DataStore 1.1.1) | Apache-2.0 | https://developer.android.com/jetpack/androidx |
 | Jetpack Compose (runtime, UI, foundation, animation, Material 3, Material Icons Core, ripple) via Compose BOM 2024.12.01 | UI 1.7.6, Material 3 1.3.1 | Apache-2.0 | https://developer.android.com/jetpack/compose |
 | Ktor client (core, OkHttp engine, content negotiation, kotlinx.serialization JSON) | 3.0.3 | Apache-2.0 | https://github.com/ktorio/ktor |
 | OkHttp (incl. okhttp-sse) | 4.12.0 | Apache-2.0 | https://square.github.io/okhttp/ |
 | Okio | 3.9.1 | Apache-2.0 | https://square.github.io/okio/ |
-| Kotlin standard library | 2.1.0 | Apache-2.0 | https://github.com/JetBrains/kotlin |
-| kotlinx.coroutines (core, android) | 1.9.0 | Apache-2.0 | https://github.com/Kotlin/kotlinx.coroutines |
-| kotlinx.serialization (core, JSON) | 1.7.3 | Apache-2.0 | https://github.com/Kotlin/kotlinx.serialization |
+| Kotlin standard library | 2.1.21 | Apache-2.0 | https://github.com/JetBrains/kotlin |
+| kotlinx.coroutines (core, android) | 1.10.2 | Apache-2.0 | https://github.com/Kotlin/kotlinx.coroutines |
+| kotlinx.serialization (core, JSON) | 1.8.1 | Apache-2.0 | https://github.com/Kotlin/kotlinx.serialization |
 | kotlinx-io (core, bytestring) | 0.5.4 | Apache-2.0 | https://github.com/Kotlin/kotlinx-io |
 | Guava ListenableFuture | 1.0 | Apache-2.0 | https://github.com/google/guava |
 | JetBrains Java Annotations | 23.0.0 | Apache-2.0 | https://github.com/JetBrains/java-annotations |
+| Coil (compose, network OkHttp) | 3.2.0 | Apache-2.0 | https://github.com/coil-kt/coil |
+| telephoto (zoomable-image-coil3) | 0.16.0 | Apache-2.0 | https://github.com/saket/telephoto |
+| Readium Kotlin Toolkit (shared, streamer, navigator, adapter-pdfium, adapter-pdfium-document, adapter-pdfium-navigator) | 3.1.2 | BSD-3-Clause | https://github.com/readium/kotlin-toolkit |
+| PdfiumAndroid (fork marain87, from JitPack) | 1.9.8 | Apache-2.0; contains PDFium (BSD-3-Clause) | https://github.com/marain87/PdfiumAndroid |
+| AndroidPdfViewer (fork marain87, from JitPack) | 3.2.8 | Apache-2.0 | https://github.com/marain87/AndroidPdfViewer |
+| Guava | 33.3.1-android | Apache-2.0 | https://github.com/google/guava |
+| Timber | 5.0.1 | Apache-2.0 | https://github.com/JakeWharton/timber |
+| jsoup | 1.18.1 | MIT | https://jsoup.org |
+| kotlinx-datetime | 0.7.1 | Apache-2.0 | https://github.com/Kotlin/kotlinx-datetime |
+| Kotlin reflect | 2.1.21 | Apache-2.0 | https://github.com/JetBrains/kotlin |
+| Koi (core) | 0.5.5 | Apache-2.0 | https://github.com/mcxiaoke/kotlin-koi |
+| desugar_jdk_libs (Java library desugaring, compiled into the APK) | 2.1.5 | GPL-2.0 with the Classpath Exception | https://github.com/google/desugar_jdk_libs |
 
-Not yet included: the Readium Kotlin Toolkit (BSD-3-Clause), Coil and telephoto
-(both Apache-2.0) are planned for the readers. They will be added here with their
-exact versions and licenses when they are added to the build.
+The PdfiumAndroid and AndroidPdfViewer POMs on JitPack state no license (PdfiumAndroid
+says "Other"); the licenses above are taken from the LICENSE files in their GitHub
+repositories. PdfiumAndroid's LICENSE combines the Apache-2.0 text for the Java/JNI
+binding with the BSD-3-Clause license of the bundled PDFium library. desugar_jdk_libs
+is OpenJDK library code under the GPL with the Classpath Exception, which permits
+linking it into an application under other terms.
+
+Readium also bundles two fonts in the APK (`assets/readium/readium-css/fonts/`):
+AccessibleDfA (Orange) and iA Writer Duospace (based on IBM Plex), both under the SIL
+Open Font License 1.1; their license texts ship next to the font files.
 
 ## Apache-2.0 NOTICE files
 
@@ -91,3 +110,4 @@ their licenses; see the link above for the full list.
 | kotlin-test | 2.1.0 | Apache-2.0 |
 | ktor-client-mock, ktor-server-test-host | 3.0.3 | Apache-2.0 |
 | kotlinx-coroutines-test | 1.9.0 | Apache-2.0 |
+| Robolectric | 4.14.1 | MIT |

@@ -33,6 +33,11 @@ import app.dogear.app.detail.DetailScreen
 import app.dogear.app.detail.DetailViewModel
 import app.dogear.app.lesen.comic.ComicReaderScreen
 import app.dogear.app.lesen.comic.ComicReaderViewModel
+import app.dogear.app.lesen.readium.LeseEinstellungenSpeicher
+import app.dogear.app.lesen.readium.Publikationen
+import app.dogear.app.lesen.readium.ReadiumReaderScreen
+import app.dogear.app.lesen.readium.ReadiumReaderViewModel
+import androidx.compose.ui.platform.LocalContext
 import app.dogear.shared.BuchFormat
 import java.util.UUID
 import app.dogear.app.start.StartScreen
@@ -76,24 +81,38 @@ private fun Hauptansicht(api: ServerApi) {
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     // Neue Kennung je Anmeldung: rememberSaveable überlebt Drehen, aber nicht das Verlassen der Hauptansicht.
     val sitzungId = rememberSaveable { UUID.randomUUID().toString() }
-    // Comic-Leser: Buch-ID und Titel; solange gesetzt, liegt der Leser über dem Detail.
-    var leser by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
+    // Offener Leser: Buch-ID, Titel und Format; solange gesetzt, liegt der Leser über dem Detail.
+    var leser by rememberSaveable { mutableStateOf<Triple<String, String, BuchFormat>?>(null) }
+    val kontext = LocalContext.current
+    val publikationen = remember(api) { Publikationen(kontext, api) }
+    val leseEinstellungen = remember { LeseEinstellungenSpeicher(kontext) }
     val buch = detailId
     if (buch != null) {
         val lesen = leser
         if (lesen != null) {
-            val rvm: ComicReaderViewModel = viewModel(
-                key = sitzungsSchluessel("comic-${lesen.first}", sitzungId),
-                factory = ComicReaderViewModel.Fabrik(api, lesen.first),
-            )
-            ComicReaderScreen(rvm, api, lesen.first, lesen.second, onZurueck = { leser = null })
+            val (id, titel, format) = lesen
+            if (format == BuchFormat.EPUB || format == BuchFormat.PDF) {
+                val rvm: ReadiumReaderViewModel = viewModel(
+                    key = sitzungsSchluessel("readium-$id", sitzungId),
+                    factory = ReadiumReaderViewModel.Fabrik(api, id, format, publikationen, leseEinstellungen),
+                )
+                ReadiumReaderScreen(rvm, titel, onZurueck = { leser = null })
+            } else {
+                val rvm: ComicReaderViewModel = viewModel(
+                    key = sitzungsSchluessel("comic-$id", sitzungId),
+                    factory = ComicReaderViewModel.Fabrik(api, id),
+                )
+                ComicReaderScreen(rvm, api, id, titel, onZurueck = { leser = null })
+            }
             return
         }
         BackHandler { detailId = null }
         val vm: DetailViewModel = viewModel(key = sitzungsSchluessel("detail-$buch", sitzungId), factory = DetailViewModel.Fabrik(api, buch))
         DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
-            // EPUB und PDF folgen in Task 9.
-            if (d.kurz.format == BuchFormat.CBR || d.kurz.format == BuchFormat.CBZ) leser = d.kurz.id to d.kurz.titel
+            when (d.kurz.format) {
+                BuchFormat.CBR, BuchFormat.CBZ, BuchFormat.EPUB, BuchFormat.PDF -> leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
+                else -> Unit
+            }
         })
         return
     }

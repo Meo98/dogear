@@ -17,6 +17,11 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Nur für den Pdfium-Unterbau des Readium-PDF-Lesers; alles andere kommt nie von JitPack.
+        exclusiveContent {
+            forRepository { maven("https://jitpack.io") }
+            filter { includeGroup("com.github.marain87") }
+        }
     }
 }
 
