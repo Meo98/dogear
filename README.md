@@ -90,6 +90,8 @@ let
   dogear = pkgs.callPackage "${inputs.dogear}/nix/server.nix" {};
   books = "/srv/books";
 in {
+  # If you already have an allowUnfreePredicate, add "unrar" to it instead,
+  # or use nixpkgs.config.allowUnfree = true.
   nixpkgs.config.allowUnfreePredicate = p: lib.getName p == "unrar";
 
   users.users.dogear = { isSystemUser = true; group = "dogear"; };

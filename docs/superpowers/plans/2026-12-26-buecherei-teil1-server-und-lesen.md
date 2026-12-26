@@ -166,7 +166,7 @@
 - Produces:
   - `class Sitzung(context)` (DataStore): `val zustand: Flow<SitzungZustand?>`, `suspend fun speichern(serverUrl: String, token: String, benutzer: String)`, `suspend fun abmelden()`; `data class SitzungZustand(val serverUrl: String, val token: String, val benutzer: String)`
   - `class ServerApi(http: HttpClient, sitzung: Sitzung)`: `anmelden`, `bibliothek(typ)`, `weiter()`, `buch(id)`, `fortschritt(id)`, `fortschrittSetzen(id, f)`, `comicInhalt(id)`, `seitenUrl(id, index, groesse): String`, `dateiUrl(id): String`, `coverUrl(id): String`, `authHeader(): Pair<String,String>`. Fehler als `sealed class ApiFehler : Exception { object AnmeldungAbgelaufen; object NichtErreichbar; data class Server(val meldung: String) }`; bei 401 ruft `ServerApi` zusätzlich `sitzung.abmelden()`.
-  - Vorgabe-Server in der Anmeldemaske: `https://meo.tailec8a46.ts.net:8924`
+  - Vorgabe-Server in der Anmeldemaske: aus `dogear.server` in `~/.gradle/gradle.properties` (nicht im Repo); leer → nur Platzhalter im Feld.
   - `Thema.kt`: Material 3, eigene Akzentfarbe (Vorschlag Tannengrün `#2E6B4F`), helles + dunkles Schema, dynamische Farben **aus**.
   - Navigation: untere Leiste «Start», «Bibliothek», «Suchen» (Platzhalter «kommt in Teil 3»), «Verlauf» (Platzhalter). Ohne Sitzung → Anmeldung.
   - `App` (Application) hält die Instanzen von Hand; kein Hilt.

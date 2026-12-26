@@ -41,6 +41,7 @@ android {
     signingConfigs {
         if (hatReleaseSignatur) {
             create("release") {
+                // Ein relativer storeFile-Pfad gilt ab app/, nicht ab dem Repo-Wurzelordner.
                 storeFile = file(signierDatei!!)
                 storePassword = signierPasswort
                 keyAlias = signierAlias
