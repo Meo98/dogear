@@ -11,6 +11,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.cio.CIOEngineConfig
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.bearerAuth
@@ -38,8 +39,16 @@ class AbsFehler(val status: Int, meldung: String) : Exception(meldung)
 class AbsClient(private val basisUrl: String, private val http: HttpClient) {
 
     companion object {
+        /** CIO ohne Gesamt-Zeitlimit (grosse Streams, z. B. 550-MB-Comics), aber mit Verbindungs-Limit. */
+        val cioKonfiguration: CIOEngineConfig.() -> Unit = {
+            requestTimeout = 0
+            endpoint.connectTimeout = 10_000
+        }
+
+        fun standardEngine(): HttpClientEngine = CIO.create(cioKonfiguration)
+
         /** HTTP-Client mit dem gemeinsamen JSON-Format. Fehlerstatus prüft [AbsClient] selbst. */
-        fun httpClient(engine: HttpClientEngine = CIO.create()): HttpClient =
+        fun httpClient(engine: HttpClientEngine = standardEngine()): HttpClient =
             HttpClient(engine) {
                 install(ContentNegotiation) { json(BuecherJson) }
             }

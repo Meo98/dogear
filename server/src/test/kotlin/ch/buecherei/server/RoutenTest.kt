@@ -13,6 +13,7 @@ import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsBytes
@@ -172,5 +173,24 @@ class RoutenTest {
     @Test
     fun fortschrittGet404Wird204() = mitAbs({ respond("", HttpStatusCode.NotFound) }) {
         assertEquals(HttpStatusCode.NoContent, client.get("/api/buch/x/fortschritt") { bearerAuth("TEST-TOKEN") }.status)
+    }
+
+    @Test
+    fun anmeldenMitFalschenDatenGibt401MitPassendemText() = mitAbs({ respond("Unauthorized", HttpStatusCode.Unauthorized) }) {
+        val r = client.post("/api/anmelden") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"benutzer":"leser","passwort":"falsch"}""")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, r.status)
+        assertTrue(r.bodyAsText().contains("Benutzername oder Passwort falsch"))
+    }
+
+    @Test
+    fun standardEngineHatKeinGesamtZeitlimit() {
+        // Verhaltenstest unpraktisch (550-MB-Stream); geprüft wird die angewandte Konfiguration.
+        val konfig = io.ktor.client.engine.cio.CIOEngineConfig().apply(AbsClient.cioKonfiguration)
+        assertEquals(0L, konfig.requestTimeout)
+        assertEquals(10_000L, konfig.endpoint.connectTimeout)
+        AbsClient.standardEngine().close()
     }
 }

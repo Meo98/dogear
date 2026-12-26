@@ -5,6 +5,10 @@ import ch.buecherei.server.abs.AbsFehler
 import ch.buecherei.shared.AnmeldeAnfrage
 import ch.buecherei.shared.BuchFormat
 import ch.buecherei.shared.BuecherJson
+import ch.buecherei.server.comic.ComicDienst
+import ch.buecherei.server.comic.Groesse
+import ch.buecherei.server.comic.SeiteNichtGefunden
+import ch.buecherei.server.comic.UngueltigesArchiv
 import ch.buecherei.shared.Fehler
 import ch.buecherei.shared.FortschrittSetzen
 import io.ktor.client.statement.HttpResponse
@@ -22,6 +26,7 @@ import io.ktor.server.request.header
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondBytesWriter
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -29,9 +34,16 @@ import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.copyTo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.Paths
 
 /** Hängt alle API-Routen an; ABS bleibt Quelle der Wahrheit. */
 fun Application.buecherei(abs: AbsClient, einst: Einstellungen) {
+    val comics = ComicDienst(einst.cacheDir)
     install(ContentNegotiation) { json(BuecherJson) }
     install(StatusPages) {
         exception<AbsFehler> { call, e ->
@@ -40,6 +52,15 @@ fun Application.buecherei(abs: AbsClient, einst: Einstellungen) {
                 404 -> call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
                 else -> call.respond(HttpStatusCode.BadGateway, Fehler("Audiobookshelf antwortet nicht"))
             }
+        }
+        exception<UngueltigesArchiv> { call, _ ->
+            call.respond(HttpStatusCode.UnprocessableEntity, Fehler("Comic lässt sich nicht öffnen"))
+        }
+        exception<SeiteNichtGefunden> { call, _ ->
+            call.respond(HttpStatusCode.NotFound, Fehler("Seite nicht gefunden"))
+        }
+        exception<PfadVerboten> { call, _ ->
+            call.respond(HttpStatusCode.Forbidden, Fehler("Zugriff verweigert"))
         }
         // Verbindungsfehler zu ABS u. ä.: nicht als 500 mit Stacktrace nach aussen.
         exception<java.io.IOException> { call, _ ->
@@ -54,7 +75,13 @@ fun Application.buecherei(abs: AbsClient, einst: Einstellungen) {
             }
             post("/anmelden") {
                 val a = call.receive<AnmeldeAnfrage>()
-                call.respond(abs.anmelden(a.benutzer, a.passwort))
+                try {
+                    call.respond(abs.anmelden(a.benutzer, a.passwort))
+                } catch (e: AbsFehler) {
+                    // 401 beim Login heisst falsche Zugangsdaten, nicht «Anmeldung abgelaufen».
+                    if (e.status != 401) throw e
+                    call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
+                }
             }
             get("/bibliothek") {
                 val token = call.token() ?: return@get call.nichtAngemeldet()
@@ -89,6 +116,25 @@ fun Application.buecherei(abs: AbsClient, einst: Einstellungen) {
                         call.durchreichen(antwort)
                     }
                 }
+                get("/comic") {
+                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val id = call.parameters["id"]!!
+                    call.respond(comics.inhalt(id, comicPfad(abs, einst, token, id)))
+                }
+                get("/comic/seite/{n}") {
+                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val id = call.parameters["id"]!!
+                    val groesse = when (call.request.queryParameters["groesse"]) {
+                        null, "gross" -> Groesse.GROSS
+                        "klein" -> Groesse.KLEIN
+                        else -> return@get call.respond(HttpStatusCode.BadRequest, Fehler("Unbekannte Grösse"))
+                    }
+                    val n = call.parameters["n"]!!.toIntOrNull() ?: throw SeiteNichtGefunden(-1)
+                    val datei = comics.seite(id, comicPfad(abs, einst, token, id), n, groesse)
+                    val bytes = withContext(Dispatchers.IO) { Files.readAllBytes(datei) }
+                    call.response.header(HttpHeaders.CacheControl, "max-age=31536000, immutable")
+                    call.respondBytes(bytes, ContentType.Image.JPEG)
+                }
                 get("/fortschritt") {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
                     val f = abs.fortschritt(token, call.parameters["id"]!!)
@@ -101,6 +147,23 @@ fun Application.buecherei(abs: AbsClient, einst: Einstellungen) {
                     call.respond(HttpStatusCode.NoContent)
                 }
             }
+        }
+    }
+}
+
+/** Pfad ausserhalb von `medienDir` (nach Auflösen von `..` und Symlinks). */
+private class PfadVerboten : Exception("Pfad ausserhalb von medienDir")
+
+/** Archivpfad aus ABS; muss real unter `medienDir` liegen. */
+private suspend fun comicPfad(abs: AbsClient, einst: Einstellungen, token: String, id: String): Path {
+    val roh = Paths.get(abs.dateipfad(token, id))
+    return withContext(Dispatchers.IO) {
+        try {
+            val real = roh.toRealPath()
+            if (!real.startsWith(einst.medienDir.toRealPath())) throw PfadVerboten()
+            real
+        } catch (e: NoSuchFileException) {
+            throw AbsFehler(404, "Datei fehlt: $roh")
         }
     }
 }
