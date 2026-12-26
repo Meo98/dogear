@@ -1,0 +1,19 @@
+{
+  description = "Bücherei: Lese-Server vor Audiobookshelf";
+
+  inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+
+  outputs = {nixpkgs, ...}: let
+    system = "x86_64-linux";
+    pkgs = import nixpkgs {
+      inherit system;
+      # unrar ist unfrei (Lizenz erlaubt Entpacken, nicht Packen).
+      config.allowUnfreePredicate = p: nixpkgs.lib.getName p == "unrar";
+    };
+  in {
+    packages.${system} = rec {
+      server = pkgs.callPackage ./nix/server.nix {};
+      default = server;
+    };
+  };
+}
