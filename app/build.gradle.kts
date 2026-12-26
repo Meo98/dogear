@@ -1,9 +1,28 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+// Release-Signatur aus keystore.properties (lokal, nicht im Repo) oder aus
+// Umgebungsvariablen (CI). Fehlt beides, bleibt der Release-Build unsigniert.
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
+fun signierWert(propKey: String, envKey: String): String? =
+    keystoreProps.getProperty(propKey) ?: System.getenv(envKey)
+
+val signierDatei = signierWert("storeFile", "KEYSTORE_FILE")
+val signierPasswort = signierWert("storePassword", "KEYSTORE_PASSWORD")
+val signierAlias = signierWert("keyAlias", "KEY_ALIAS")
+val signierSchluesselPasswort = signierWert("keyPassword", "KEY_PASSWORD")
+val hatReleaseSignatur = listOf(signierDatei, signierPasswort, signierAlias, signierSchluesselPasswort)
+    .all { !it.isNullOrBlank() }
 
 android {
     namespace = "app.dogear.app"
@@ -17,6 +36,26 @@ android {
         versionName = "0.1.0"
         // Vorgabe-Server der Anmeldemaske; kommt aus ~/.gradle/gradle.properties, nicht aus dem Repo.
         buildConfigField("String", "STANDARD_SERVER", "\"${providers.gradleProperty("dogear.server").getOrElse("")}\"")
+    }
+
+    signingConfigs {
+        if (hatReleaseSignatur) {
+            create("release") {
+                storeFile = file(signierDatei!!)
+                storePassword = signierPasswort
+                keyAlias = signierAlias
+                keyPassword = signierSchluesselPasswort
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (hatReleaseSignatur) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {

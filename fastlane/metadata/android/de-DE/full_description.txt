@@ -1,0 +1,20 @@
+Dogear ist eine Lese-App für den eigenen Bücherserver. Sie spricht mit einem kleinen, selbst betriebenen Dogear-Server, der vor Audiobookshelf steht. Bibliothek, Fortschritt und Konto bleiben auf deinem Server.
+
+<b>Teil 1 (in Arbeit)</b>
+
+* Anmeldung mit dem bestehenden Audiobookshelf-Konto
+* Comics als CBR und CBZ: Der Server öffnet das Archiv und schickt Seite für Seite, ein 500-MB-Comic öffnet sich also ohne vorherigen Download
+* EPUB und PDF lesen
+* Die Leseposition liegt in Audiobookshelf und folgt dir von Gerät zu Gerät
+
+<b>Stand</b>
+
+Dogear ist früh in der Entwicklung: Die Anmeldung läuft, die Leseansichten entstehen gerade. Teil 1 umfasst den Server und das Lesen am Handy. Hörbücher, Suche und Anfragen, Offline-Downloads und eine Web-Oberfläche folgen später.
+
+<b>Datenschutz</b>
+
+Die App spricht nur mit der Server-Adresse, die du einträgst. Keine Konten bei Dritten, keine Werbung, keine Analyse, keine Tracker.
+
+<b>Du brauchst</b>
+
+Einen laufenden Audiobookshelf-Server und den Dogear-Server (Nix-Flake und NixOS-Beispiel im Repository).

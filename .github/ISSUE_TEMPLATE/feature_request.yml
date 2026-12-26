@@ -1,0 +1,16 @@
+name: Idea or feature request
+description: A feature, a reader improvement, a translation
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: Describe what you want to do with Dogear.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why?
+      description: What is missing or annoying today?

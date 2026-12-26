@@ -1,0 +1,42 @@
+name: Bug report
+description: Something does not work or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what happened instead? A screenshot helps for layout problems. Please remove server addresses and account names you do not want to share.
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where?
+      options:
+        - Android app
+        - Server
+        - Both / not sure
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version (for app problems)
+      placeholder: Pixel 8, Android 15
+  - type: input
+    id: format
+    attributes:
+      label: Book format
+      placeholder: EPUB, PDF, CBR, CBZ, audiobook
+  - type: input
+    id: versions
+    attributes:
+      label: Dogear and Audiobookshelf version
+      placeholder: Dogear 0.1.0, Audiobookshelf 2.38.0
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (optional)
+      description: "App: `adb logcat -d | grep -i dogear`. Server: `journalctl -u dogear -n 100` or the console output. Remove tokens and addresses first."
+      render: text

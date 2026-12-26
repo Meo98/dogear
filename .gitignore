@@ -6,3 +6,12 @@ local.properties
 .idea/
 .superpowers/
 result
+
+# Signatur: Schlüssel und Passwörter nie ins Repo
+.keystore/
+keystore.properties
+*.jks
+*.keystore
+
+# Lokale Prüf-Screenshots vom eigenen Handy (Statusleiste, private Adresse)
+docs/bilder/
