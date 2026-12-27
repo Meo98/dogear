@@ -72,13 +72,23 @@ class WiedergabeVerbindung(context: Context) {
         mit { }
     }
 
+    /** Zuletzt gestartetes Buch, damit «Nochmals» es nach einem Ladefehler neu laden kann. */
+    private var zuletztGestartet: String? = null
+
     fun starten(buchId: String) = mit { c ->
+        zuletztGestartet = buchId
         val args = Bundle().apply { putString(EXTRA_BUCH, buchId) }
         c.sendCustomCommand(SessionCommand(AKTION_STARTEN, Bundle.EMPTY), args)
     }
 
     /** Spielt oder pausiert; nach einem Fehler («Nochmals») bereitet es die Wiedergabe neu vor. */
     fun abspielenPause() = mit { c -> Util.handlePlayPauseButtonAction(c) }
+
+    /** «Nochmals» nach einem Fehler: ohne geladenes Buch neu laden, sonst wie ▶. */
+    fun nochmals() {
+        val id = zuletztGestartet
+        if (_zustand.value.buchId == null && id != null) starten(id) else abspielenPause()
+    }
 
     /** Springt an [sekunden] ab Buchanfang, auch über Spurgrenzen. */
     fun springen(sekunden: Double) = mit { c -> springenMit(c, sekunden) }

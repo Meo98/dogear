@@ -17,6 +17,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CacheBitmapLoader
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -63,6 +64,24 @@ private const val POSITION_TAKT_MS = 1_000L
 
 /** Höchstens so lange wartet der Dienst beim Beenden auf das letzte Speichern. */
 private const val ENDE_SPEICHERN_MS = 2_000L
+
+/** Höchstens so lange verzögert die Server-Abfrage ▶ nach einer langen Pause. */
+private const val STAND_PRUEFEN_MS = 3_000L
+
+/** Knöpfe für Systemoberflächen (Sperrbildschirm, Benachrichtigung): ±30 s statt Datei-Sprung. */
+@OptIn(UnstableApi::class)
+private fun sprungKnoepfe(): List<CommandButton> = listOf(
+    CommandButton.Builder(CommandButton.ICON_SKIP_BACK_30)
+        .setPlayerCommand(Player.COMMAND_SEEK_BACK)
+        .setDisplayName("30 s zurück")
+        .setSlots(CommandButton.SLOT_BACK)
+        .build(),
+    CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30)
+        .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
+        .setDisplayName("30 s vor")
+        .setSlots(CommandButton.SLOT_FORWARD)
+        .build(),
+)
 
 /** Wer sich mit der Session verbinden darf. */
 internal enum class Zugang {
@@ -148,6 +167,9 @@ private class GeladenesBuch(
 class WiedergabeDienst : MediaSessionService() {
     private lateinit var app: App
     private lateinit var player: ExoPlayer
+
+    /** Was die Session nach aussen zeigt: [player] mit ±30 s für Systemtasten. */
+    private lateinit var spieler: HoerSpieler
     private var session: MediaSession? = null
 
     private val dienstScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -158,6 +180,12 @@ class WiedergabeDienst : MediaSessionService() {
     private var buch: GeladenesBuch? = null
     private var fehler: String? = null
     private var ladeJob: Job? = null
+
+    /** Seit wann (elapsedRealtime) angehalten; null = spielt oder frisch geladen. */
+    private var pausiertSeit: Long? = null
+
+    /** Läuft gerade: Server-Stand vor ▶ holen. */
+    private var pruefJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -176,12 +204,14 @@ class WiedergabeDienst : MediaSessionService() {
             .setSeekForwardIncrementMs(SPRUNG_MS)
             .build()
         player.addListener(Beobachter())
+        spieler = HoerSpieler(player, achse = { buch?.zeitachse }, vorAbspielen = ::vorAbspielen, beiPause = { pruefJob?.cancel() })
         val oeffnen = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, player)
+        session = MediaSession.Builder(this, spieler)
             .setCallback(Rueckrufe())
+            .setMediaButtonPreferences(sprungKnoepfe())
             // Cover über dieselbe Quelle, damit auch dort der Header nur zum eigenen Server geht.
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader.Builder(this).setDataSourceFactory(quelle).build()))
             .setSessionActivity(oeffnen)
@@ -237,7 +267,7 @@ class WiedergabeDienst : MediaSessionService() {
         val b = buch
         if (b != null && b.id == buchId && player.mediaItemCount > 0) {
             if (player.playbackState == Player.STATE_IDLE) player.prepare()
-            player.play()
+            spieler.play()
             return
         }
         ladeJob?.cancel()
@@ -257,18 +287,23 @@ class WiedergabeDienst : MediaSessionService() {
         val api = app.api
         val inhalt = api.hoerbuch(buchId)
         val detail = api.buch(buchId)
-        val stand = try {
-            api.fortschritt(buchId)
-        } catch (e: ApiFehler.AnmeldungAbgelaufen) {
-            throw e
-        } catch (e: ApiFehler) {
-            // Ohne Position lässt sich trotzdem hören.
-            null
-        }
         if (inhalt.spuren.isEmpty()) {
             fehlerSetzen("Keine Audiodateien")
             return
         }
+        val achse = Zeitachse(inhalt.spuren, inhalt.kapitel)
+        // Ohne lesbaren Fortschritt nicht abspielen: sonst begänne es bei 0 und überschriebe ihn.
+        val stand = try {
+            api.fortschritt(buchId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiFehler.AnmeldungAbgelaufen) {
+            throw e
+        } catch (e: Exception) {
+            fehlerSetzen("Fortschritt konnte nicht geladen werden")
+            return
+        }
+        val start = startSekunden(stand, achse.dauer)
         val cover = android.net.Uri.parse(api.coverUrl(buchId))
         val metadaten = MediaMetadata.Builder()
             .setTitle(detail.kurz.titel)
@@ -285,9 +320,6 @@ class WiedergabeDienst : MediaSessionService() {
                 .setMediaMetadata(metadaten)
                 .build()
         }
-        val achse = Zeitachse(inhalt.spuren, inhalt.kapitel)
-        // Fertig gehörte Bücher beginnen von vorn.
-        val start = stand?.takeUnless { it.fertig }?.sekunden ?: 0.0
 
         // Das bisherige Buch zuerst sichern.
         positionMelden()
@@ -302,14 +334,51 @@ class WiedergabeDienst : MediaSessionService() {
                 speichern = { api.fortschrittSetzen(buchId, it) },
                 uhr = SystemClock::elapsedRealtime,
                 scope = speicherScope,
+                bekannterStand = stand?.aktualisiert ?: 0L,
             ),
         )
+        pruefJob?.cancel()
+        pausiertSeit = null
         fehler = null
         extrasSenden()
         val (spur, ms) = achse.zuSpur(start)
         player.setMediaItems(eintraege, spur, ms)
         player.prepare()
         player.play()
+    }
+
+    /**
+     * Vor ▶: War das Buch über eine Minute pausiert, zuerst den Server-Stand holen; wurde
+     * anderswo weitergehört (neuer und mehr als 5 s anders), dorthin springen. Schlägt die
+     * Abfrage fehl, geht es an der eigenen Position weiter.
+     */
+    private fun vorAbspielen(abspielen: () -> Unit) {
+        val b = buch
+        val pausiert = pausiertSeit?.let { SystemClock.elapsedRealtime() - it }
+        if (b == null || player.mediaItemCount == 0 || !standPruefen(pausiert)) {
+            abspielen()
+            return
+        }
+        if (pruefJob?.isActive == true) return
+        pruefJob = dienstScope.launch {
+            val server = try {
+                withTimeoutOrNull(STAND_PRUEFEN_MS) { app.api.fortschritt(b.id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (buch !== b) return@launch
+            val lokal = b.zeitachse.zuGesamt(player.currentMediaItemIndex, player.currentPosition)
+            val ziel = fremdeSekunden(server, b.fortschritt.bekannterStand, lokal)
+            if (server != null && ziel != null) {
+                b.fortschritt.standUebernommen(server.aktualisiert)
+                val (spur, ms) = b.zeitachse.zuSpur(ziel)
+                player.seekTo(spur, ms)
+            }
+            pausiertSeit = null
+            abspielen()
+        }
     }
 
     private fun fehlerSetzen(text: String?) {
@@ -339,6 +408,7 @@ class WiedergabeDienst : MediaSessionService() {
 
     private inner class Beobachter : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            pausiertSeit = if (playWhenReady) null else pausiertSeit ?: SystemClock.elapsedRealtime()
             if (!playWhenReady) {
                 positionMelden()
                 buch?.fortschritt?.pause()
@@ -360,9 +430,8 @@ class WiedergabeDienst : MediaSessionService() {
             when (playbackState) {
                 Player.STATE_READY -> fehlerSetzen(null)
                 Player.STATE_ENDED -> buch?.let {
-                    // Ende der letzten Spur: fertig, unabhängig von kleinen Dauer-Abweichungen.
-                    it.fortschritt.position(it.zeitachse.dauer, it.zeitachse.dauer, laeuft = false)
-                    it.fortschritt.pause()
+                    // Ende der letzten Spur: nur hier gilt das Buch als fertig gehört.
+                    it.fortschritt.ende(it.zeitachse.dauer)
                 }
                 else -> Unit
             }

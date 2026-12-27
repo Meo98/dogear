@@ -1,9 +1,11 @@
 package app.dogear.app.hoeren
 
+import androidx.media3.common.Player
 import app.dogear.shared.Kapitel
 import app.dogear.shared.Spur
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class ZeitachseTest {
     private val spuren = listOf(
@@ -43,5 +45,26 @@ class ZeitachseTest {
         assertEquals("Drei", achse.kapitelBei(300.0).titel)
         assertEquals("Drei", achse.kapitelBei(1000.0).titel)
         assertEquals("Eins", achse.kapitelBei(-1.0).titel)
+    }
+
+    @Test
+    fun sprungUeberSpurgrenzen() {
+        assertEquals(1 to 20_000L, achse.verschoben(0, 90_000L, 30.0))
+        assertEquals(0 to 80_000L, achse.verschoben(1, 10_000L, -30.0))
+        // Am Rand begrenzt.
+        assertEquals(0 to 0L, achse.verschoben(0, 10_000L, -30.0))
+        assertEquals(2 to 100_000L, achse.verschoben(2, 90_000L, 30.0))
+    }
+
+    @Test
+    fun systemtastenSpringen30Sekunden() {
+        // Kopfhörer-Doppel-/Dreifachklick und Weiter/Zurück auf Sperrbildschirm: ±30 s, nie ganze Dateien.
+        assertEquals(30.0, systemSprung(Player.COMMAND_SEEK_TO_NEXT))
+        assertEquals(30.0, systemSprung(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+        assertEquals(30.0, systemSprung(Player.COMMAND_SEEK_FORWARD))
+        assertEquals(-30.0, systemSprung(Player.COMMAND_SEEK_TO_PREVIOUS))
+        assertEquals(-30.0, systemSprung(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM))
+        assertEquals(-30.0, systemSprung(Player.COMMAND_SEEK_BACK))
+        assertNull(systemSprung(Player.COMMAND_PLAY_PAUSE))
     }
 }

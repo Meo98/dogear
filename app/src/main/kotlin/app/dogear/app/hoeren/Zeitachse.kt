@@ -1,5 +1,6 @@
 package app.dogear.app.hoeren
 
+import androidx.media3.common.Player
 import app.dogear.shared.Kapitel
 import app.dogear.shared.Spur
 import kotlin.math.roundToLong
@@ -35,4 +36,17 @@ class Zeitachse(private val spuren: List<Spur>, val kapitel: List<Kapitel>) {
         if (kapitel.isEmpty()) return Kapitel(0, "", 0.0, dauer)
         return kapitel.lastOrNull { it.start <= sekunden } ?: kapitel.first()
     }
+
+    /** Position nach einem Sprung um [deltaSekunden] ab Spur [spur]/[positionMs], auch über Spurgrenzen. */
+    fun verschoben(spur: Int, positionMs: Long, deltaSekunden: Double): Pair<Int, Long> =
+        zuSpur(zuGesamt(spur, positionMs) + deltaSekunden)
 }
+
+/** Sprung in Sekunden, den eine Systemtaste (Sperrbildschirm, Kopfhörer, Bluetooth) auslöst; null = kein Sprung. */
+internal fun systemSprung(befehl: Int): Double? = when (befehl) {
+    Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_FORWARD -> SYSTEM_SPRUNG_S
+    Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, Player.COMMAND_SEEK_BACK -> -SYSTEM_SPRUNG_S
+    else -> null
+}
+
+internal const val SYSTEM_SPRUNG_S = 30.0

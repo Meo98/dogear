@@ -1,5 +1,7 @@
 package app.dogear.app.hoeren
 
+import app.dogear.app.daten.ApiFehler
+import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -7,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 
 /** Abstand der Speicherungen während der Wiedergabe. */
 internal const val SPEICHER_ABSTAND_MS = 15_000L
@@ -14,8 +17,59 @@ internal const val SPEICHER_ABSTAND_MS = 15_000L
 /** Schutzzeit nach dem Start eines Hörbuchs, in der nie gespeichert wird. */
 internal const val START_SCHUTZ_MS = 5_000L
 
-/** Ab diesem Anteil gilt ein Hörbuch als fertig gehört. */
-internal const val FERTIG_AB = 0.98
+/** So knapp vor dem Ende gilt ein fertig gehörtes Buch als «am Schluss» und beginnt von vorn (wie ABS: 10 s). */
+internal const val SCHLUSS_S = 10.0
+
+/** Nach so langer Pause fragt ▶ zuerst den Server, ob anderswo weitergehört wurde. */
+internal const val PAUSE_PRUEFEN_AB_MS = 60_000L
+
+/** Mehr als so viel muss der fremde Stand abweichen, damit dorthin gesprungen wird. */
+internal const val FREMD_ABWEICHUNG_S = 5.0
+
+/**
+ * Startposition aus dem Server-Stand: von vorn nur, wenn das Buch fertig ist und am Schluss
+ * steht; sonst an der gespeicherten Position (auch bei von Hand als fertig markierten Büchern).
+ */
+internal fun startSekunden(stand: Fortschritt?, dauer: Double): Double {
+    val s = stand?.sekunden ?: return 0.0
+    return if (stand.fertig && s >= dauer - SCHLUSS_S) 0.0 else s
+}
+
+/** Ergebnis des Fortschritt-Lesens vor dem Start. */
+internal sealed interface StartStand {
+    data class Bei(val sekunden: Double) : StartStand
+
+    /** Fortschritt nicht lesbar: nicht abspielen, sonst würde bei 0 begonnen und das überschrieben. */
+    data object NichtLesbar : StartStand
+}
+
+/** Liest den Fortschritt über [lesen] (null = keiner vorhanden). Abgelaufene Anmeldung geht weiter. */
+internal suspend fun startStand(dauer: Double, lesen: suspend () -> Fortschritt?): StartStand {
+    val stand = try {
+        lesen()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: ApiFehler.AnmeldungAbgelaufen) {
+        throw e
+    } catch (e: Exception) {
+        return StartStand.NichtLesbar
+    }
+    return StartStand.Bei(startSekunden(stand, dauer))
+}
+
+/** true, wenn das Buch so lange pausiert war, dass vor ▶ der Server-Stand geholt wird; null = lief nicht/pausiert nicht. */
+internal fun standPruefen(pausiertMs: Long?): Boolean = pausiertMs != null && pausiertMs > PAUSE_PRUEFEN_AB_MS
+
+/**
+ * Wurde anderswo weitergehört? Liefert die Position des Server-Stands, wenn er neuer ist als
+ * [bekannterStand] (Zeit der letzten eigenen Speicherung) und um mehr als 5 s von [lokal]
+ * abweicht; sonst null. Anderswo fertig gehört zählt nicht (das Ende springt nicht).
+ */
+internal fun fremdeSekunden(server: Fortschritt?, bekannterStand: Long, lokal: Double): Double? {
+    val s = server?.sekunden ?: return null
+    if (server.fertig || server.aktualisiert <= bekannterStand) return null
+    return if (abs(s - lokal) > FREMD_ABWEICHUNG_S) s else null
+}
 
 /**
  * Entscheidet, wann die Hörposition zum Server geht: alle 15 s während der Wiedergabe,
@@ -26,13 +80,23 @@ internal const val FERTIG_AB = 0.98
  * Beenden des Dienstes nicht abgebrochen werden, sonst geht die letzte Position verloren.
  * Gespeichert wird immer der neueste Stand; schlägt das Speichern fehl, versucht es der
  * nächste Anlass nochmals.
+ *
+ * [bekannterStand] ist die Server-Zeit (`aktualisiert`) des Stands, mit dem das Buch geladen
+ * wurde; danach zählt die [wanduhr]-Zeit der letzten eigenen Speicherung.
  */
 class HoerFortschritt(
     private val speichern: suspend (FortschrittSetzen) -> Unit,
     private val uhr: () -> Long,
     private val scope: CoroutineScope,
+    private val wanduhr: () -> Long = System::currentTimeMillis,
+    bekannterStand: Long = 0L,
 ) {
-    private data class Stand(val sekunden: Double, val dauer: Double)
+    /** [fertig] nur, wenn die letzte Spur zu Ende gespielt hat. */
+    private data class Stand(val sekunden: Double, val dauer: Double, val fertig: Boolean = false)
+
+    /** Zeit (ms seit 1970) des neuesten Stands, den dieses Gerät kennt: eigene Speicherung oder übernommen. */
+    @Volatile var bekannterStand: Long = bekannterStand
+        private set
 
     private val start = uhr()
     private var letzterAnlass = start
@@ -53,6 +117,18 @@ class HoerFortschritt(
     /** Wiedergabe angehalten oder gestoppt. */
     fun pause() {
         jetztSpeichern()
+    }
+
+    /** Letzte Spur zu Ende gespielt: als fertig speichern (nur hier geht fertig=true mit). */
+    fun ende(dauer: Double) {
+        if (dauer <= 0.0) return
+        aktuell = Stand(dauer, dauer, fertig = true)
+        jetztSpeichern()
+    }
+
+    /** Ein fremder Server-Stand mit Zeit [aktualisiert] wurde übernommen. */
+    fun standUebernommen(aktualisiert: Long) {
+        bekannterStand = maxOf(bekannterStand, aktualisiert)
     }
 
     /** Gesprungen (Kapitel, ±30 s, Regler). */
@@ -77,6 +153,7 @@ class HoerFortschritt(
                 try {
                     speichern(alsAnfrage(stand))
                     gespeichert = stand
+                    bekannterStand = maxOf(bekannterStand, wanduhr())
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -88,11 +165,12 @@ class HoerFortschritt(
 
     private fun alsAnfrage(s: Stand): FortschrittSetzen {
         val anteil = (s.sekunden / s.dauer).coerceIn(0.0, 1.0)
-        // Nie false: ABS würde ein fertiges Buch sonst auf 0 zurücksetzen.
+        // Nie false: ABS würde ein fertiges Buch sonst auf 0 zurücksetzen. Sonst null: ABS
+        // markiert selbst bei < 10 s Rest als fertig und hebt es auf, wenn mehr übrig ist.
         return FortschrittSetzen(
             anteil = anteil,
             locator = null,
-            fertig = if (anteil >= FERTIG_AB) true else null,
+            fertig = if (s.fertig) true else null,
             sekunden = s.sekunden,
             dauer = s.dauer,
         )

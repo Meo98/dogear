@@ -78,8 +78,13 @@ fun PlayerScreen(vm: PlayerViewModel, api: ServerApi, onZurueck: () -> Unit) {
     ) { innen ->
         val m = Modifier.padding(innen)
         if (a.buchId == null) {
-            Box(m.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(
+                m.fillMaxSize().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            ) {
                 Text(a.fehler ?: "Nichts geladen", textAlign = TextAlign.Center)
+                if (a.fehler != null) Button(onClick = vm::nochmals) { Text("Nochmals") }
             }
             return@Scaffold
         }
@@ -98,7 +103,7 @@ fun PlayerScreen(vm: PlayerViewModel, api: ServerApi, onZurueck: () -> Unit) {
             }
             a.fehler?.let {
                 Text(it, color = MaterialTheme.colorScheme.error)
-                Button(onClick = vm::abspielenPause) { Text("Nochmals") }
+                Button(onClick = vm::nochmals) { Text("Nochmals") }
             }
             Regler(a, vm)
             Text(restzeitText(a.restGesamt), style = MaterialTheme.typography.bodyMedium)

@@ -85,6 +85,7 @@ class PlayerViewModel(private val wiedergabe: WiedergabeVerbindung, val schlafti
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ansicht(wiedergabe.zustand.value))
 
     fun abspielenPause() = wiedergabe.abspielenPause()
+    fun nochmals() = wiedergabe.nochmals()
     fun vor30() = wiedergabe.vor30()
     fun zurueck30() = wiedergabe.zurueck30()
     fun tempo(f: Float) = wiedergabe.tempo(f)
