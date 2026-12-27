@@ -1,5 +1,6 @@
 package app.dogear.app.suche
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -53,15 +54,22 @@ import app.dogear.shared.Suchergebnis
 fun SucheScreen(vm: SucheViewModel, api: ServerApi, onBuch: (String) -> Unit, modifier: Modifier = Modifier) {
     val text by vm.text.collectAsStateWithLifecycle()
     val ergebnis by vm.ergebnis.collectAsStateWithLifecycle()
-    val meldung by vm.meldung.collectAsStateWithLifecycle()
-    val anfordernd by vm.anfordernd.collectAsStateWithLifecycle()
-    val blatt by vm.blatt.collectAsStateWithLifecycle()
-    val vorhanden by vm.schonVorhanden.collectAsStateWithLifecycle()
+    val a = vm.anforderer
+    val fundOffen by vm.fundOffen.collectAsStateWithLifecycle()
+    fundOffen?.let { f ->
+        BackHandler { vm.fundSchliessen() }
+        FundDetailScreen(f, api, a, onZurueck = vm::fundSchliessen, onBuch = onBuch)
+        return
+    }
+    val meldung by a.meldung.collectAsStateWithLifecycle()
+    val anfordernd by a.anfordernd.collectAsStateWithLifecycle()
+    val blatt by a.blatt.collectAsStateWithLifecycle()
+    val vorhanden by a.schonVorhanden.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(meldung) {
         val m = meldung ?: return@LaunchedEffect
         snackbar.showSnackbar(m)
-        vm.meldungGezeigt()
+        a.meldungGezeigt()
     }
     Scaffold(modifier, snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0)) { innen ->
         Column(Modifier.padding(innen).fillMaxSize()) {
@@ -86,8 +94,8 @@ fun SucheScreen(vm: SucheViewModel, api: ServerApi, onBuch: (String) -> Unit, mo
             }
         }
     }
-    blatt?.let { AngeboteBlatt(it, vm) }
-    vorhanden?.let { VorhandenDialog(it, onBuch, vm) }
+    blatt?.let { AngeboteBlatt(it, a) }
+    vorhanden?.let { VorhandenDialog(it, onBuch, a) }
 }
 
 @Composable
@@ -123,7 +131,7 @@ private fun Treffer(
 /** Eine Fundkarte: Cover, Titel, Autor, darunter die Knöpfe; «Andere Version» gehört zur Karte. */
 @Composable
 private fun FundZeile(f: Fund, api: ServerApi, anfordernd: Set<String>, vm: SucheViewModel) {
-    OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    OutlinedCard(onClick = { vm.fundOeffnen(f) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FundCover(f.coverUrl, f.titel, api, Modifier.width(72.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -132,12 +140,12 @@ private fun FundZeile(f: Fund, api: ServerApi, anfordernd: Set<String>, vm: Such
                 if (zeile.isNotEmpty()) Text(zeile, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 // Untereinander: bricht auch bei grosser Schrift nie um oder wird abgeschnitten.
                 AnfordernKnopf("Buch anfordern", "${f.quelleId}|BUCH" !in anfordernd, true, Modifier.fillMaxWidth()) {
-                    vm.anfordern(f, Art.BUCH)
+                    vm.anforderer.anfordern(f, Art.BUCH)
                 }
                 AnfordernKnopf("Hörbuch anfordern", "${f.quelleId}|HOERBUCH" !in anfordernd, false, Modifier.fillMaxWidth()) {
-                    vm.anfordern(f, Art.HOERBUCH)
+                    vm.anforderer.anfordern(f, Art.HOERBUCH)
                 }
-                TextButton(onClick = { vm.blattOeffnen(f) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                TextButton(onClick = { vm.anforderer.blattOeffnen(f) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Text("Andere Version", maxLines = 1)
                 }
             }
@@ -161,16 +169,16 @@ private fun AnfordernKnopf(text: String, aktiv: Boolean, gefuellt: Boolean, modi
 
 /** 409 beim Anfordern: das Buch liegt schon da. */
 @Composable
-private fun VorhandenDialog(d: SchonVorhanden, onBuch: (String) -> Unit, vm: SucheViewModel) {
+fun VorhandenDialog(d: SchonVorhanden, onBuch: (String) -> Unit, a: Anforderer) {
     AlertDialog(
-        onDismissRequest = vm::vorhandenSchliessen,
+        onDismissRequest = a::vorhandenSchliessen,
         title = { Text("Schon in deiner Bibliothek") },
         text = { Text("«${d.fund.titel}» liegt schon in deiner Bibliothek. Öffnen oder trotzdem anfordern?") },
         confirmButton = {
-            TextButton(onClick = { vm.vorhandenSchliessen(); onBuch(d.buchId) }) { Text("Öffnen") }
+            TextButton(onClick = { a.vorhandenSchliessen(); onBuch(d.buchId) }) { Text("Öffnen") }
         },
         dismissButton = {
-            TextButton(onClick = vm::trotzdemAnfordern) { Text("Trotzdem anfordern") }
+            TextButton(onClick = a::trotzdemAnfordern) { Text("Trotzdem anfordern") }
         },
     )
 }

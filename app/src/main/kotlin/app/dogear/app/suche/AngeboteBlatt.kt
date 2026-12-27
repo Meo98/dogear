@@ -26,28 +26,28 @@ import app.dogear.shared.Art
 /** Blatt «Andere Version»: wählbare Angebote zu einem Fund; Tipp fordert genau dieses Angebot an. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AngeboteBlatt(blatt: Blatt, vm: SucheViewModel) {
-    ModalBottomSheet(onDismissRequest = vm::blattSchliessen) {
+fun AngeboteBlatt(blatt: Blatt, a: Anforderer) {
+    ModalBottomSheet(onDismissRequest = a::blattSchliessen) {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(blatt.fund.titel, style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(blatt.art == Art.BUCH, { vm.blattArt(Art.BUCH) }, { Text("Buch") })
-                FilterChip(blatt.art == Art.HOERBUCH, { vm.blattArt(Art.HOERBUCH) }, { Text("Hörbuch") })
+                FilterChip(blatt.art == Art.BUCH, { a.blattArt(Art.BUCH) }, { Text("Buch") })
+                FilterChip(blatt.art == Art.HOERBUCH, { a.blattArt(Art.HOERBUCH) }, { Text("Hörbuch") })
             }
-            when (val a = blatt.angebote) {
+            when (val ang = blatt.angebote) {
                 Laden.Laeuft -> CircularProgressIndicator()
                 is Laden.Fehler -> {
-                    Text(a.text, color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = vm::blattNochmals) { Text("Nochmals") }
+                    Text(ang.text, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = a::blattNochmals) { Text("Nochmals") }
                 }
-                is Laden.Fertig -> if (a.wert.isEmpty()) {
+                is Laden.Fertig -> if (ang.wert.isEmpty()) {
                     Text("Keine Angebote gefunden.")
                 } else {
                     LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(a.wert, key = { it.angebotId }) { o ->
+                        items(ang.wert, key = { it.angebotId }) { o ->
                             AngebotZeile(o) {
-                                vm.anfordern(blatt.fund, blatt.art, o.angebotId)
-                                vm.blattSchliessen()
+                                a.anfordern(blatt.fund, blatt.art, o.angebotId)
+                                a.blattSchliessen()
                             }
                         }
                     }
