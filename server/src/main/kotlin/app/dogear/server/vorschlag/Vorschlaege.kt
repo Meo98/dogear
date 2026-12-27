@@ -15,24 +15,32 @@ import app.dogear.shared.Vorschlaege
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 const val QUELLEN_NICHT_ERREICHBAR = "Quellen gerade nicht erreichbar"
 const val GENRES_WAEHLEN = "Wähle Genres, damit hier Vorschläge erscheinen"
+const val WIRD_BERECHNET = "Vorschläge werden berechnet"
 
 /** So lange gilt der Cache als frisch; älter wird er sofort geliefert und im Hintergrund neu berechnet. */
 private const val FRISCH_MS = 6L * 3600 * 1000
+
+/** So lange gilt ein Ergebnis mit Hinweis (Quellen weg), bevor wieder gerechnet wird. */
+private const val NEGATIV_MS = 3L * 60 * 1000
+private const val VERSUCHE_BEI_GENREWECHSEL = 3
+private const val MAX_GLEICHZEITIG = 2
 private const val HOLEN = 30
 private const val JE_GENRE = 12
 private const val FUER_DICH = 15
@@ -68,42 +76,67 @@ class VorschlagDienst(
     private val sprache: String? = "ger",
     private val uhr: () -> Long = System::currentTimeMillis,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val warteMs: Long = 3_000,
 ) {
     private val log = LoggerFactory.getLogger(VorschlagDienst::class.java)
+    private val fuerDichSperre = Semaphore(MAX_GLEICHZEITIG)
 
-    /** Laufende Hintergrund-Berechnungen je Benutzer (höchstens eine). */
-    private val laufend = ConcurrentHashMap<String, Job>()
+    /** Laufende Berechnungen je Benutzer (höchstens eine; Single-Flight für kalten Cache, alten Cache und PUT). */
+    private val laufend = ConcurrentHashMap<String, Deferred<Vorschlaege>>()
+
+    /** Ohne Datenbank: Ergebnisse nur im Speicher, damit eine Hintergrund-Berechnung nicht verloren geht. */
+    private val fluechtig = ConcurrentHashMap<String, Pair<Vorschlaege, Long>>()
+
+    /** Ergebnisse mit Hinweis (Quellen weg), kurz gemerkt, damit Wiederholungen tote Quellen nicht belasten. */
+    private val negativ = ConcurrentHashMap<String, Vorschlaege>()
 
     suspend fun fuer(benutzer: String, token: String): Vorschlaege {
-        val gemerkt = speicher?.let { s -> io { s.cache(benutzer) } }
+        val gemerkt = cacheLesen(benutzer)
+        val kurzWeg = negativ[benutzer]?.takeIf { uhr() - it.erstellt < NEGATIV_MS }
         val v = when {
-            gemerkt == null -> berechnenUndMerken(benutzer, token)
-            uhr() - gemerkt.second < FRISCH_MS -> gemerkt.first
-            else -> {
-                anstossen(benutzer, token)
+            gemerkt != null && uhr() - gemerkt.second < FRISCH_MS -> gemerkt.first
+            gemerkt != null -> {
+                if (kurzWeg == null) anstossen(benutzer, token)
                 gemerkt.first
+            }
+            kurzWeg != null -> kurzWeg
+            else -> {
+                // Kalt: rechnet im Dienst-Scope (überlebt einen Verbindungsabbruch) und wartet nur kurz.
+                val laeuft = anstossen(benutzer, token)
+                withContext(Dispatchers.Default) { withTimeoutOrNull(warteMs) { laeuft.await() } }
+                    ?: return Vorschlaege(emptyList(), uhr(), WIRD_BERECHNET)
             }
         }
         return ausliefern(benutzer, token, v)
     }
 
-    /** Neu berechnen im Hintergrund, ausser für [benutzer] läuft schon eine Berechnung. */
-    fun anstossen(benutzer: String, token: String) {
-        laufend.computeIfAbsent(benutzer) {
-            scope.launch(start = CoroutineStart.LAZY) {
+    /** Berechnung für [benutzer] im Hintergrund; läuft schon eine, ist es diese. */
+    fun anstossen(benutzer: String, token: String): Deferred<Vorschlaege> {
+        val d = laufend.computeIfAbsent(benutzer) {
+            scope.async(start = CoroutineStart.LAZY) {
                 try {
                     berechnenUndMerken(benutzer, token)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     log.warn("Vorschläge für {} nicht berechnet: {}", benutzer, e.message)
+                    throw e
                 }
             }.also { job -> job.invokeOnCompletion { laufend.remove(benutzer, job) } }
-        }.start()
+        }
+        d.start()
+        return d
     }
 
-    /** Für Tests: wartet, bis alle Hintergrund-Berechnungen fertig sind. */
+    /** Für Tests: wartet, bis alle Hintergrund-Berechnungen fertig sind (Fehler zählen als fertig). */
     internal suspend fun hintergrundAbwarten() = laufend.values.toList().joinAll()
+
+    private suspend fun cacheLesen(benutzer: String): Pair<Vorschlaege, Long>? =
+        if (speicher != null) io { speicher.cache(benutzer) } else fluechtig[benutzer]
+
+    private suspend fun cacheSchreiben(benutzer: String, v: Vorschlaege) {
+        if (speicher != null) io { speicher.cacheSetzen(benutzer, v) } else fluechtig[benutzer] = v to v.erstellt
+    }
 
     /** Genre-Katalog mit Auswahl und Leseprofil; null ohne Datenbank. */
     suspend fun genreWahl(benutzer: String, token: String): List<GenreWahl>? {
@@ -117,18 +150,32 @@ class VorschlagDienst(
     suspend fun genresSetzen(benutzer: String, token: String, schluessel: List<String>): Boolean {
         val s = speicher ?: return false
         io { s.genresSetzen(benutzer, schluessel) }
+        negativ.remove(benutzer)
         anstossen(benutzer, token)
         return true
     }
 
+    /**
+     * Berechnet und merkt: ohne Hinweis im Cache, mit Hinweis kurz als Negativ-Eintrag. Ändern sich die
+     * Lieblingsgenres unterdessen (PUT während der Berechnung), wird mit den neuen nochmals gerechnet.
+     */
     private suspend fun berechnenUndMerken(benutzer: String, token: String): Vorschlaege {
-        val genresVorher = speicher?.let { s -> io { s.genres(benutzer) } }
-        val v = berechnen(benutzer, token, genresVorher.orEmpty())
-        // Nur cachen, wenn die Quellen da waren und die Genres sich unterdessen nicht geändert haben.
-        if (v.hinweis == null && speicher != null && io { speicher.genres(benutzer) } == genresVorher) {
-            io { speicher.cacheSetzen(benutzer, v) }
+        var v: Vorschlaege? = null
+        repeat(VERSUCHE_BEI_GENREWECHSEL) {
+            val vorher = speicher?.let { s -> io { s.genres(benutzer) } }
+            val neu = berechnen(benutzer, token, vorher.orEmpty())
+            v = neu
+            if (speicher == null || io { speicher.genres(benutzer) } == vorher) {
+                if (neu.hinweis == null) {
+                    cacheSchreiben(benutzer, neu)
+                    negativ.remove(benutzer)
+                } else {
+                    negativ[benutzer] = neu
+                }
+                return neu
+            }
         }
-        return v
+        return v!!
     }
 
     private suspend fun berechnen(benutzer: String, token: String, lieblinge: List<String>): Vorschlaege = coroutineScope {
@@ -157,21 +204,30 @@ class VorschlagDienst(
         return gewicht.entries.sortedByDescending { it.value }.map { it.key }
     }
 
-    private suspend fun fuerDich(profil: Leseprofil, neu: (Fund) -> Boolean, zaehler: Zaehler): VorschlagReihe? {
-        val ausReihen = profil.reihen.flatMap { r ->
-            val hoechste = r.hoechsteNummer ?: return@flatMap emptyList()
-            abfragen(zaehler) { shelfmark.reihe(r.name) }.orEmpty()
-                .filter { f -> f.reihe == null || normalisiert(f.reihe!!) == normalisiert(r.name) }
-                .filter { f -> (f.reihenNummer ?: return@filter false) > hoechste }
-                .sortedBy { it.reihenNummer }
-                .filter(neu).let(::ohneDubletten).take(JE_REIHE)
+    private suspend fun fuerDich(profil: Leseprofil, neu: (Fund) -> Boolean, zaehler: Zaehler): VorschlagReihe? = coroutineScope {
+        val brauchbar = { f: Fund -> kernTitel(f.titel).isNotEmpty() && neu(f) }
+        val ausReihen = profil.reihen.map { r ->
+            async {
+                val hoechste = r.hoechsteNummer ?: return@async emptyList()
+                fuerDichAbfrage(zaehler) { shelfmark.reihe(r.name) }.orEmpty()
+                    .filter { f -> f.reihe == null || normalisiert(f.reihe!!) == normalisiert(r.name) }
+                    .filter { f -> (f.reihenNummer ?: return@filter false) > hoechste }
+                    .sortedBy { it.reihenNummer }
+                    .filter(brauchbar).let(::ohneDubletten).take(JE_REIHE)
+            }
         }
-        val vonAutoren = profil.autoren.flatMap { a ->
-            abfragen(zaehler) { shelfmark.vonAutor(a) }.orEmpty().filter(neu).let(::ohneDubletten).take(JE_AUTOR)
+        val vonAutoren = profil.autoren.map { a ->
+            async {
+                fuerDichAbfrage(zaehler) { shelfmark.vonAutor(a) }.orEmpty().filter(brauchbar).let(::ohneDubletten).take(JE_AUTOR)
+            }
         }
-        val funde = ohneDubletten(ausReihen + vonAutoren).take(FUER_DICH)
-        return funde.takeIf { it.isNotEmpty() }?.let { VorschlagReihe("Für dich", null, it) }
+        val funde = ohneDubletten(ausReihen.awaitAll().flatten() + vonAutoren.awaitAll().flatten()).take(FUER_DICH)
+        funde.takeIf { it.isNotEmpty() }?.let { VorschlagReihe("Für dich", null, it) }
     }
+
+    /** Reihen- und Autorabfragen laufen parallel, aber höchstens [MAX_GLEICHZEITIG] gleichzeitig (Hardcover-Grenze). */
+    private suspend fun fuerDichAbfrage(zaehler: Zaehler, block: suspend () -> List<Fund>): List<Fund>? =
+        fuerDichSperre.withPermit { abfragen(zaehler, block) }
 
     /** Quellen der Reihe nach, bis [JE_GENRE] neue Funde da sind; null, wenn nichts zusammenkommt. */
     private suspend fun genreReihe(g: Genre, neu: (Fund) -> Boolean, zaehler: Zaehler): VorschlagReihe? {
@@ -197,7 +253,11 @@ class VorschlagDienst(
                     async {
                         try {
                             Result.success(aufloeser.fund(k))
-                        } catch (e: ShelfmarkFehler) {
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // Ein kaputter Kandidat kostet nur ihn; ein Shelfmark-Ausfall bricht unten ab.
+                            if (e !is ShelfmarkFehler) log.warn("Kandidat «{}» nicht auflösbar: {}", k.titel, e.toString())
                             Result.failure(e)
                         }
                     }
@@ -208,8 +268,9 @@ class VorschlagDienst(
                 if (funde.size >= JE_GENRE) break
                 if (neu(f)) funde.putIfAbsent(dublettenSchluessel(f), f)
             }
-            if (ergebnisse.any { it.isFailure }) {
-                log.warn("Shelfmark beim Auflösen nicht erreichbar: {}", ergebnisse.first { it.isFailure }.exceptionOrNull()?.message)
+            val ausfall = ergebnisse.firstNotNullOfOrNull { it.exceptionOrNull() as? ShelfmarkFehler }
+            if (ausfall != null) {
+                log.warn("Shelfmark beim Auflösen nicht erreichbar: {}", ausfall.message)
                 break
             }
         }

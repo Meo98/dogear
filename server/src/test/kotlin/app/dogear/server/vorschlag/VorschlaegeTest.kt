@@ -15,6 +15,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -130,15 +131,19 @@ class VorschlaegeTest {
         quellen: List<VorschlagQuelle> = emptyList(),
         mitDb: Boolean = true,
         scope: kotlinx.coroutines.CoroutineScope? = null,
+        warteMs: Long = 3_000,
+        aufloesCache: AufloesungsCache? = null,
     ): VorschlagDienst {
         val shelfmark = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(smHandler)))
         val abs = AbsClient("http://abs.test", AbsClient.httpClient(MockEngine(absHandler)))
-        val cache = if (mitDb) speicher else FluechtigerAufloesungsCache()
+        val cache = aufloesCache ?: if (mitDb) speicher else FluechtigerAufloesungsCache()
         val aufloeser = Aufloeser(shelfmark, cache, uhr)
+        val s = if (mitDb) speicher else null
+        val d = if (mitDb) db else null
         return if (scope == null) {
-            VorschlagDienst(shelfmark, quellen, aufloeser, abs, if (mitDb) speicher else null, if (mitDb) db else null, uhr = uhr)
+            VorschlagDienst(shelfmark, quellen, aufloeser, abs, s, d, uhr = uhr, warteMs = warteMs)
         } else {
-            VorschlagDienst(shelfmark, quellen, aufloeser, abs, speicher, db, uhr = uhr, scope = scope)
+            VorschlagDienst(shelfmark, quellen, aufloeser, abs, s, d, uhr = uhr, scope = scope, warteMs = warteMs)
         }
     }
 
@@ -333,13 +338,15 @@ class VorschlaegeTest {
     }
 
     @Test
-    fun ohneDbOhneCacheUndOhneLieblingsgenres() = runTest {
+    fun ohneDbNurFluechtigerCacheOhneLieblingsgenres() = runTest {
         bibliothek += Buch("a", "A", null, genres = listOf("Horror"))
         val q = FakeQuelle("shelfmark", fertige("S", 12))
         val d = dienst(listOf(q), mitDb = false)
         assertEquals(listOf("horror"), d.fuer("usr_a", "T").reihen.map { it.genre })
+        // Ohne Datenbank hält das Ergebnis nur im Speicher (sonst ginge eine Hintergrund-Berechnung verloren).
         d.fuer("usr_a", "T")
-        assertEquals(2, q.aufrufe)
+        assertEquals(1, q.aufrufe)
+        assertEquals(false, d.genresSetzen("usr_a", "T", listOf("krimi")))
     }
 
     @Test
@@ -348,5 +355,96 @@ class VorschlaegeTest {
         val kaputt = FakeQuelle("openlibrary") { throw IllegalStateException("Fehler im Code") }
         val v = dienst(listOf(kaputt, FakeQuelle("shelfmark", fertige("S", 3)))).fuer("usr_a", "T")
         assertEquals(3, v.reihen.single().funde.size)
+    }
+
+    // --- Fix-Runde 1: kalter Cache, Single-Flight, Negativ-Eintrag, robustes Auflösen ---
+
+    private fun langsam(tor: CompletableDeferred<Unit>) = FakeQuelle("shelfmark") { g -> tor.await(); fertige("S", 12)(g) }
+
+    @Test
+    fun kalterCacheBlockiertNichtUndLiefertDanachAusDemCache() = runTest {
+        speicher.genresSetzen("usr_a", listOf("krimi"))
+        val tor = CompletableDeferred<Unit>()
+        val q = langsam(tor)
+        val d = dienst(listOf(q), warteMs = 200)
+        val start = System.nanoTime()
+        val kalt = d.fuer("usr_a", "T")
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 2_000, "kalter Aufruf muss begrenzt warten")
+        assertEquals(emptyList(), kalt.reihen)
+        assertEquals("Vorschläge werden berechnet", kalt.hinweis)
+        tor.complete(Unit)
+        d.hintergrundAbwarten()
+        val danach = d.fuer("usr_a", "T")
+        assertEquals(listOf("krimi"), danach.reihen.map { it.genre })
+        assertNull(danach.hinweis)
+        assertEquals(1, q.aufrufe)
+    }
+
+    @Test
+    fun zweiKalteAufrufeEineBerechnung() = runTest {
+        speicher.genresSetzen("usr_a", listOf("krimi"))
+        val tor = CompletableDeferred<Unit>()
+        val q = langsam(tor)
+        val d = dienst(listOf(q), warteMs = 200)
+        val a = async { d.fuer("usr_a", "T") }
+        val b = async { d.fuer("usr_a", "T") }
+        assertEquals("Vorschläge werden berechnet", a.await().hinweis)
+        assertEquals("Vorschläge werden berechnet", b.await().hinweis)
+        tor.complete(Unit)
+        d.hintergrundAbwarten()
+        assertEquals(1, q.aufrufe)
+    }
+
+    @Test
+    fun genresSetzenDannAbrufenEineBerechnung() = runTest {
+        val q = FakeQuelle("shelfmark", fertige("S", 12))
+        val d = dienst(listOf(q))
+        assertTrue(d.genresSetzen("usr_a", "T", listOf("krimi")))
+        assertEquals(listOf("krimi"), d.fuer("usr_a", "T").reihen.map { it.genre })
+        d.hintergrundAbwarten()
+        assertEquals(1, q.aufrufe)
+    }
+
+    @Test
+    fun quellenWegKurzGemerkt() = runTest {
+        shelfmarkWeg = true
+        speicher.genresSetzen("usr_a", listOf("krimi"))
+        val shelfmark = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(smHandler)))
+        val q = ShelfmarkQuelle(shelfmark)
+        val d = dienst(listOf(q))
+        assertEquals("Quellen gerade nicht erreichbar", d.fuer("usr_a", "T").hinweis)
+        val nachErster = shelfmarkAnfragen
+        jetzt += 2L * 60 * 1000
+        assertEquals("Quellen gerade nicht erreichbar", d.fuer("usr_a", "T").hinweis)
+        assertEquals(nachErster, shelfmarkAnfragen)
+        assertNull(speicher.cache("usr_a"))
+        // Nach 3 Minuten wird es wieder versucht.
+        jetzt += 2L * 60 * 1000
+        d.fuer("usr_a", "T")
+        assertTrue(shelfmarkAnfragen > nachErster)
+    }
+
+    @Test
+    fun einKaputterKandidatKostetNurIhn() = runTest {
+        speicher.genresSetzen("usr_a", listOf("krimi"))
+        for (i in 1..3) finden["Krimi $i"] = listOf(sm("ol$i", "Krimi $i", "Anna Autor$i"))
+        val kaputterCache = object : AufloesungsCache {
+            override fun holen(schluessel: String) =
+                if (schluessel.startsWith("krimi 2|")) throw IllegalStateException("kaputt") else speicher.holen(schluessel)
+            override fun merken(schluessel: String, fund: Fund?) = speicher.merken(schluessel, fund)
+        }
+        val ol = FakeQuelle("openlibrary") { _ -> (1..3).map { i -> Kandidat("Krimi $i", listOf("Anna Autor$i"), null, "openlibrary") } }
+        val v = dienst(listOf(ol), aufloesCache = kaputterCache).fuer("usr_a", "T")
+        assertEquals(listOf("hardcover:ol1", "hardcover:ol3"), v.reihen.single().funde.map { it.quelleId })
+    }
+
+    @Test
+    fun fuerDichOhneLeerenKerntitel() = runTest {
+        bibliothek += Buch("li_1", "Eric", "Terry Pratchett")
+        vonAutor["Terry Pratchett"] = listOf(
+            sm("x1", "(Mort) By Terry Pratchett (Author) Paperback on", "Terry Pratchett"),
+            sm("p1", "Pyramids", "Terry Pratchett"),
+        )
+        assertEquals(listOf("Pyramids"), dienst().fuer("usr_a", "T").fuerDich().map { it.titel })
     }
 }
