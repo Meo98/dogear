@@ -57,6 +57,21 @@ class AngebotswahlTest {
     }
 
     @Test
+    fun umlauteUndEszettWerdenGefaltet() {
+        val autoren = listOf("Frank Herbert")
+        // ü = ue = u, in beide Richtungen.
+        assertTrue(passt("Frank Herbert - Der Wuestenplanet", titel = "Der Wüstenplanet", autoren = autoren))
+        assertTrue(passt("Frank.Herbert.Der.Wustenplanet.EPUB", titel = "Der Wüstenplanet", autoren = autoren))
+        assertTrue(passt("Frank Herbert - Der Wüstenplanet", titel = "Der Wuestenplanet", autoren = autoren))
+        // ß = ss, auch im Autor-Nachnamen (ö = oe).
+        assertTrue(passt("Grosse Erwartungen", titel = "Große Erwartungen", autoren = emptyList()))
+        assertTrue(passt("Jede Frau", releaseAutor = "Agota Lavoyer", titel = "Jede Frau", autoren = listOf("Agota Lavöyer")))
+        assertTrue(passt("Schoenberg - Kleine Stunde", titel = "Kleine Stunde", autoren = listOf("Anna Schönberg")))
+        // Faltung macht aus anderen Wörtern keine Treffer.
+        assertFalse(passt("Frank Herbert - Der Wüstenplanet", titel = "Der Wüstenplanet", autoren = listOf("Max Brod")))
+    }
+
+    @Test
     fun einwortTitelVerlangtAutorImRelease() {
         val autoren = listOf("Frank Herbert")
         assertFalse(passt("Dune", titel = "Dune", autoren = autoren))

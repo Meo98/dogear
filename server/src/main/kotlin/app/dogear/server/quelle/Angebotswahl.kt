@@ -2,6 +2,7 @@ package app.dogear.server.quelle
 
 import app.dogear.server.anfrage.normalisiert
 import app.dogear.server.vorschlag.kernTitel
+import java.text.Normalizer
 import java.util.Collections
 
 /** Es gibt Angebote, aber keines gehört sicher zum gesuchten Buch: nicht automatisch anfordern. */
@@ -26,7 +27,20 @@ private val SZENE_TRENNER = Regex("[._]+")
 /** Trenner zwischen Autor und Titel im Release-Titel. */
 private val ABSCHNITT = Regex("\\s+[-–]\\s+")
 
-private fun woerter(text: String): List<String> = normalisiert(text).split(' ').filter { it.isNotEmpty() }
+/** Umschrieben oder weggelassen: «ue»/«ü»/«u» gelten im Vergleich als gleich. */
+private val UMSCHRIFT = Regex("ae|oe|ue")
+
+/** Diakritische Zeichen nach NFD-Zerlegung (ü → u + ¨). */
+private val DIAKRITIKA = Regex("\\p{M}+")
+
+/** Vergleichsform eines (normalisierten) Worts: ß = ss, ä = ae = a, ö = oe = o, ü = ue = u. */
+private fun gefaltet(wort: String): String =
+    Normalizer.normalize(wort.replace("ß", "ss").replace(UMSCHRIFT) { it.value.take(1) }, Normalizer.Form.NFD)
+        .replace(DIAKRITIKA, "")
+
+private val ALLERWELTS_GEFALTET = ALLERWELTSWOERTER.map(::gefaltet).toSet()
+
+private fun woerter(text: String): List<String> = normalisiert(text).split(' ').filter { it.isNotEmpty() }.map(::gefaltet)
 
 /**
  * Gehört ein Release zum Buch? Der Kerntitel ([kernTitel]) muss im Release-Titel als zusammenhängende
@@ -46,6 +60,6 @@ fun passtZumBuch(releaseTitel: String, releaseAutor: String?, buchTitel: String,
     if (!releaseAutor.isNullOrBlank()) return woerter(releaseAutor).any { it in nachnamen }
     val davor = abschnitte.take(titelAbschnitt).flatten()
     if (davor.isNotEmpty()) return davor.any { it in nachnamen }
-    val tragend = kern.count { it !in ALLERWELTSWOERTER }
+    val tragend = kern.count { it !in ALLERWELTS_GEFALTET }
     return tragend >= 2 || abschnitte.flatten().any { it in nachnamen }
 }
