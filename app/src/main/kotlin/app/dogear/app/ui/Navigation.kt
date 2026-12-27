@@ -8,8 +8,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -19,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,6 +53,7 @@ import app.dogear.app.daten.Sitzung
 import app.dogear.app.daten.SitzungZustand
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 private enum class Ziel(val titel: String, val icon: ImageVector, val platzhalter: String) {
     START("Start", Icons.Default.Home, "Start"),
@@ -64,10 +70,13 @@ fun Navigation(sitzung: Sitzung, api: ServerApi) {
     val geladen by fluss.collectAsStateWithLifecycle(initialValue = null)
     val g = geladen ?: return
     if (g.zustand == null) {
-        val vm: AnmeldenViewModel = viewModel(factory = AnmeldenViewModel.Fabrik(api, sitzung))
-        AnmeldenScreen(vm)
+        // Eigene ViewModels: nach dem Abmelden startet die Anmeldung frisch (mit der bisherigen Adresse).
+        EigeneViewModels {
+            val vm: AnmeldenViewModel = viewModel(factory = AnmeldenViewModel.Fabrik(api, sitzung))
+            AnmeldenScreen(vm)
+        }
     } else {
-        Hauptansicht(api)
+        Hauptansicht(api, sitzung)
     }
 }
 
@@ -77,7 +86,7 @@ private data class Geladen(val zustand: SitzungZustand?)
 fun sitzungsSchluessel(art: String, sitzungId: String) = "$art-$sitzungId"
 
 @Composable
-private fun Hauptansicht(api: ServerApi) {
+private fun Hauptansicht(api: ServerApi, sitzung: Sitzung) {
     var aktuell by rememberSaveable { mutableStateOf(Ziel.START) }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     // Neue Kennung je Anmeldung: rememberSaveable überlebt Drehen, aber nicht das Verlassen der Hauptansicht.
@@ -142,7 +151,32 @@ private fun Hauptansicht(api: ServerApi) {
         when (aktuell) {
             Ziel.START -> StartScreen(startVm, api, onSuchen = { aktuell = Ziel.SUCHEN }, onBuch = { detailId = it.id }, modifier = m)
             Ziel.BIBLIOTHEK -> BibliothekScreen(bibVm, api, onBuch = { detailId = it.id }, modifier = m)
+            Ziel.VERLAUF -> Box(m.fillMaxSize()) {
+                Text(aktuell.platzhalter, Modifier.align(Alignment.Center))
+                KontoMenue(sitzung, Modifier.align(Alignment.TopEnd))
+            }
             else -> Box(m.fillMaxSize(), contentAlignment = Alignment.Center) { Text(aktuell.platzhalter) }
+        }
+    }
+}
+
+/** Menü oben rechts: Abmelden (auch zum Wechseln des Servers). Die Anmeldung belegt die bisherige Adresse vor. */
+@Composable
+private fun KontoMenue(sitzung: Sitzung, modifier: Modifier = Modifier) {
+    var offen by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Box(modifier) {
+        IconButton(onClick = { offen = true }) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Konto")
+        }
+        DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
+            DropdownMenuItem(
+                text = { Text("Abmelden") },
+                onClick = {
+                    offen = false
+                    scope.launch { sitzung.abmelden() }
+                },
+            )
         }
     }
 }

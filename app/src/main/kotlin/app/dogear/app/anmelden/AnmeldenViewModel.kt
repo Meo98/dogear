@@ -10,6 +10,7 @@ import app.dogear.app.daten.Sitzung
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -24,6 +25,14 @@ data class AnmeldenZustand(
 class AnmeldenViewModel(private val api: ServerApi, private val sitzung: Sitzung) : ViewModel() {
     private val _zustand = MutableStateFlow(AnmeldenZustand())
     val zustand: StateFlow<AnmeldenZustand> = _zustand.asStateFlow()
+
+    init {
+        // Nach dem Abmelden die bisherige Adresse vorbelegen, solange noch nichts eingetippt ist.
+        viewModelScope.launch {
+            val letzter = sitzung.letzterServer.first() ?: return@launch
+            _zustand.update { if (it.serverUrl == BuildConfig.STANDARD_SERVER) it.copy(serverUrl = letzter) else it }
+        }
+    }
 
     fun serverUrl(w: String) = _zustand.update { it.copy(serverUrl = w, meldung = null) }
     fun benutzer(w: String) = _zustand.update { it.copy(benutzer = w, meldung = null) }

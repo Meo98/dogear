@@ -24,21 +24,31 @@ class Sitzung(private val store: DataStore<Preferences>) {
         if (url != null && token != null && benutzer != null) SitzungZustand(url, token, benutzer) else null
     }
 
+    /** Adresse der letzten Anmeldung; bleibt nach dem Abmelden stehen, damit die Anmeldung sie vorbelegt. */
+    val letzterServer: Flow<String?> = store.data.map { it[LETZTER_SERVER] ?: it[URL] }
+
     suspend fun speichern(serverUrl: String, token: String, benutzer: String) {
         store.edit {
             it[URL] = serverUrl
             it[TOKEN] = token
             it[BENUTZER] = benutzer
+            it[LETZTER_SERVER] = serverUrl
         }
     }
 
+    /** Meldet ab; nur die Server-Adresse bleibt für die nächste Anmeldung. */
     suspend fun abmelden() {
-        store.edit { it.clear() }
+        store.edit {
+            val url = it[LETZTER_SERVER] ?: it[URL]
+            it.clear()
+            if (url != null) it[LETZTER_SERVER] = url
+        }
     }
 
     private companion object {
         val URL = stringPreferencesKey("server_url")
         val TOKEN = stringPreferencesKey("token")
         val BENUTZER = stringPreferencesKey("benutzer")
+        val LETZTER_SERVER = stringPreferencesKey("letzter_server")
     }
 }

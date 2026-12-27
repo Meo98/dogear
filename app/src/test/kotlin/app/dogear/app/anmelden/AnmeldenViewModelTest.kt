@@ -66,4 +66,18 @@ class AnmeldenViewModelTest {
         assertEquals("Benutzername oder Passwort falsch", vm.zustand.value.meldung)
         assertNull(s.zustand.first())
     }
+
+    @Test
+    fun `abmelden loescht sitzung und behaelt server fuer die anmeldung`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://alt.test:8924", "T1", "leser")
+        s.abmelden()
+        assertNull(s.zustand.first())
+        assertEquals("https://alt.test:8924", s.letzterServer.first())
+
+        // Neue Anmeldung: Server-Feld mit der bisherigen Adresse vorbelegt.
+        val vm = vm(s, HttpStatusCode.OK, "{}")
+        withTimeout(5000) { vm.zustand.first { it.serverUrl == "https://alt.test:8924" } }
+        assertEquals("", vm.zustand.value.benutzer)
+    }
 }
