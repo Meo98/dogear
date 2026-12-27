@@ -6,6 +6,7 @@ import app.dogear.server.abs.AbsIch
 import app.dogear.server.anfrage.Abgleich
 import app.dogear.server.anfrage.AnfrageDb
 import app.dogear.server.anfrage.normalisiert
+import app.dogear.server.quelle.COVER_ID
 import app.dogear.server.quelle.ShelfmarkClient
 import app.dogear.server.quelle.ShelfmarkFehler
 import app.dogear.server.quelle.gueltigeQuelleId
@@ -72,9 +73,6 @@ private val BuchIdPruefen = createRouteScopedPlugin("BuchIdPruefen") {
 /** Version aus dem Gradle-Projekt (Ressource aus `versionsRessource` in server/build.gradle.kts). */
 internal val SERVER_VERSION: String =
     Einstellungen::class.java.getResource("version.txt")?.readText()?.trim() ?: "unbekannt"
-
-/** Nur Shelfmark-Cover-Cache: `/api/covers/<id>` mit höchstens `?url=<base64url>`; kein offener Proxy. */
-private val COVER_PFAD = Regex("/api/covers/[A-Za-z0-9_-]+(\\?[A-Za-z0-9_=&-]*)?")
 
 private const val QUELLEN_WEG = "Quellen gerade nicht erreichbar"
 
@@ -193,14 +191,16 @@ fun Application.dogear(
                 ichCache.von(token) // nur angemeldete ABS-Konten
                 call.respond(shelfmark.angebote(quelleId, art))
             }
-            get("/quelle/cover") {
+            get("/quelle/cover/{coverId}") {
                 val token = call.token() ?: return@get call.nichtAngemeldet()
-                val pfad = call.request.queryParameters["pfad"]
-                if (pfad == null || !COVER_PFAD.matches(pfad)) {
-                    return@get call.respond(HttpStatusCode.BadRequest, Fehler("Kein Shelfmark-Cover"))
+                // Nur IDs aus der Suche; Pfade oder URLs nimmt Dogear vom Client nie an.
+                val coverId = call.parameters["coverId"]?.takeIf { COVER_ID.matches(it) }
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige Cover-ID"))
+                if (shelfmark.coverPfad(coverId) == null) {
+                    return@get call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
                 }
                 ichCache.von(token)
-                shelfmark.cover(pfad) { antwort ->
+                shelfmark.cover(coverId) { antwort ->
                     call.response.header(HttpHeaders.CacheControl, "max-age=86400")
                     call.durchreichen(antwort)
                 }

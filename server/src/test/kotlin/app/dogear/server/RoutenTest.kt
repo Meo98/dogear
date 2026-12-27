@@ -319,7 +319,7 @@ class RoutenTest {
 
     @Test
     fun sucheOhneToken401() = mitAbs(standardAbs) {
-        for (pfad in listOf("/api/suche?q=x", "/api/anfragen", "/api/quelle/angebote?quelleId=a:1&art=BUCH", "/api/quelle/cover?pfad=/api/covers/x")) {
+        for (pfad in listOf("/api/suche?q=x", "/api/anfragen", "/api/quelle/angebote?quelleId=a:1&art=BUCH", "/api/quelle/cover/abc")) {
             assertEquals(HttpStatusCode.Unauthorized, client.get(pfad).status, pfad)
         }
         assertEquals(HttpStatusCode.Unauthorized, client.post("/api/anfragen").status)
@@ -332,26 +332,36 @@ class RoutenTest {
         var gesehen = ""
         mitAbs(standardAbs, shelfmark = { req ->
             shelfmarkAufrufe++
-            gesehen = req.url.encodedPathAndQuery
-            respond(byteArrayOf(7, 8), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+            if (req.url.encodedPath == "/api/metadata/search") {
+                respond(shelfmarkFixture("suche.json"), HttpStatusCode.OK, json)
+            } else {
+                gesehen = req.url.encodedPathAndQuery
+                respond(byteArrayOf(7, 8), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+            }
         }) {
-            for (pfad in listOf("https://evil.test/x.jpg", "//evil.test/x", "/api/releases", "/api/covers/../status", "/api/covers/a\\b", "")) {
-                val r = client.get("/api/quelle/cover") {
-                    bearerAuth("TEST-TOKEN")
-                    url { parameters.append("pfad", pfad) }
-                }
-                assertEquals(HttpStatusCode.BadRequest, r.status, pfad)
+            // Unbekannte oder gebastelte IDs: nie an Shelfmark (kein Proxy für fremde URLs).
+            val boese = listOf(
+                "/api/quelle/cover/unbekannt" to HttpStatusCode.NotFound,
+                "/api/quelle/cover/x%3Furl%3DaHR0cHM6Ly9ldmlsLnRlc3Q%3D" to HttpStatusCode.BadRequest,
+                "/api/quelle/cover/a%2Fb" to HttpStatusCode.BadRequest,
+                "/api/quelle/cover?pfad=/api/covers/x?url=aHR0cHM6Ly9ldmlsLnRlc3Q=" to HttpStatusCode.NotFound,
+            )
+            for ((pfad, status) in boese) {
+                assertEquals(status, client.get(pfad) { bearerAuth("TEST-TOKEN") }.status, pfad)
             }
-            assertEquals(HttpStatusCode.BadRequest, client.get("/api/quelle/cover") { bearerAuth("TEST-TOKEN") }.status)
             assertEquals(0, shelfmarkAufrufe)
-            val r = client.get("/api/quelle/cover") {
-                bearerAuth("TEST-TOKEN")
-                url { parameters.append("pfad", "/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3Q=") }
-            }
+            // Bekannt wird eine ID erst durch die Suche.
+            val e = DogearJson.decodeFromString(
+                Suchergebnis.serializer(),
+                client.get("/api/suche?q=Kafka") { bearerAuth("TEST-TOKEN") }.bodyAsText(),
+            )
+            val coverUrl = checkNotNull(e.quellen.first().coverUrl)
+            val r = client.get(coverUrl) { bearerAuth("TEST-TOKEN") }
             assertEquals(HttpStatusCode.OK, r.status)
             assertEquals("image/jpeg", r.headers[HttpHeaders.ContentType])
+            assertEquals("max-age=86400", r.headers[HttpHeaders.CacheControl])
             assertContentEquals(byteArrayOf(7, 8), r.bodyAsBytes())
-            assertEquals("/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3Q=", gesehen)
+            assertEquals("/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3QvY292ZXIuanBn", gesehen)
         }
     }
 

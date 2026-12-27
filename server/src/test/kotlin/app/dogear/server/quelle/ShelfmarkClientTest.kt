@@ -18,6 +18,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
@@ -47,7 +49,14 @@ class ShelfmarkClientTest {
         assertEquals("hardcover:1001", f.quelleId)
         assertEquals("Die Verwandlung", f.titel)
         assertEquals(listOf("Franz Kafka"), f.autoren)
-        assertEquals("/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3QvY292ZXIuanBn", f.coverUrl)
+        // Kein Shelfmark-Pfad nach aussen: nur eine undurchsichtige Dogear-Cover-ID.
+        val coverUrl = checkNotNull(f.coverUrl)
+        assertTrue(coverUrl.startsWith("/api/quelle/cover/"), coverUrl)
+        assertFalse(coverUrl.contains("url=") || coverUrl.contains("/api/covers/"), coverUrl)
+        assertEquals(
+            "/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3QvY292ZXIuanBn",
+            sm.coverPfad(coverUrl.removePrefix("/api/quelle/cover/")),
+        )
         assertEquals(1915, f.jahr)
         assertNull(funde[1].coverUrl)
         assertNull(funde[1].jahr)
@@ -190,5 +199,19 @@ class ShelfmarkClientTest {
         assertEquals(503, e.status)
         val weg = client { throw java.io.IOException("Connection refused") }
         assertFailsWith<ShelfmarkFehler> { weg.suche("x") }
+    }
+
+    @Test
+    fun coverRegisterBegrenztUndStabil() {
+        val r = CoverRegister(groesse = 2)
+        val a = checkNotNull(r.merken("/api/covers/a?url=QQ=="))
+        assertEquals(a, r.merken("/api/covers/a?url=QQ=="))
+        val b = checkNotNull(r.merken("/api/covers/b?url=Qg=="))
+        r.merken("/api/covers/c?url=Qw==")
+        assertNull(r.pfad(a)) // ältester Eintrag verdrängt
+        assertEquals("/api/covers/b?url=Qg==", r.pfad(b))
+        assertNull(r.pfad("unbekannt"))
+        // Fremde URLs (Shelfmark-Cover-Cache aus) bekommen keine ID.
+        assertNull(r.merken("https://evil.test/x.jpg"))
     }
 }

@@ -73,6 +73,9 @@ class ShelfmarkClient(basisUrl: String, private val http: HttpClient) {
 
     private val basis = basisUrl.trimEnd('/')
 
+    /** Cover-Pfade aus der Suche; nach aussen gehen nur IDs (siehe [CoverRegister]). */
+    private val cover = CoverRegister()
+
     suspend fun suche(text: String): List<Fund> = shelfmark {
         http.get("$basis/api/metadata/search") {
             parameter("query", text)
@@ -82,7 +85,7 @@ class ShelfmarkClient(basisUrl: String, private val http: HttpClient) {
                 quelleId = "${b.provider}:${b.provider_id}",
                 titel = b.title,
                 autoren = b.authors,
-                coverUrl = b.cover_url,
+                coverUrl = b.cover_url?.let(cover::merken)?.let { "/api/quelle/cover/$it" },
                 jahr = b.publish_year,
                 beschreibung = b.description,
             )
@@ -152,9 +155,12 @@ class ShelfmarkClient(basisUrl: String, private val http: HttpClient) {
         }
     }
 
-    /** Streamt ein Cover; [pfad] muss mit `/api/covers/` beginnen (prüft der Aufrufer). */
-    suspend fun <T> cover(pfad: String, block: suspend (HttpResponse) -> T): T {
-        require(pfad.startsWith("/api/covers/")) { "Kein Shelfmark-Cover-Pfad" }
+    /** Gemerkter Shelfmark-Pfad zu einer Cover-ID; null = unbekannt (nie aus der Suche). */
+    fun coverPfad(coverId: String): String? = cover.pfad(coverId)
+
+    /** Streamt das Cover zu [coverId]; unbekannte IDs → [ShelfmarkFehler] 404 ohne Shelfmark-Aufruf. */
+    suspend fun <T> cover(coverId: String, block: suspend (HttpResponse) -> T): T {
+        val pfad = cover.pfad(coverId) ?: throw ShelfmarkFehler(404, "Unbekanntes Cover")
         return shelfmark {
             http.prepareGet("$basis$pfad").execute { antwort -> block(antwort.geprueft()) }
         }
