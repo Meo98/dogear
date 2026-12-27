@@ -33,7 +33,7 @@ source is available at https://github.com/qos-ch/logback.
 | Library | Version | License | Link |
 | --- | --- | --- | --- |
 | AndroidX Core, Activity (Compose), Lifecycle (ViewModel/Runtime Compose, LiveData), Navigation Compose, DataStore Preferences, Fragment (incl. Fragment Compose), AppCompat, ConstraintLayout, RecyclerView, ViewPager, WebKit, Browser, Media, Media3 (ExoPlayer, Session), Legacy Support, ViewBinding and their small support modules, SavedState, Startup, Tracing, ProfileInstaller, Annotation, Collection, Emoji2, Autofill, CustomView, Interpolator, VersionedParcelable, Arch Core, Concurrent Futures, Graphics | see `gradle/libs.versions.toml` (Core 1.16.0, Activity 1.9.3, Lifecycle 2.9.0, Navigation 2.8.5, Fragment 1.8.7, Media3 1.7.1, DataStore 1.1.1) | Apache-2.0 | https://developer.android.com/jetpack/androidx |
-| Jetpack Compose (runtime, UI, foundation, animation, Material 3, Material Icons Core, ripple) via Compose BOM 2024.12.01 | UI 1.7.6, Material 3 1.3.1 | Apache-2.0 | https://developer.android.com/jetpack/compose |
+| Jetpack Compose (runtime, UI, foundation, animation, Material 3, Material Icons Core, ripple) via Compose BOM 2025.06.01 | UI 1.8.3, Material 3 1.3.2 | Apache-2.0 | https://developer.android.com/jetpack/compose |
 | Ktor client (core, OkHttp engine, content negotiation, kotlinx.serialization JSON) | 3.0.3 | Apache-2.0 | https://github.com/ktorio/ktor |
 | OkHttp (incl. okhttp-sse) | 4.12.0 | Apache-2.0 | https://square.github.io/okhttp/ |
 | Okio | 3.9.1 | Apache-2.0 | https://square.github.io/okio/ |

@@ -21,7 +21,7 @@ class LocatorTest {
         val locator = Locator(
             href = Url("kap3.xhtml")!!,
             mediaType = MediaType.XHTML,
-            locations = Locator.Locations(progression = 0.4, totalProgression = 0.27),
+            locations = Locator.Locations(progression = 0.4, position = 12, totalProgression = 0.27),
             text = Locator.Text(before = "Als Gregor ", highlight = "Samsa eines Morgens", after = " aus unruhigen"),
         )
 
@@ -32,6 +32,10 @@ class LocatorTest {
         assertEquals("kap3.xhtml", geladen.href.toString())
         assertEquals(0.4, geladen.locations.progression)
         assertEquals("Samsa eines Morgens", geladen.text.highlight)
+        assertEquals("Als Gregor ", geladen.text.before)
+        assertEquals(" aus unruhigen", geladen.text.after)
+        assertEquals(0.27, geladen.locations.totalProgression)
+        assertEquals(12, geladen.locations.position)
     }
 
     @Test

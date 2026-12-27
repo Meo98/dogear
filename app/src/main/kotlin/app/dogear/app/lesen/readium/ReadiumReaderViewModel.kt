@@ -37,7 +37,8 @@ class ReadiumReaderViewModel(
     private val api: ServerApi,
     private val buchId: String,
     val format: BuchFormat,
-    private val publikationen: Publikationen,
+    /** Lädt und öffnet das Buch (`Publikationen::oeffnen`); im Test ersetzbar. */
+    private val oeffnen: suspend (buchId: String, endung: String) -> Publication,
     private val einstellungsSpeicher: LeseEinstellungenSpeicher,
     private val speicherScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : ViewModel() {
@@ -65,7 +66,7 @@ class ReadiumReaderViewModel(
         viewModelScope.launch {
             _zustand.value = ladeAls {
                 val endung = if (format == BuchFormat.PDF) "pdf" else "epub"
-                val publikation = publikationen.oeffnen(buchId, endung)
+                val publikation = oeffnen(buchId, endung)
                 val gespeicherterLocator = try {
                     api.fortschritt(buchId)?.locator
                 } catch (e: ApiFehler) {
@@ -100,6 +101,8 @@ class ReadiumReaderViewModel(
     /** Der Navigator meldet eine neue Stelle; gespeichert wird nach kurzer Ruhe. */
     fun locatorGewechselt(neu: Locator) {
         if (_zustand.value !is Laden.Fertig) return
+        // Ohne Gesamtfortschritt (z. B. erste Meldung des PDF-Navigators) würde der Anteil auf 0 fallen.
+        if (neu.locations.totalProgression == null) return
         _locator.value = neu
         wartend?.cancel()
         wartend = speicherScope.launch {
@@ -146,6 +149,6 @@ class ReadiumReaderViewModel(
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            ReadiumReaderViewModel(api, buchId, format, publikationen, einstellungsSpeicher) as T
+            ReadiumReaderViewModel(api, buchId, format, publikationen::oeffnen, einstellungsSpeicher) as T
     }
 }
