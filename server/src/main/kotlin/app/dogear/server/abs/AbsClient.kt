@@ -141,7 +141,8 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             setBody(buildJsonObject {
                 put("ebookProgress", JsonPrimitive(f.anteil))
                 put("ebookLocation", f.locator?.let { JsonPrimitive(it) } ?: JsonNull)
-                put("isFinished", JsonPrimitive(f.fertig))
+                // Nur mitschicken, wenn gesetzt: isFinished:false würde in ABS einen fertigen Eintrag zurücksetzen.
+                f.fertig?.let { put("isFinished", JsonPrimitive(it)) }
             })
         }.geprueft()
     }

@@ -27,6 +27,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ComicReaderViewModelTest {
@@ -115,7 +116,8 @@ class ComicReaderViewModelTest {
         assertEquals(1, gespeichert.size)
         assertEquals(comicLocator(5), gespeichert[0].locator)
         assertEquals(6 / 50.0, gespeichert[0].anteil)
-        assertEquals(false, gespeichert[0].fertig)
+        // Zwischenseite: kein isFinished (null), sonst setzt ABS ein fertiges Buch auf 0 zurück.
+        assertNull(gespeichert[0].fertig)
     }
 
     @Test

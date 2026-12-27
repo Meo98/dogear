@@ -58,7 +58,11 @@ data class Fortschritt(
 data class FortschrittSetzen(
     val anteil: Double,
     val locator: String?,
-    val fertig: Boolean = false,
+    /**
+     * true = Buch fertig gelesen; null = nichts dazu sagen. Kein false: ABS 2.38 setzt bei
+     * isFinished:false einen fertigen Eintrag auf progress 0 und finishedAt null zurück.
+     */
+    val fertig: Boolean? = null,
 )
 
 @Serializable

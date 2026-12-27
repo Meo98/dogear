@@ -27,6 +27,8 @@ class LocatorTest {
 
         val gesetzt = locatorSpeichern(locator)
         assertEquals(0.27, gesetzt.anteil)
+        // Mitten im Buch kein isFinished: ABS würde ein fertiges Buch sonst auf 0 zurücksetzen.
+        assertNull(gesetzt.fertig)
 
         val geladen = assertNotNull(locatorLaden(gesetzt.locator))
         assertEquals("kap3.xhtml", geladen.href.toString())
@@ -47,5 +49,15 @@ class LocatorTest {
     fun kaputtesJsonIstNull() {
         assertNull(locatorLaden("{kein json"))
         assertNull(locatorLaden(null))
+    }
+
+    @Test
+    fun abNeunundneunzigProzentFertig() {
+        fun bei(tp: Double) = locatorSpeichern(
+            Locator(Url("ende.xhtml")!!, MediaType.XHTML, locations = Locator.Locations(totalProgression = tp)),
+        ).fertig
+        assertEquals(true, bei(0.99))
+        assertEquals(true, bei(1.0))
+        assertNull(bei(0.989))
     }
 }

@@ -20,6 +20,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
@@ -189,6 +190,22 @@ class AbsClientTest {
 
         abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(0.5, null))
         assertEquals(JsonNull, Json.parseToJsonElement(body).jsonObject["ebookLocation"])
+    }
+
+    @Test
+    fun fortschrittSetzenOhneFertigSchicktKeinIsFinished() = runTest {
+        // ABS 2.38 setzt bei isFinished:false einen fertigen Eintrag auf progress 0 zurück.
+        var body = ""
+        val abs = client { req ->
+            body = String(req.body.toByteArray())
+            respond("", HttpStatusCode.OK)
+        }
+        abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(0.5, null, fertig = null))
+        val obj = Json.parseToJsonElement(body).jsonObject
+        assertFalse("isFinished" in obj, "isFinished darf nicht mitgehen: $body")
+
+        abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(1.0, null, fertig = true))
+        assertEquals("true", Json.parseToJsonElement(body).jsonObject["isFinished"]!!.jsonPrimitive.content)
     }
 
     @Test

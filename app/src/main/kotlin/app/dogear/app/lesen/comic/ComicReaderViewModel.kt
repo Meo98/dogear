@@ -109,7 +109,8 @@ class ComicReaderViewModel(
         try {
             api.fortschrittSetzen(
                 buchId,
-                FortschrittSetzen(comicAnteil(s, anzahl), comicLocator(s), fertig = s == anzahl - 1),
+                // Letzte Seite → fertig; sonst null statt false, damit ABS ein fertiges Buch nicht zurücksetzt.
+                FortschrittSetzen(comicAnteil(s, anzahl), comicLocator(s), fertig = if (s == anzahl - 1) true else null),
             )
             gespeicherteSeite = s
         } catch (e: CancellationException) {
