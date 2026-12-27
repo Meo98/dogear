@@ -13,10 +13,11 @@ server behind it.
 
 *[Deutsch](README.de.md)*
 
-> **Status: Part 1, server and reading on the phone, in development.**
-> The server (sign-in, library, progress, comic pages) and the app skeleton with
-> sign-in work. The readers for comics, EPUB and PDF are being built. Audiobooks,
+> **Status: Part 1 done: server + reading on the phone (EPUB, PDF, CBR/CBZ).**
+> Sign-in, library, reading progress and the three readers work. Audiobooks,
 > search and requests, offline downloads and a web interface come in later parts.
+> Design: [spec](docs/superpowers/specs/2026-12-26-buecherei-design.md), implementation:
+> [plan for part 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md).
 
 ## How it works
 
@@ -143,6 +144,24 @@ You need JDK 17 and the Android SDK with platform 35.
 ./gradlew :app:assembleDebug        # APK in app/build/outputs/apk/debug/
 ./gradlew :app:installDebug         # install on a connected phone
 ```
+
+A signed release APK needs your own key. Create one with `keytool`, keep it outside
+version control and describe it in `keystore.properties` in the repository root
+(git-ignored):
+
+```properties
+storeFile=/path/to/dogear-release.jks
+storePassword=...
+keyAlias=dogear
+keyPassword=...
+```
+
+```bash
+./gradlew :app:assembleRelease      # APK in app/build/outputs/apk/release/
+```
+
+Without `keystore.properties` (or the `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`,
+`KEY_ALIAS`, `KEY_PASSWORD` environment variables) the release build stays unsigned.
 
 The server address is entered on the sign-in screen. To prefill it, put your own
 address into `~/.gradle/gradle.properties` (outside the repository):

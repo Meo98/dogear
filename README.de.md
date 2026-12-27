@@ -13,11 +13,11 @@ und nur mit dem eigenen Server dahinter.
 
 *[English](README.md)*
 
-> **Stand: Teil 1, Server und Lesen am Handy, in Arbeit.**
-> Der Server (Anmeldung, Bibliothek, Fortschritt, Comic-Seiten) und das App-Gerüst
-> mit Anmeldung laufen. Die Leseansichten für Comics, EPUB und PDF entstehen gerade.
-> Hörbücher, Suche und Anfragen, Offline-Downloads und eine Web-Oberfläche folgen in
-> späteren Teilen.
+> **Stand: Teil 1 fertig: Server + Lesen am Handy (EPUB, PDF, CBR/CBZ).**
+> Anmeldung, Bibliothek, Lesefortschritt und die drei Leseansichten laufen. Hörbücher,
+> Suche und Anfragen, Offline-Downloads und eine Web-Oberfläche folgen in späteren
+> Teilen. Entwurf: [Spec](docs/superpowers/specs/2026-12-26-buecherei-design.md),
+> Umsetzung: [Plan Teil 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md).
 
 ## Aufbau
 
@@ -143,6 +143,24 @@ Nötig sind JDK 17 und das Android-SDK mit Plattform 35.
 ./gradlew :app:assembleDebug        # APK unter app/build/outputs/apk/debug/
 ./gradlew :app:installDebug         # auf ein angeschlossenes Handy installieren
 ```
+
+Eine signierte Release-APK braucht einen eigenen Schlüssel. Mit `keytool` erzeugen,
+ausserhalb der Versionsverwaltung aufbewahren und in `keystore.properties` im
+Repo-Wurzelordner beschreiben (steht in `.gitignore`):
+
+```properties
+storeFile=/pfad/zu/dogear-release.jks
+storePassword=...
+keyAlias=dogear
+keyPassword=...
+```
+
+```bash
+./gradlew :app:assembleRelease      # APK unter app/build/outputs/apk/release/
+```
+
+Ohne `keystore.properties` (oder die Umgebungsvariablen `KEYSTORE_FILE`,
+`KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) bleibt der Release-Build unsigniert.
 
 Die Server-Adresse wird in der Anmeldemaske eingetragen. Um sie vorzubelegen, die
 eigene Adresse in `~/.gradle/gradle.properties` (ausserhalb des Repos) eintragen:
