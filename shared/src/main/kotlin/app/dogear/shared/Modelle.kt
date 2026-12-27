@@ -71,6 +71,11 @@ data class FortschrittSetzen(
     val sekunden: Double? = null,
     /** Hörbuch: Gesamtdauer in Sekunden. */
     val dauer: Double? = null,
+    /**
+     * true = «Von vorn lesen»: Fortschritt und Fertig-Status in ABS zurücksetzen (isFinished:false).
+     * Einziger Weg, auf dem false an ABS geht. Standard false, ältere Clients bleiben kompatibel.
+     */
+    val vonVorn: Boolean = false,
 )
 
 @Serializable

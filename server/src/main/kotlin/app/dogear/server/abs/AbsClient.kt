@@ -167,12 +167,19 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
                     val progress = if (dauer != null && dauer > 0) sekunden / dauer else f.anteil
                     put("progress", JsonPrimitive(progress))
                 } else {
-                    put("ebookProgress", JsonPrimitive(f.anteil))
-                    put("ebookLocation", f.locator?.let { JsonPrimitive(it) } ?: JsonNull)
+                    // «Von vorn» erzwingt Nullwerte, egal was der Client als Anteil/Locator schickt.
+                    put("ebookProgress", JsonPrimitive(if (f.vonVorn) 0.0 else f.anteil))
+                    put("ebookLocation", f.locator?.takeUnless { f.vonVorn }?.let { JsonPrimitive(it) } ?: JsonNull)
+                    if (f.vonVorn) put("progress", JsonPrimitive(0.0))
                 }
                 // Nur true mitschicken: isFinished:false würde in ABS einen fertigen Eintrag zurücksetzen.
                 // Alte App-Versionen schicken fertig=false: nie weiterreichen, nur true.
-                f.fertig?.takeIf { it }?.let { put("isFinished", JsonPrimitive(true)) }
+                // Ausnahme «Von vorn»: dann bewusst isFinished:false, ABS setzt finishedAt zurück.
+                if (f.vonVorn) {
+                    put("isFinished", JsonPrimitive(false))
+                } else {
+                    f.fertig?.takeIf { it }?.let { put("isFinished", JsonPrimitive(true)) }
+                }
             })
         }.geprueft()
     }

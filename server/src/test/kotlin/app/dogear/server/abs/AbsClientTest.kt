@@ -212,6 +212,50 @@ class AbsClientTest {
     }
 
     @Test
+    fun vonVornSchicktIsFinishedFalse() = runTest {
+        var body = ""
+        val abs = client { req ->
+            body = String(req.body.toByteArray())
+            respond("", HttpStatusCode.OK)
+        }
+        abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(0.7, """{"typ":"comic","seite":3}""", fertig = true, vonVorn = true))
+        val obj = Json.parseToJsonElement(body).jsonObject
+        assertEquals(0.0, obj["progress"]!!.jsonPrimitive.content.toDouble())
+        assertEquals("false", obj["isFinished"]!!.jsonPrimitive.content)
+        assertEquals(0.0, obj["ebookProgress"]!!.jsonPrimitive.content.toDouble())
+        assertEquals(JsonNull, obj["ebookLocation"])
+    }
+
+    @Test
+    fun vonVornHoerbuchSetztCurrentTimeNull() = runTest {
+        var body = ""
+        val abs = client { req ->
+            body = String(req.body.toByteArray())
+            respond("", HttpStatusCode.OK)
+        }
+        abs.fortschrittSetzen(
+            "TEST-TOKEN", "li_hoerbuch",
+            FortschrittSetzen(0.0, null, sekunden = 0.0, dauer = 3600.0, vonVorn = true),
+        )
+        val obj = Json.parseToJsonElement(body).jsonObject
+        assertEquals("false", obj["isFinished"]!!.jsonPrimitive.content)
+        assertEquals(0.0, obj["currentTime"]!!.jsonPrimitive.content.toDouble())
+        assertEquals(0.0, obj["progress"]!!.jsonPrimitive.content.toDouble())
+        assertFalse("ebookLocation" in obj, body)
+    }
+
+    @Test
+    fun ohneVonVornNieIsFinishedFalse() = runTest {
+        var body = ""
+        val abs = client { req ->
+            body = String(req.body.toByteArray())
+            respond("", HttpStatusCode.OK)
+        }
+        abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(0.5, null, fertig = false, vonVorn = false))
+        assertFalse("isFinished" in Json.parseToJsonElement(body).jsonObject, body)
+    }
+
+    @Test
     fun hoerbuchAusFixture() = runTest {
         val abs = client { req ->
             assertEquals("/api/items/li_hoerbuch", req.url.encodedPath)

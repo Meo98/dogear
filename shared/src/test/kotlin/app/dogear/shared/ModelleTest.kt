@@ -2,6 +2,7 @@ package app.dogear.shared
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 class ModelleTest {
@@ -23,6 +24,14 @@ class ModelleTest {
         assertNull(f.sekunden)
         assertNull(f.dauer)
         assertNull(f.fertig)
+    }
+
+    @Test
+    fun vonVornAltKompatibel() {
+        val f = DogearJson.decodeFromString(
+            FortschrittSetzen.serializer(), """{"anteil":0.4,"locator":null}""",
+        )
+        assertFalse(f.vonVorn)
     }
 
     @Test
