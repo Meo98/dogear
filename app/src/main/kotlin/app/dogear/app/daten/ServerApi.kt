@@ -9,6 +9,7 @@ import app.dogear.shared.ComicInhalt
 import app.dogear.shared.Fehler
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
+import app.dogear.shared.HoerbuchInhalt
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
@@ -85,6 +86,11 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
     }
 
     suspend fun comicInhalt(id: String): ComicInhalt = lesen(angemeldet("/api/buch/$id/comic"))
+
+    suspend fun hoerbuch(id: String): HoerbuchInhalt = lesen(angemeldet("/api/buch/$id/hoerbuch"))
+
+    /** Adresse der Audiodatei Nr. [index]; der Player holt sie selbst (mit [authHeader]). */
+    suspend fun spurUrl(id: String, index: Int): String = "${serverUrl()}/api/buch/$id/spur/$index"
 
     suspend fun seitenUrl(id: String, index: Int, groesse: String = "gross"): String =
         "${serverUrl()}/api/buch/$id/comic/seite/$index?groesse=$groesse"

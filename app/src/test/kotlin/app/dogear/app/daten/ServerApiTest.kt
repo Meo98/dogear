@@ -140,4 +140,26 @@ class ServerApiTest {
         assertEquals(ApiFehler.Server("Adresse ungültig"), assertFailsWith<ApiFehler.Server> { api.weiter() })
         assertEquals(ApiFehler.Server("Adresse ungültig"), assertFailsWith<ApiFehler.Server> { api.anmelden("meo", "a", "b") })
     }
+
+    @Test
+    fun `hoerbuch und spurUrl`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test/", "TOKEN", "leser")
+        var url: String? = null
+        val engine = MockEngine { req ->
+            url = req.url.toString()
+            respond(
+                """{"buchId":"b1","dauer":200.0,"kapitel":[{"index":0,"titel":"A","start":0.0,"ende":200.0}],""" +
+                    """"spuren":[{"index":0,"start":0.0,"dauer":200.0,"mime":"audio/mpeg"}]}""",
+                HttpStatusCode.OK, json,
+            )
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        val inhalt = api.hoerbuch("b1")
+        assertEquals("https://x.test/api/buch/b1/hoerbuch", url)
+        assertEquals(200.0, inhalt.dauer)
+        assertEquals("audio/mpeg", inhalt.spuren.single().mime)
+        assertEquals("https://x.test/api/buch/b1/spur/3", api.spurUrl("b1", 3))
+    }
 }

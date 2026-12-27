@@ -52,6 +52,11 @@ android {
     }
 
     buildTypes {
+        // Debug läuft neben der installierten Release-App (eigene ID, eigene Sitzung);
+        // der Name «Dogear Debug» kommt aus src/debug/res.
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = false
             if (hatReleaseSignatur) {
@@ -116,6 +121,10 @@ dependencies {
     implementation(libs.readium.navigator)
     implementation(libs.readium.adapter.pdfium)
     implementation(libs.androidx.fragment.compose)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.session)
+    implementation(libs.media3.datasource.okhttp)
+    implementation(libs.kotlinx.coroutines.guava)
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)
