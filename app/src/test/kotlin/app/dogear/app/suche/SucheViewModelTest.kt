@@ -99,4 +99,45 @@ class SucheViewModelTest {
 
         assertEquals("Kein passendes Angebot gefunden", withTimeout(5000) { vm.meldung.first { it != null } })
     }
+
+    private val konflikt = """{"meldung":"Schon in deiner Bibliothek","buchId":"li_7"}"""
+
+    @Test
+    fun `schonVorhandenOeffnetDialogOhneMeldung`() = runBlocking {
+        val api = testApi { respond(konflikt, HttpStatusCode.Conflict, json) }
+        val vm = SucheViewModel(api)
+
+        vm.anfordern(fund, Art.BUCH, "ang1")
+        val d = withTimeout(5000) { vm.schonVorhanden.first { it != null } }!!
+
+        assertEquals("li_7", d.buchId)
+        assertEquals(fund, d.fund)
+        assertNull(vm.meldung.value)
+        assertEquals(emptySet(), vm.anfordernd.value)
+        vm.vorhandenSchliessen()
+        assertNull(vm.schonVorhanden.value)
+    }
+
+    @Test
+    fun `trotzdemAnfordernSendetTrotzdemUndSchliesstDialog`() = runBlocking {
+        val bodies = mutableListOf<String>()
+        val api = testApi { req ->
+            bodies += (req.body as io.ktor.http.content.TextContent).text
+            if (bodies.size == 1) respond(konflikt, HttpStatusCode.Conflict, json)
+            else respond(
+                """{"id":1,"quelleId":"hardcover:1","titel":"Dune","autoren":[],"art":"BUCH","stand":"WARTET","fortschritt":null,"meldung":null,"buchId":null,"erstellt":1}""",
+                HttpStatusCode.OK, json,
+            )
+        }
+        val vm = SucheViewModel(api)
+        vm.anfordern(fund, Art.BUCH, "ang1")
+        withTimeout(5000) { vm.schonVorhanden.first { it != null } }
+
+        vm.trotzdemAnfordern()
+        withTimeout(5000) { vm.meldung.first { it != null } }
+
+        assertNull(vm.schonVorhanden.value)
+        assertEquals(true, bodies[0].contains(""""trotzdem":false"""))
+        assertEquals(true, bodies[1].contains(""""trotzdem":true""") && bodies[1].contains("ang1"))
+    }
 }

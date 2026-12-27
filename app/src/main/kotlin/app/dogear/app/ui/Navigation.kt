@@ -198,7 +198,7 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
         when (aktuell) {
             Ziel.START -> StartScreen(startVm, api, onSuchen = { aktuell = Ziel.SUCHEN }, onBuch = { detailId = it.id }, modifier = m)
             Ziel.BIBLIOTHEK -> BibliothekScreen(bibVm, api, onBuch = { detailId = it.id }, modifier = m)
-            Ziel.SUCHEN -> SucheScreen(sucheVm, api, onBuch = { detailId = it.id }, modifier = m)
+            Ziel.SUCHEN -> SucheScreen(sucheVm, api, onBuch = { detailId = it }, modifier = m)
             Ziel.VERLAUF -> Box(m.fillMaxSize()) {
                 // «Meine Anfragen» oben; das Konto-Menü (Abmelden) bleibt oben rechts darüber.
                 AnfragenScreen(anfragenVm, onBuch = { detailId = it })

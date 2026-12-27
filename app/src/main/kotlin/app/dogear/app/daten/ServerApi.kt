@@ -47,6 +47,9 @@ sealed class ApiFehler(meldung: String) : Exception(meldung) {
     object AnmeldungAbgelaufen : ApiFehler("Anmeldung abgelaufen")
     object NichtErreichbar : ApiFehler("Server nicht erreichbar")
     data class Server(val meldung: String) : ApiFehler(meldung)
+
+    /** 409 beim Anfordern: das Buch liegt schon in der Bibliothek. */
+    data class SchonVorhanden(val buchId: String) : ApiFehler("Schon in deiner Bibliothek")
 }
 
 fun neuerHttpClient(engine: HttpClientEngine? = null): HttpClient {
@@ -232,12 +235,16 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
 
     private suspend fun pruefen(antwort: HttpResponse): HttpResponse {
         if (antwort.status.value in 200..299) return antwort
-        throw ApiFehler.Server(meldung(antwort) ?: "Fehler ${antwort.status.value}")
+        val fehler = fehler(antwort)
+        if (antwort.status == HttpStatusCode.Conflict && fehler?.buchId != null) throw ApiFehler.SchonVorhanden(fehler.buchId!!)
+        throw ApiFehler.Server(fehler?.meldung ?: "Fehler ${antwort.status.value}")
     }
 
-    private suspend fun meldung(antwort: HttpResponse): String? =
+    private suspend fun meldung(antwort: HttpResponse): String? = fehler(antwort)?.meldung
+
+    private suspend fun fehler(antwort: HttpResponse): Fehler? =
         try {
-            antwort.body<Fehler>().meldung
+            antwort.body<Fehler>()
         } catch (e: Exception) {
             null
         }

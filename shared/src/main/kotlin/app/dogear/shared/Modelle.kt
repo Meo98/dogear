@@ -102,7 +102,11 @@ data class HoerbuchInhalt(
 )
 
 @Serializable
-data class Fehler(val meldung: String)
+data class Fehler(
+    val meldung: String,
+    /** Nur bei 409 «Schon in deiner Bibliothek»: das vorhandene Buch. */
+    val buchId: String? = null,
+)
 
 // --- Suchen und Anfordern (Teil 3) ---
 
@@ -165,6 +169,14 @@ data class Suchergebnis(
     val quellenHinweis: String?,
 )
 
-/** Anfordern: ohne `angebotId` wählt der Server das beste Angebot nach der Formatregel. */
+/**
+ * Anfordern: ohne `angebotId` wählt der Server das beste Angebot nach der Formatregel.
+ * `trotzdem`: den Hinweis «Schon in deiner Bibliothek» (409) übergehen.
+ */
 @Serializable
-data class AnfordernAnfrage(val quelleId: String, val art: Art, val angebotId: String? = null)
+data class AnfordernAnfrage(
+    val quelleId: String,
+    val art: Art,
+    val angebotId: String? = null,
+    val trotzdem: Boolean = false,
+)

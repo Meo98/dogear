@@ -26,6 +26,9 @@ const val ANGEFORDERT_MELDUNG = "Angefordert – du findest es unter Meine Anfra
 /** Offenes «Andere Version»-Blatt: Fund, gewählte Art und die geladenen Angebote. */
 data class Blatt(val fund: Fund, val art: Art, val angebote: Laden<List<Angebot>>)
 
+/** Dialog «Schon in deiner Bibliothek»: das vorhandene Buch und die zurückgestellte Anforderung. */
+data class SchonVorhanden(val buchId: String, val fund: Fund, val art: Art, val angebotId: String?)
+
 /** [entprellung] in Millisekunden: so lange muss die Eingabe ruhen, bevor gesucht wird. */
 class SucheViewModel(private val api: ServerApi, private val entprellung: Long = 400) : ViewModel() {
     private val _text = MutableStateFlow("")
@@ -45,6 +48,9 @@ class SucheViewModel(private val api: ServerApi, private val entprellung: Long =
 
     private val _blatt = MutableStateFlow<Blatt?>(null)
     val blatt: StateFlow<Blatt?> = _blatt.asStateFlow()
+
+    private val _schonVorhanden = MutableStateFlow<SchonVorhanden?>(null)
+    val schonVorhanden: StateFlow<SchonVorhanden?> = _schonVorhanden.asStateFlow()
 
     private var suchAuftrag: Job? = null
     private var blattAuftrag: Job? = null
@@ -74,16 +80,19 @@ class SucheViewModel(private val api: ServerApi, private val entprellung: Long =
         _ergebnis.value = ladeAls { api.suche(t) }
     }
 
-    fun anfordern(fund: Fund, art: Art, angebotId: String? = null) {
+    fun anfordern(fund: Fund, art: Art, angebotId: String? = null, trotzdem: Boolean = false) {
         val schluessel = "${fund.quelleId}|${art.name}"
         if (schluessel in _anfordernd.value) return
         _anfordernd.update { it + schluessel }
         viewModelScope.launch {
             _meldung.value = try {
-                api.anfordern(AnfordernAnfrage(fund.quelleId, art, angebotId))
+                api.anfordern(AnfordernAnfrage(fund.quelleId, art, angebotId, trotzdem))
                 ANGEFORDERT_MELDUNG
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ApiFehler.SchonVorhanden) {
+                _schonVorhanden.value = SchonVorhanden(e.buchId, fund, art, angebotId)
+                null
             } catch (e: ApiFehler) {
                 e.message ?: "Anfordern fehlgeschlagen"
             } finally {
@@ -91,6 +100,15 @@ class SucheViewModel(private val api: ServerApi, private val entprellung: Long =
             }
         }
     }
+
+    /** «Trotzdem anfordern» im Dialog: schliesst ihn und schickt die Anforderung mit `trotzdem`. */
+    fun trotzdemAnfordern() {
+        val d = _schonVorhanden.value ?: return
+        _schonVorhanden.value = null
+        anfordern(d.fund, d.art, d.angebotId, trotzdem = true)
+    }
+
+    fun vorhandenSchliessen() { _schonVorhanden.value = null }
 
     fun meldungGezeigt() { _meldung.value = null }
 

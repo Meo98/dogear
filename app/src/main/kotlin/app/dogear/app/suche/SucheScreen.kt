@@ -2,7 +2,11 @@ package app.dogear.app.suche
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -11,13 +15,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -29,6 +36,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,17 +48,17 @@ import app.dogear.app.ui.FundCover
 import app.dogear.app.ui.LadeAnzeige
 import app.dogear.app.ui.Laden
 import app.dogear.shared.Art
-import app.dogear.shared.BuchKurz
 import app.dogear.shared.Fund
 import app.dogear.shared.Suchergebnis
 
 @Composable
-fun SucheScreen(vm: SucheViewModel, api: ServerApi, onBuch: (BuchKurz) -> Unit, modifier: Modifier = Modifier) {
+fun SucheScreen(vm: SucheViewModel, api: ServerApi, onBuch: (String) -> Unit, modifier: Modifier = Modifier) {
     val text by vm.text.collectAsStateWithLifecycle()
     val ergebnis by vm.ergebnis.collectAsStateWithLifecycle()
     val meldung by vm.meldung.collectAsStateWithLifecycle()
     val anfordernd by vm.anfordernd.collectAsStateWithLifecycle()
     val blatt by vm.blatt.collectAsStateWithLifecycle()
+    val vorhanden by vm.schonVorhanden.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(meldung) {
         val m = meldung ?: return@LaunchedEffect
@@ -80,6 +89,7 @@ fun SucheScreen(vm: SucheViewModel, api: ServerApi, onBuch: (BuchKurz) -> Unit, 
         }
     }
     blatt?.let { AngeboteBlatt(it, vm) }
+    vorhanden?.let { VorhandenDialog(it, onBuch, vm) }
 }
 
 @Composable
@@ -87,7 +97,7 @@ private fun Treffer(
     e: Suchergebnis,
     api: ServerApi,
     anfordernd: Set<String>,
-    onBuch: (BuchKurz) -> Unit,
+    onBuch: (String) -> Unit,
     vm: SucheViewModel,
 ) {
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -96,7 +106,7 @@ private fun Treffer(
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("In deiner Bibliothek", style = MaterialTheme.typography.titleMedium)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(e.bibliothek, key = { it.id }) { b -> BuchKachel(b, api, { onBuch(b) }, Modifier.width(110.dp)) }
+                        items(e.bibliothek, key = { it.id }) { b -> BuchKachel(b, api, { onBuch(b.id) }, Modifier.width(110.dp)) }
                     }
                 }
             }
@@ -112,25 +122,58 @@ private fun Treffer(
     }
 }
 
+/** Eine Fundkarte: Cover, Titel, Autor, darunter die Knöpfe; «Andere Version» gehört zur Karte. */
 @Composable
 private fun FundZeile(f: Fund, api: ServerApi, anfordernd: Set<String>, vm: SucheViewModel) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        FundCover(f.coverUrl, f.titel, api, Modifier.width(72.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(f.titel, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val zeile = listOfNotNull(f.autoren.takeIf { it.isNotEmpty() }?.joinToString(", "), f.jahr?.toString()).joinToString(" · ")
-            if (zeile.isNotEmpty()) Text(zeile, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { vm.anfordern(f, Art.BUCH) },
-                    enabled = "${f.quelleId}|BUCH" !in anfordernd,
-                ) { Text("Buch anfordern") }
-                OutlinedButton(
-                    onClick = { vm.anfordern(f, Art.HOERBUCH) },
-                    enabled = "${f.quelleId}|HOERBUCH" !in anfordernd,
-                ) { Text("Hörbuch anfordern") }
+    OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FundCover(f.coverUrl, f.titel, api, Modifier.width(72.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(f.titel, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val zeile = listOfNotNull(f.autoren.takeIf { it.isNotEmpty() }?.joinToString(", "), f.jahr?.toString()).joinToString(" · ")
+                if (zeile.isNotEmpty()) Text(zeile, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AnfordernKnopf("Buch", "Buch anfordern", "${f.quelleId}|BUCH" !in anfordernd, true, Modifier.weight(1f)) {
+                        vm.anfordern(f, Art.BUCH)
+                    }
+                    AnfordernKnopf("Hörbuch", "Hörbuch anfordern", "${f.quelleId}|HOERBUCH" !in anfordernd, false, Modifier.weight(1f)) {
+                        vm.anfordern(f, Art.HOERBUCH)
+                    }
+                }
+                TextButton(onClick = { vm.blattOeffnen(f) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("Andere Version", maxLines = 1)
+                }
             }
-            TextButton(onClick = { vm.blattOeffnen(f) }) { Text("Andere Version") }
         }
     }
+}
+
+/** Kurzer Text in einer Zeile (kein Umbruch bei grosser Schrift); die volle Aussage steht in der Inhaltsbeschreibung. */
+@Composable
+private fun AnfordernKnopf(text: String, beschreibung: String, aktiv: Boolean, gefuellt: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val inhalt: @Composable RowScope.() -> Unit = {
+        Icon(Icons.Default.Add, contentDescription = null, Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
+    val m = modifier.semantics { contentDescription = beschreibung }
+    val padding = PaddingValues(horizontal = 8.dp)
+    if (gefuellt) Button(onClick, m, enabled = aktiv, contentPadding = padding, content = inhalt)
+    else OutlinedButton(onClick, m, enabled = aktiv, contentPadding = padding, content = inhalt)
+}
+
+/** 409 beim Anfordern: das Buch liegt schon da. */
+@Composable
+private fun VorhandenDialog(d: SchonVorhanden, onBuch: (String) -> Unit, vm: SucheViewModel) {
+    AlertDialog(
+        onDismissRequest = vm::vorhandenSchliessen,
+        title = { Text("Schon in deiner Bibliothek") },
+        text = { Text("«${d.fund.titel}» liegt schon in deiner Bibliothek. Öffnen oder trotzdem anfordern?") },
+        confirmButton = {
+            TextButton(onClick = { vm.vorhandenSchliessen(); onBuch(d.buchId) }) { Text("Öffnen") }
+        },
+        dismissButton = {
+            TextButton(onClick = vm::trotzdemAnfordern) { Text("Trotzdem anfordern") }
+        },
+    )
 }

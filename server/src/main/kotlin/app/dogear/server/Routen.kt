@@ -6,6 +6,7 @@ import app.dogear.server.abs.AbsIch
 import app.dogear.server.anfrage.Abgleich
 import app.dogear.server.anfrage.AnfrageDb
 import app.dogear.server.anfrage.normalisiert
+import app.dogear.server.anfrage.schonVorhanden
 import app.dogear.server.quelle.COVER_ID
 import app.dogear.server.quelle.ShelfmarkClient
 import app.dogear.server.quelle.ShelfmarkFehler
@@ -47,6 +48,7 @@ import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.copyTo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -223,6 +225,20 @@ fun Application.dogear(
                     // Schon offen angefordert (Doppeltipp, Wiederholung nach Zeitüberschreitung): dieselbe Anfrage.
                     withContext(Dispatchers.IO) { anfragen.offeneMitAufgabe(ich.id, auswahl.aufgabeId) }
                         ?.let { return@post call.respond(it) }
+                    if (!a.trotzdem) {
+                        // Schon in der eigenen ABS-Bibliothek? Dann nur bestellen, wenn der Client es ausdrücklich will.
+                        val titel = auswahl.buch?.title ?: auswahl.angebot.titel
+                        val vorhanden = try {
+                            schonVorhanden(titel, auswahl.buch?.authors.orEmpty(), abs.buecher(token))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null // ABS-Ausfall darf das Anfordern nicht blockieren
+                        }
+                        if (vorhanden != null) {
+                            return@post call.respond(HttpStatusCode.Conflict, Fehler("Schon in deiner Bibliothek", vorhanden.id))
+                        }
+                    }
                     val b = shelfmark.bestellen(auswahl)
                     val anfrage = withContext(Dispatchers.IO) {
                         anfragen.anlegenFallsNeu(ich.id, a.quelleId, b.titel, b.autoren, a.art, b.aufgabeId)

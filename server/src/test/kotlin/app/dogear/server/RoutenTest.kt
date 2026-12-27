@@ -454,6 +454,60 @@ class RoutenTest {
         setBody(body)
     }
 
+    /** ABS mit «Die Verwandlung» von Franz Kafka (anderes Format/Schreibweise) in der Bibliothek. */
+    private val absMitVerwandlung: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { req ->
+        when (req.url.encodedPath) {
+            "/api/libraries" -> antwort("libraries.json")
+            "/api/libraries/lib_buecher/items" -> respond(
+                """{"results":[{"id":"li_v","addedAt":1,"media":{"metadata":{"title":"Die  Verwandlung!","authorName":"Franz Kafka"},"ebookFormat":"epub"}}]}""",
+                HttpStatusCode.OK, json,
+            )
+            "/api/me" -> antwort("me.json")
+            else -> respond("", HttpStatusCode.NotFound)
+        }
+    }
+
+    @Test
+    fun anfordernWarntBeiSchonVorhandenemBuch() {
+        val db = neueDb()
+        val aufrufe = mutableMapOf<String, Int>()
+        mitAbs(absMitVerwandlung, shelfmark = anfordernShelfmark(aufrufe), db = db) {
+            val r = anfordern("""{"quelleId":"hardcover:1001","art":"BUCH"}""")
+            assertEquals(HttpStatusCode.Conflict, r.status)
+            val f = DogearJson.decodeFromString(app.dogear.shared.Fehler.serializer(), r.bodyAsText())
+            assertEquals("Schon in deiner Bibliothek", f.meldung)
+            assertEquals("li_v", f.buchId)
+            assertEquals(null, aufrufe["/api/releases/download"])
+            assertEquals(0, db.fuerBenutzer("usr_test0001").size)
+        }
+    }
+
+    @Test
+    fun anfordernTrotzdemUmgehtDieWarnung() {
+        val db = neueDb()
+        val aufrufe = mutableMapOf<String, Int>()
+        mitAbs(absMitVerwandlung, shelfmark = anfordernShelfmark(aufrufe), db = db) {
+            val r = anfordern("""{"quelleId":"hardcover:1001","art":"BUCH","trotzdem":true}""")
+            assertEquals(HttpStatusCode.OK, r.status)
+            assertEquals(1, aufrufe["/api/releases/download"])
+        }
+    }
+
+    @Test
+    fun anfordernWarntNichtBeiAnderemAutor() {
+        val abs: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { req ->
+            if (req.url.encodedPath == "/api/libraries/lib_buecher/items") {
+                respond(
+                    """{"results":[{"id":"li_x","addedAt":1,"media":{"metadata":{"title":"Die Verwandlung","authorName":"Ovid"},"ebookFormat":"epub"}}]}""",
+                    HttpStatusCode.OK, json,
+                )
+            } else standardAbs(req)
+        }
+        mitAbs(abs, shelfmark = anfordernShelfmark(mutableMapOf())) {
+            assertEquals(HttpStatusCode.OK, anfordern("""{"quelleId":"hardcover:1001","art":"BUCH"}""").status)
+        }
+    }
+
     @Test
     fun anfordernDoppeltGibtVorhandeneAnfrage() {
         val db = neueDb()

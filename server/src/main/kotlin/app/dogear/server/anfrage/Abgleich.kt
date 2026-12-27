@@ -25,6 +25,23 @@ fun normalisiert(text: String): String =
         .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
         .trim()
 
+/** Ohne Autoren genügt der Titel; sonst muss ein Nachname im ABS-Autor oder -Titel stehen. */
+internal fun autorPasst(autoren: List<String>, b: BuchKurz): Boolean {
+    if (autoren.isEmpty()) return true
+    val woerter = normalisiert("${b.autor.orEmpty()} ${b.titel}").split(' ').toSet()
+    return autoren.any { autor -> normalisiert(autor).split(' ').lastOrNull()?.let { it in woerter } == true }
+}
+
+/**
+ * Das Buch in [buecher] mit gleichem normalisierten Titel und passendem Autor-Nachnamen (oder `null`);
+ * dient der Warnung «Schon in deiner Bibliothek» beim Anfordern.
+ */
+fun schonVorhanden(titel: String, autoren: List<String>, buecher: List<BuchKurz>): BuchKurz? {
+    val gesucht = normalisiert(titel)
+    if (gesucht.isEmpty()) return null
+    return buecher.firstOrNull { normalisiert(it.titel) == gesucht && autorPasst(autoren, it) }
+}
+
 /**
  * Gleicht offene Anfragen alle [takt] ms mit der Shelfmark-Aktivität ab und ordnet fertige
  * Downloads einem ABS-Eintrag zu. Mit [adminToken] im Hintergrund (inkl. Bibliotheks-Scan),
@@ -186,13 +203,6 @@ class Abgleich(
     private fun titelPasst(anfrage: String, abs: String): Boolean {
         val gesucht = normalisiert(anfrage)
         return gesucht.isNotEmpty() && " ${normalisiert(abs)} ".contains(" $gesucht ")
-    }
-
-    /** Ohne Autoren in der Anfrage genügt der Titel; sonst muss ein Nachname im ABS-Autor oder -Titel stehen. */
-    private fun autorPasst(autoren: List<String>, b: BuchKurz): Boolean {
-        if (autoren.isEmpty()) return true
-        val woerter = normalisiert("${b.autor.orEmpty()} ${b.titel}").split(' ').toSet()
-        return autoren.any { autor -> normalisiert(autor).split(' ').lastOrNull()?.let { it in woerter } == true }
     }
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
