@@ -1,6 +1,13 @@
 package app.dogear.server
 
 import app.dogear.server.abs.AbsClient
+import app.dogear.server.anfrage.Abgleich
+import app.dogear.server.anfrage.AnfrageDb
+import app.dogear.server.quelle.ShelfmarkClient
+import app.dogear.shared.Anfrage
+import app.dogear.shared.AnfrageStand
+import app.dogear.shared.Art
+import app.dogear.shared.Suchergebnis
 import app.dogear.shared.BuchFormat
 import app.dogear.shared.BuchKurz
 import app.dogear.shared.DogearJson
@@ -30,6 +37,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.nio.file.Files
 import java.nio.file.Paths
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -47,12 +55,22 @@ class RoutenTest {
     private fun MockRequestHandleScope.antwort(name: String): HttpResponseData =
         respond(fixture(name), HttpStatusCode.OK, json)
 
+    /** Standard: Shelfmark nicht erreichbar. */
+    private val shelfmarkWeg: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = {
+        throw java.io.IOException("Connection refused")
+    }
+
+    private fun neueDb() = AnfrageDb(Files.createTempDirectory("dogear-routen").resolve("dogear.db"))
+
     private fun mitAbs(
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+        shelfmark: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = shelfmarkWeg,
+        db: AnfrageDb = neueDb(),
         test: suspend ApplicationTestBuilder.() -> Unit,
     ) = testApplication {
         val abs = AbsClient("http://abs.test", AbsClient.httpClient(MockEngine(handler)))
-        application { dogear(abs, einst) }
+        val sm = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(shelfmark)))
+        application { dogear(abs, einst, sm, db, Abgleich(db, sm, abs, adminToken = null)) }
         test()
     }
 
@@ -71,7 +89,9 @@ class RoutenTest {
         assertEquals(HttpStatusCode.OK, r.status)
         val o = Json.parseToJsonElement(r.bodyAsText()).jsonObject
         assertEquals("dogear", o["app"]!!.jsonPrimitive.content)
-        assertEquals("0.1.0", o["version"]!!.jsonPrimitive.content)
+        // Version kommt aus dem Gradle-Projekt (build.gradle.kts reicht sie als Systemeigenschaft durch).
+        val erwartet = checkNotNull(System.getProperty("dogear.projektVersion")) { "Projektversion fehlt" }
+        assertEquals(erwartet, o["version"]!!.jsonPrimitive.content)
     }
 
     @Test
@@ -268,5 +288,138 @@ class RoutenTest {
         assertEquals(0L, konfig.requestTimeout)
         assertEquals(10_000L, konfig.endpoint.connectTimeout)
         AbsClient.standardEngine().close()
+    }
+
+    // --- Suchen und Anfordern ---
+
+    private fun shelfmarkFixture(name: String): String =
+        checkNotNull(javaClass.getResource("/shelfmark/$name")) { "Fixture fehlt: $name" }.readText()
+
+    @Test
+    fun sucheOhneShelfmarkLiefertBibliothek() = mitAbs(standardAbs) {
+        val r = client.get("/api/suche?q=buchhaim") { bearerAuth("TEST-TOKEN") }
+        assertEquals(HttpStatusCode.OK, r.status)
+        val e = DogearJson.decodeFromString(Suchergebnis.serializer(), r.bodyAsText())
+        assertEquals(listOf("li_cbr"), e.bibliothek.map { it.id })
+        assertTrue(e.quellen.isEmpty())
+        assertEquals("Quellen gerade nicht erreichbar", e.quellenHinweis)
+    }
+
+    @Test
+    fun sucheMitShelfmarkLiefertBeides() = mitAbs(standardAbs, shelfmark = { req ->
+        assertEquals("/api/metadata/search", req.url.encodedPath)
+        respond(shelfmarkFixture("suche.json"), HttpStatusCode.OK, json)
+    }) {
+        val r = client.get("/api/suche?q=Kafka") { bearerAuth("TEST-TOKEN") }
+        val e = DogearJson.decodeFromString(Suchergebnis.serializer(), r.bodyAsText())
+        assertTrue(e.bibliothek.isEmpty())
+        assertEquals(listOf("hardcover:1001", "hardcover:1002"), e.quellen.map { it.quelleId })
+        assertEquals(null, e.quellenHinweis)
+    }
+
+    @Test
+    fun sucheOhneToken401() = mitAbs(standardAbs) {
+        for (pfad in listOf("/api/suche?q=x", "/api/anfragen", "/api/quelle/angebote?quelleId=a:1&art=BUCH", "/api/quelle/cover?pfad=/api/covers/x")) {
+            assertEquals(HttpStatusCode.Unauthorized, client.get(pfad).status, pfad)
+        }
+        assertEquals(HttpStatusCode.Unauthorized, client.post("/api/anfragen").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.post("/api/anfragen/1/nochmals").status)
+    }
+
+    @Test
+    fun coverNurShelfmarkPfade() {
+        var shelfmarkAufrufe = 0
+        var gesehen = ""
+        mitAbs(standardAbs, shelfmark = { req ->
+            shelfmarkAufrufe++
+            gesehen = req.url.encodedPathAndQuery
+            respond(byteArrayOf(7, 8), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+        }) {
+            for (pfad in listOf("https://evil.test/x.jpg", "//evil.test/x", "/api/releases", "/api/covers/../status", "/api/covers/a\\b", "")) {
+                val r = client.get("/api/quelle/cover") {
+                    bearerAuth("TEST-TOKEN")
+                    url { parameters.append("pfad", pfad) }
+                }
+                assertEquals(HttpStatusCode.BadRequest, r.status, pfad)
+            }
+            assertEquals(HttpStatusCode.BadRequest, client.get("/api/quelle/cover") { bearerAuth("TEST-TOKEN") }.status)
+            assertEquals(0, shelfmarkAufrufe)
+            val r = client.get("/api/quelle/cover") {
+                bearerAuth("TEST-TOKEN")
+                url { parameters.append("pfad", "/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3Q=") }
+            }
+            assertEquals(HttpStatusCode.OK, r.status)
+            assertEquals("image/jpeg", r.headers[HttpHeaders.ContentType])
+            assertContentEquals(byteArrayOf(7, 8), r.bodyAsBytes())
+            assertEquals("/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3Q=", gesehen)
+        }
+    }
+
+    @Test
+    fun nochmalsFremdeAnfrage404() {
+        val db = neueDb()
+        val fremd = db.anlegen("usr_andere", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, "t1")
+        db.aktualisieren(fremd.id, AnfrageStand.FEHLGESCHLAGEN, null, "kaputt", null)
+        var shelfmarkAufrufe = 0
+        mitAbs(standardAbs, shelfmark = { shelfmarkAufrufe++; respond("{}", HttpStatusCode.OK, json) }, db = db) {
+            val r = client.post("/api/anfragen/${fremd.id}/nochmals") { bearerAuth("TEST-TOKEN") }
+            assertEquals(HttpStatusCode.NotFound, r.status)
+            assertEquals(HttpStatusCode.NotFound, client.post("/api/anfragen/999/nochmals") { bearerAuth("TEST-TOKEN") }.status)
+            assertEquals(HttpStatusCode.BadRequest, client.post("/api/anfragen/x/nochmals") { bearerAuth("TEST-TOKEN") }.status)
+            // Fremde Anfragen tauchen auch in der Liste nicht auf.
+            val liste = client.get("/api/anfragen") { bearerAuth("TEST-TOKEN") }
+            assertEquals("[]", liste.bodyAsText())
+            assertEquals(0, shelfmarkAufrufe)
+        }
+    }
+
+    @Test
+    fun nochmalsEigeneAnfrageLoestRetryAus() {
+        val db = neueDb()
+        val eigene = db.anlegen("usr_test0001", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, "1:https://indexer.test/details/a2")
+        db.aktualisieren(eigene.id, AnfrageStand.FEHLGESCHLAGEN, null, "kaputt", null)
+        var segmente = emptyList<String>()
+        mitAbs(standardAbs, shelfmark = { req ->
+            segmente = req.url.segments
+            respond("""{"status":"queued"}""", HttpStatusCode.OK, json)
+        }, db = db) {
+            val r = client.post("/api/anfragen/${eigene.id}/nochmals") { bearerAuth("TEST-TOKEN") }
+            assertEquals(HttpStatusCode.OK, r.status)
+            val a = DogearJson.decodeFromString(Anfrage.serializer(), r.bodyAsText())
+            assertEquals(AnfrageStand.WARTET, a.stand)
+            assertEquals(null, a.meldung)
+            assertEquals(listOf("api", "download", "1:https://indexer.test/details/a2", "retry"), segmente)
+        }
+    }
+
+    @Test
+    fun anfordernLegtEigeneAnfrageAn() {
+        val db = neueDb()
+        var downloads = 0
+        mitAbs(standardAbs, shelfmark = { req ->
+            when (req.url.encodedPath) {
+                "/api/releases" -> respond(shelfmarkFixture("angebote-buch.json"), HttpStatusCode.OK, json)
+                "/api/releases/download" -> { downloads++; respond(shelfmarkFixture("download.json"), HttpStatusCode.OK, json) }
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }, db = db) {
+            val r = client.post("/api/anfragen") {
+                bearerAuth("TEST-TOKEN")
+                contentType(ContentType.Application.Json)
+                setBody("""{"quelleId":"hardcover:1001","art":"BUCH"}""")
+            }
+            assertEquals(HttpStatusCode.OK, r.status)
+            val a = DogearJson.decodeFromString(Anfrage.serializer(), r.bodyAsText())
+            assertEquals("Die Verwandlung", a.titel)
+            assertEquals(AnfrageStand.WARTET, a.stand)
+            assertEquals(1, downloads)
+            assertEquals(listOf(a.id), db.fuerBenutzer("usr_test0001").map { it.id })
+            val ungueltig = client.post("/api/anfragen") {
+                bearerAuth("TEST-TOKEN")
+                contentType(ContentType.Application.Json)
+                setBody("""{"quelleId":"kein doppelpunkt","art":"BUCH"}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, ungueltig.status)
+        }
     }
 }

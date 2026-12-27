@@ -9,6 +9,11 @@ data class Einstellungen(
     val absUrl: String,
     val medienDir: Path,
     val cacheDir: Path,
+    val shelfmarkUrl: String = "http://127.0.0.1:8084",
+    /** Hier liegt die Anfragen-DB `dogear.db` (systemd StateDirectory). */
+    val stateDir: Path = Paths.get("/var/lib/dogear"),
+    /** Datei mit dem ABS-Admin-Token für Bibliotheks-Scans; null = auf den ABS-Ordner-Watcher verlassen. */
+    val absAdminTokenDatei: Path? = null,
 ) {
     companion object {
         fun ausUmgebung(env: Map<String, String>): Einstellungen = Einstellungen(
@@ -16,6 +21,9 @@ data class Einstellungen(
             absUrl = env["ABS_URL"] ?: "http://127.0.0.1:13378",
             medienDir = Paths.get(env["MEDIEN_DIR"] ?: "/srv/medien"),
             cacheDir = Paths.get(env["CACHE_DIR"] ?: "/var/cache/dogear"),
+            shelfmarkUrl = env["SHELFMARK_URL"] ?: "http://127.0.0.1:8084",
+            stateDir = Paths.get(env["STATE_DIR"] ?: "/var/lib/dogear"),
+            absAdminTokenDatei = env["ABS_ADMIN_TOKEN_FILE"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it) },
         )
     }
 }

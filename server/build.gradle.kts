@@ -26,9 +26,28 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.logback.classic)
     implementation(libs.twelvemonkeys.webp)
+    implementation(libs.sqlite.jdbc)
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)
     testImplementation(libs.ktor.server.test.host)
     testImplementation(libs.ktor.client.mock)
     testImplementation(libs.kotlinx.coroutines.test)
+}
+
+// Projektversion als Ressource, damit /api/status sie meldet (statt einer fest eingetragenen Zahl).
+val projektVersion = project.version.toString()
+val versionsRessource = tasks.register("versionsRessource") {
+    val ziel = layout.buildDirectory.dir("generated/version")
+    inputs.property("version", projektVersion)
+    outputs.dir(ziel)
+    doLast {
+        val datei = ziel.get().file("app/dogear/server/version.txt").asFile
+        datei.parentFile.mkdirs()
+        datei.writeText(projektVersion)
+    }
+}
+sourceSets.main { resources.srcDir(versionsRessource) }
+
+tasks.test {
+    systemProperty("dogear.projektVersion", projektVersion)
 }

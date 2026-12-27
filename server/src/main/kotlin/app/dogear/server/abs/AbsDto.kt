@@ -17,7 +17,14 @@ data class AbsBenutzer(
 )
 
 @Serializable
-data class AbsMe(val mediaProgress: List<AbsFortschritt> = emptyList())
+data class AbsMe(
+    val id: String = "",
+    val username: String = "",
+    val mediaProgress: List<AbsFortschritt> = emptyList(),
+)
+
+/** Wer hinter einem Token steht; `id` ist der Schlüssel für eigene Anfragen. */
+data class AbsIch(val id: String, val benutzer: String)
 
 @Serializable
 data class AbsBibliotheken(val libraries: List<AbsBibliothek>)

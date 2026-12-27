@@ -103,3 +103,61 @@ data class HoerbuchInhalt(
 
 @Serializable
 data class Fehler(val meldung: String)
+
+// --- Suchen und Anfordern (Teil 3) ---
+
+/** Was angefordert wird: E-Book/Comic oder Hörbuch. */
+@Serializable
+enum class Art { BUCH, HOERBUCH }
+
+/** Treffer aus den Quellen (Shelfmark-Metadaten); `quelleId` = `<provider>:<book_id>`. */
+@Serializable
+data class Fund(
+    val quelleId: String,
+    val titel: String,
+    val autoren: List<String>,
+    val coverUrl: String?,
+    val jahr: Int?,
+    val beschreibung: String?,
+)
+
+/** Ein konkretes Angebot (Release) zu einem Fund; `format` klein geschrieben, z. B. "epub". */
+@Serializable
+data class Angebot(
+    val angebotId: String,
+    val format: String?,
+    val groesse: Long?,
+    val quelle: String,
+    val art: Art,
+    val titel: String,
+)
+
+@Serializable
+enum class AnfrageStand { WARTET, LAEDT, FERTIG, IN_BIBLIOTHEK, FEHLGESCHLAGEN }
+
+/** Eine Anfrage eines Kontos; `fortschritt` 0..1 während des Ladens, `buchId` sobald in ABS. */
+@Serializable
+data class Anfrage(
+    val id: Long,
+    val quelleId: String,
+    val titel: String,
+    val autoren: List<String>,
+    val art: Art,
+    val stand: AnfrageStand,
+    val fortschritt: Double?,
+    val meldung: String?,
+    val buchId: String?,
+    val erstellt: Long,
+)
+
+/** Antwort der Suche: zuerst die eigene Bibliothek, dann die Quellen; Hinweis, wenn diese ausfallen. */
+@Serializable
+data class Suchergebnis(
+    val bibliothek: List<BuchKurz>,
+    val quellen: List<Fund>,
+    val quellenHinweis: String?,
+)
+
+/** Anfordern: ohne `angebotId` wählt der Server das beste Angebot nach der Formatregel. */
+@Serializable
+data class AnfordernAnfrage(val quelleId: String, val art: Art, val angebotId: String? = null)

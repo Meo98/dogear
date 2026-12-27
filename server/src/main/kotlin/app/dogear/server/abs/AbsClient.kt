@@ -74,6 +74,21 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
         return AnmeldeAntwort(token = token, benutzer = user.username)
     }
 
+    /** `GET /api/me`: Benutzer-ID und Name zum Token. */
+    suspend fun ich(token: String): AbsIch {
+        val me = api(token, "/api/me").body<AbsMe>()
+        if (me.id.isBlank()) throw AbsFehler(502, "ABS lieferte keine Benutzer-ID")
+        return AbsIch(me.id, me.username)
+    }
+
+    /** Stösst in allen Buch-Bibliotheken einen Scan an (`POST /api/libraries/{id}/scan`, nur Admin). */
+    suspend fun scan(adminToken: String) {
+        val bibliotheken = api(adminToken, "/api/libraries").body<AbsBibliotheken>().libraries
+        for (bib in bibliotheken.filter { it.mediaType == "book" }) {
+            http.post("$basis/api/libraries/${bib.id}/scan") { bearerAuth(adminToken) }.geprueft()
+        }
+    }
+
     suspend fun buecher(token: String): List<BuchKurz> {
         val bibliotheken = api(token, "/api/libraries").body<AbsBibliotheken>().libraries
         val anteile = fortschrittProItem(token)

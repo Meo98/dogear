@@ -33,4 +33,13 @@ class ModelleTest {
         assertEquals(buch, zurueck)
         assertNull(zurueck.fortschritt)
     }
+
+    @Test
+    fun anfordernOhneAngebotId() {
+        val a = DogearJson.decodeFromString(
+            AnfordernAnfrage.serializer(), """{"quelleId":"hardcover:1","art":"HOERBUCH"}""",
+        )
+        assertEquals(Art.HOERBUCH, a.art)
+        assertNull(a.angebotId)
+    }
 }
