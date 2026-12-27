@@ -303,6 +303,15 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
 /** Regel: ebookProgress, wenn > 0, sonst progress. */
 internal fun AbsFortschritt.anteil(): Double = ebookProgress?.takeIf { it > 0 } ?: progress
 
+/**
+ * Anzeige-Titel: Dateinamen-Titel ohne Leerzeichen, aber mit Unterstrichen («Die_Stadt_der_…»)
+ * bekommen Leerzeichen; Titel mit Leerzeichen bleiben wie sie sind («Jede_ Frau» ist echt).
+ */
+internal fun anzeigeTitel(titel: String): String {
+    if (titel.contains(' ') || !titel.contains('_')) return titel
+    return titel.replace('_', ' ').replace(Regex(" {2,}"), " ").trim().ifEmpty { titel }
+}
+
 internal fun AbsItem.zuKurz(fortschritt: Double?): BuchKurz {
     val m = media
     val format = when {
@@ -312,7 +321,7 @@ internal fun AbsItem.zuKurz(fortschritt: Double?): BuchKurz {
     }
     return BuchKurz(
         id = id,
-        titel = m.metadata.title,
+        titel = anzeigeTitel(m.metadata.title),
         autor = m.metadata.authorName?.takeIf { it.isNotBlank() },
         reihe = m.metadata.seriesName?.takeIf { it.isNotBlank() },
         format = format,
