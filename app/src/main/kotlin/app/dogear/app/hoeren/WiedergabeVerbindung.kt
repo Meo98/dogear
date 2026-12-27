@@ -35,7 +35,9 @@ import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
 private const val ABFRAGE_TAKT_MS = 500L
-/** Längste Wartezeit von [WiedergabeVerbindung.stoppenUndSichern] auf den Dienst (Dienst selbst ~2 s). */ private const val SICHERN_WARTEN_MS = 3_000L
+
+/** Längste Wartezeit von [WiedergabeVerbindung.stoppenUndSichern] auf den Dienst (Dienst selbst ~2 s). */
+private const val SICHERN_WARTEN_MS = 3_000L
 
 /** Was die Oberfläche über die laufende Wiedergabe wissen muss; Zeiten in Sekunden ab Buchanfang. */
 data class WiedergabeZustand(
