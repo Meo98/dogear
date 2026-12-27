@@ -111,9 +111,11 @@ class VorschlaegeTest {
         override val name: String,
         val liefern: suspend (Genre) -> List<Kandidat>,
     ) : VorschlagQuelle {
-        var aufrufe = 0
+        // Genres laufen parallel: Zähler atomar, sonst gehen Aufrufe verloren (flackerte im Nix-Bau).
+        private val zaehler = java.util.concurrent.atomic.AtomicInteger()
+        val aufrufe: Int get() = zaehler.get()
         override suspend fun beliebtIn(genre: Genre, sprache: String?, limit: Int): List<Kandidat> {
-            aufrufe++
+            zaehler.incrementAndGet()
             assertEquals(30, limit)
             return liefern(genre).take(limit)
         }
