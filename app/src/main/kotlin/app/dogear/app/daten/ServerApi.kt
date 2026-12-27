@@ -15,19 +15,23 @@ import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.header
 import io.ktor.client.request.put
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.jvm.javaio.copyTo
 import kotlinx.coroutines.flow.first
 import java.io.IOException
+import java.io.OutputStream
 import kotlin.coroutines.cancellation.CancellationException
 
 sealed class ApiFehler(meldung: String) : Exception(meldung) {
@@ -85,7 +89,22 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
     suspend fun seitenUrl(id: String, index: Int, groesse: String = "gross"): String =
         "${serverUrl()}/api/buch/$id/comic/seite/$index?groesse=$groesse"
 
-    suspend fun dateiUrl(id: String): String = "${serverUrl()}/api/buch/$id/datei"
+    /**
+     * Lädt die Buchdatei gestreamt nach [ziel] (nicht ganz in den Speicher).
+     * 401 beendet die Sitzung wie bei jeder anderen Anfrage.
+     */
+    suspend fun dateiLaden(id: String, ziel: OutputStream) {
+        val z = zustand()
+        val url = basis(z.serverUrl) + "/api/buch/$id/datei"
+        aufruf {
+            http.prepareGet(url) { header(HttpHeaders.Authorization, "Bearer ${z.token}") }.execute { antwort ->
+                abgelaufenPruefen(antwort)
+                pruefen(antwort)
+                antwort.bodyAsChannel().copyTo(ziel)
+                antwort
+            }
+        }
+    }
 
     suspend fun coverUrl(id: String): String = "${serverUrl()}/api/buch/$id/cover"
 
@@ -122,11 +141,16 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
             }
             if (methode == "PUT") http.put(url, b) else http.get(url, b)
         }
+        abgelaufenPruefen(antwort)
+        return pruefen(antwort)
+    }
+
+    /** 401 auf einer angemeldeten Anfrage: Sitzung beenden, zurück zur Anmeldung. */
+    private suspend fun abgelaufenPruefen(antwort: HttpResponse) {
         if (antwort.status == HttpStatusCode.Unauthorized) {
             sitzung.abmelden()
             throw ApiFehler.AnmeldungAbgelaufen
         }
-        return pruefen(antwort)
     }
 
     private suspend fun aufruf(block: suspend () -> HttpResponse): HttpResponse =

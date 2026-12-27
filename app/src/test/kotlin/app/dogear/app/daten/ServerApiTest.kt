@@ -54,6 +54,37 @@ class ServerApiTest {
     }
 
     @Test
+    fun `buchdatei laden 401 meldet ab`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val engine = MockEngine { respond("", HttpStatusCode.Unauthorized) }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        assertFailsWith<ApiFehler.AnmeldungAbgelaufen> { api.dateiLaden("b1", java.io.ByteArrayOutputStream()) }
+        assertNull(s.zustand.first())
+    }
+
+    @Test
+    fun `buchdatei laden schreibt inhalt mit bearer`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        var auth: String? = null
+        var url: String? = null
+        val engine = MockEngine { req ->
+            auth = req.headers[HttpHeaders.Authorization]
+            url = req.url.toString()
+            respond("EPUBDATEN", HttpStatusCode.OK)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+        val aus = java.io.ByteArrayOutputStream()
+
+        api.dateiLaden("b1", aus)
+        assertEquals("EPUBDATEN", aus.toString(Charsets.UTF_8.name()))
+        assertEquals("Bearer TOKEN", auth)
+        assertEquals("https://x.test/api/buch/b1/datei", url)
+    }
+
+    @Test
     fun `anmelden 401 meldet nicht ab`() = runBlocking {
         val s = sitzung()
         s.speichern("https://x.test", "TOKEN", "leser")
