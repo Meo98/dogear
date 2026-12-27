@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -150,26 +151,31 @@ private fun Seitenregler(aktuell: Int, seite: Int, gruppen: List<List<Int>>, anz
 @Composable
 private fun SeitenBild(api: ServerApi, buchId: String, index: Int, ausrichtung: Alignment, onMitte: () -> Unit, modifier: Modifier) {
     val kontext = LocalContext.current
-    val anfrage by produceState<ImageRequest?>(null, buchId, index) {
+    // Jeder «Nochmals»-Tipp baut eine neue Anfrage; das setzt auch den Fehler zurück.
+    var versuch by remember { mutableIntStateOf(0) }
+    var fehler by remember(buchId, index, versuch) { mutableStateOf(false) }
+    val anfrage by produceState<ImageRequest?>(null, buchId, index, versuch) {
         value = try {
             val kopf = api.authHeader()
             ImageRequest.Builder(kontext)
                 .data(api.seitenUrl(buchId, index, "gross"))
                 .httpHeaders(NetworkHeaders.Builder().add(kopf.first, kopf.second).build())
+                .listener(onError = { _, _ -> fehler = true })
                 .build()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            fehler = true
             null
         }
     }
     var breite by remember { mutableStateOf(1) }
     Box(modifier, contentAlignment = Alignment.Center) {
         val a = anfrage
-        if (a == null) {
-            CircularProgressIndicator(color = Color.White)
-        } else {
-            ZoomableAsyncImage(
+        when {
+            fehler -> FehlerAnzeige("Seite ${index + 1} lässt sich nicht laden", { versuch++ })
+            a == null -> CircularProgressIndicator(color = Color.White)
+            else -> ZoomableAsyncImage(
                 model = a,
                 contentDescription = "Seite ${index + 1}",
                 contentScale = ContentScale.Fit,
