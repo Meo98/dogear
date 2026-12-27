@@ -52,6 +52,17 @@ class App : Application() {
         ).also { it.anWiedergabeBinden(appScope, wiedergabe.zustand) }
     }
 
+    /** [syncPlanen] fragt WorkManager blockierend ab: nie auf dem Haupt-Thread. */
+    private fun syncImHintergrund() {
+        appScope.launch(Dispatchers.IO) {
+            try {
+                syncPlanen(this@App)
+            } catch (e: Exception) {
+                Log.w("DogearFortschritt", "Nachreichen nicht eingeplant", e)
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         sitzung = Sitzung(this)
@@ -62,7 +73,7 @@ class App : Application() {
             staende = db.staende(),
             konto = { sitzung.zustand.first()?.let { "${it.serverUrl}|${it.benutzer}" } },
             uhr = System::currentTimeMillis,
-            syncAnstossen = { syncPlanen(this) },
+            syncAnstossen = ::syncImHintergrund,
             protokoll = { Log.w("DogearFortschritt", it) },
         )
         appScope.launch {
@@ -78,7 +89,7 @@ class App : Application() {
             var angemeldet = false
             sitzung.zustand.collect { z ->
                 if (z != null) {
-                    if (!angemeldet) syncPlanen(this@App)
+                    if (!angemeldet) syncImHintergrund()
                     angemeldet = true
                 } else if (angemeldet) {
                     angemeldet = false

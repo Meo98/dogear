@@ -97,10 +97,33 @@ class FortschrittSpeicherTest {
         assertEquals("neu", z.alsFortschritt().locator)
         // Vergleichen bleibt, wie es war: die nächste Speicherung geht wieder direkt.
         assertFalse(z.vergleichen)
+        // Der offene Stand wird nachgereicht, falls die App jetzt nicht weiterspeichert.
+        assertEquals(1, anstoesse)
+        assertTrue(speicher.offen("b1"))
         server.setzenHaengt = false
         speicher.schreiben("b1", FortschrittSetzen(0.2, null))
         assertEquals(0.2, server.staende["b1"]!!.anteil)
         assertFalse(zeile()!!.offen)
+    }
+
+    @Test
+    fun serverFehlerBeimDirektenSchreibenBleibtOffenUndStoesstAn() = runTest {
+        serverStand(0.1)
+        assertFalse(speicher.offen("b1"))
+        server.setzenWirft = ApiFehler.Server("kaputt")
+        // «Von vorn» kommt nach dem Server-Stand.
+        jetzt = 2000
+        assertFailsWith<ApiFehler.Server> { speicher.schreiben("b1", FortschrittSetzen(0.0, null, vonVorn = true), ausdruecklich = true) }
+        val z = assertNotNull(zeile())
+        assertTrue(z.offen)
+        assertTrue(z.setzen().vonVorn)
+        assertEquals(1, anstoesse)
+        assertTrue(speicher.offen("b1"))
+        // Server wieder heil: der Abgleich reicht das Zurücksetzen nach.
+        server.setzenWirft = null
+        speicher.abgleichen()
+        assertEquals(0.0, server.staende["b1"]!!.anteil)
+        assertFalse(speicher.offen("b1"))
     }
 
     @Test

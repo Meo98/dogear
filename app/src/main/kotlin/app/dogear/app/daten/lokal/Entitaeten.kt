@@ -6,8 +6,9 @@ import app.dogear.shared.BuchFormat
 
 /**
  * Lokaler Lesestand pro Konto (`<serverUrl>|<benutzer>`) und Buch.
- * [offen] = noch nicht beim Server; [vergleichen] = Stand stammt aus einer Offline-Phase und wird
- * vor dem Senden mit dem Server verglichen; [ausdruecklichSeit] = Zeit einer ausdrücklichen Aktion
+ * [offen] = noch nicht beim Server (beim Nachreichen immer mit dem Server verglichen; auch kurz vor
+ * jedem direkten PUT gesetzt); [vergleichen] = diese Lesesitzung stammt aus einer Offline-Phase, auch
+ * neue Speicherungen gehen erst über den Vergleich; [ausdruecklichSeit] = Zeit einer ausdrücklichen Aktion
  * (z. B. «Von vorn»), die beim Vergleich gegen einen älteren Server-Stand gewinnt.
  */
 @Entity(tableName = "stand", primaryKeys = ["konto", "buchId"])

@@ -45,7 +45,9 @@ fun syncEntscheid(lokal: LokalerStand, server: Fortschritt?): SyncEntscheid {
 /**
  * Neue Speicherung in die bestehende Zeile einarbeiten. Solange [alt] offen ist, bleibt eine
  * ausdrückliche Aktion (Zeit und «von vorn») erhalten: Weiterlesen nach «Von vorn» hebt sie nicht auf.
- * Eine offene Zeile wird immer verglichen.
+ * Mit [offen] = true setzt das Ergebnis vergleichen = true (Offline-Phase). Ausnahme ist die Zeile, die
+ * [FortschrittSpeicher.schreiben] vor dem direkten PUT ablegt: sie ist offen, behält aber vergleichen = false.
+ * Der Abgleich ([syncEntscheid]) vergleicht jede offene Zeile mit dem Server, unabhängig von vergleichen.
  */
 fun zusammenfuehren(
     alt: LokalerStand?,

@@ -155,13 +155,24 @@ class DetailViewModelTest {
         assertEquals(true, ausdruecklich)
     }
 
+    private fun scheiternderWeg(bleibtOffen: Boolean) = object : FortschrittWeg {
+        override suspend fun lesen(buchId: String): Fortschritt? = null
+        override suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean) =
+            throw app.dogear.app.daten.ApiFehler.Server("Fehler 500")
+        override suspend fun offen(buchId: String) = bleibtOffen
+    }
+
+    @Test
+    fun vonVornWirdNachgeholtWennStandOffenBleibt() = runBlocking<Unit> {
+        val vm = neu(onlineApi(epub), ablage, scheiternderWeg(bleibtOffen = true), "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.vonVorn(istHoerbuch = false).join()
+        assertEquals("Zurücksetzen wird nachgeholt", vm.meldung.value)
+    }
+
     @Test
     fun vonVornFehlerWirdGemeldet() = runBlocking<Unit> {
-        val scheitert = object : FortschrittWeg {
-            override suspend fun lesen(buchId: String): Fortschritt? = null
-            override suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean) =
-                throw app.dogear.app.daten.ApiFehler.Server("Fehler 500")
-        }
+        val scheitert = scheiternderWeg(bleibtOffen = false)
         val vm = neu(onlineApi(epub), ablage, scheitert, "b1")
         withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
         assertEquals(null, vm.meldung.value)

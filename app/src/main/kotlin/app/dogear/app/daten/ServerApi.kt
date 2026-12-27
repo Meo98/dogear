@@ -315,10 +315,11 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
 
     private suspend fun pruefen(antwort: HttpResponse): HttpResponse {
         if (antwort.status.value in 200..299) return antwort
-        // Gateway-Fehler: der Proxy (Tailscale) erreicht den Dogear-Server nicht – wie offline behandeln,
-        // damit Fortschritt lokal bleibt und Downloads es später nochmals versuchen.
-        if (antwort.status.value in GATEWAY_FEHLER) throw ApiFehler.NichtErreichbar
         val fehler = fehler(antwort)
+        // Gateway-Fehler ohne eigene Dogear-Meldung (HTML-Seite oder leer vom Proxy): der Dogear-Server ist
+        // nicht erreichbar – wie offline behandeln, damit Fortschritt lokal bleibt und Downloads es später
+        // nochmals versuchen. Eine Meldung des Dogear-Servers selbst (z. B. ABS antwortet nicht) bleibt sichtbar.
+        if (antwort.status.value in GATEWAY_FEHLER && fehler == null) throw ApiFehler.NichtErreichbar
         val vorhandenId = fehler?.buchId
         if (antwort.status == HttpStatusCode.Conflict && vorhandenId != null) throw ApiFehler.SchonVorhanden(vorhandenId)
         throw ApiFehler.Server(fehler?.meldung ?: "Fehler ${antwort.status.value}")

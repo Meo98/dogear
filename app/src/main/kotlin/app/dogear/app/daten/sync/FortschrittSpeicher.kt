@@ -27,6 +27,9 @@ interface FortschrittServer {
 interface FortschrittWeg {
     suspend fun lesen(buchId: String): Fortschritt?
     suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean = false)
+
+    /** Liegt für [buchId] ein Stand, der noch zum Server muss (wird nachgereicht)? */
+    suspend fun offen(buchId: String): Boolean = false
 }
 
 /**
@@ -65,9 +68,16 @@ class FortschrittSpeicher(
                     staende.speichern(
                         zusammenfuehren(alt, k, buchId, f, ausdruecklich, zeit, offen = false).copy(ausdruecklichSeit = null),
                     )
+                } catch (e: CancellationException) {
+                    // Abgebrochen: die vorab geschriebene Zeile bleibt offen und wird nachgereicht.
+                    syncAnstossen()
+                    throw e
                 } catch (e: ApiFehler) {
-                    // Server-Fehler: die Zeile bleibt offen (nächster Abgleich vergleicht), der Fehler geht weiter.
-                    if (!netzOderAnmeldung(e)) throw e
+                    // Server-Fehler: die Zeile bleibt offen (der Abgleich vergleicht und reicht nach), der Fehler geht weiter.
+                    if (!netzOderAnmeldung(e)) {
+                        syncAnstossen()
+                        throw e
+                    }
                     staende.speichern(zusammenfuehren(alt, k, buchId, f, ausdruecklich, zeit, offen = true))
                     syncAnstossen()
                 }
@@ -81,6 +91,11 @@ class FortschrittSpeicher(
                 }
             }
         }
+    }
+
+    override suspend fun offen(buchId: String): Boolean {
+        val k = konto() ?: return false
+        return holen(k, buchId)?.offen == true
     }
 
     /** Hängt der Server länger als [lesenTimeoutMs], gilt wie offline der lokale Stand (ohne Zeile: NichtErreichbar). */

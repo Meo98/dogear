@@ -103,11 +103,24 @@ class DetailViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiFehler) {
-            // Der Server lehnt ab (offline bleibt der Stand lokal offen und wirft nicht): Anzeige bleibt, Hinweis zeigen.
-            _meldung.value = "Zurücksetzen fehlgeschlagen: ${e.message ?: "Serverfehler"}"
+            // Der Server lehnt ab. Bleibt der Stand lokal offen, reicht der Abgleich ihn nach; sonst ist er verloren.
+            _meldung.value = if (offenBleibt()) {
+                "Zurücksetzen wird nachgeholt"
+            } else {
+                "Zurücksetzen fehlgeschlagen: ${e.message ?: "Serverfehler"}"
+            }
         }
         aktualisieren()
     }
+
+    private suspend fun offenBleibt(): Boolean =
+        try {
+            fortschritt.offen(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
 
     class Fabrik(
         private val api: ServerApi,

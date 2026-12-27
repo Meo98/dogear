@@ -126,6 +126,20 @@ class ServerApiTest {
             assertFailsWith<ApiFehler.NichtErreichbar>("$status") { api.weiter() }
             assertFailsWith<ApiFehler.NichtErreichbar>("$status") { api.dateiLaden("b1", 0) { java.io.ByteArrayOutputStream() } }
         }
+        // Proxy-Seite (HTML) gilt ebenfalls als offline.
+        val html = ServerApi(neuerHttpClient(MockEngine {
+            respond("<html>Bad Gateway</html>", HttpStatusCode.BadGateway, headersOf(HttpHeaders.ContentType, "text/html"))
+        }), s)
+        assertFailsWith<ApiFehler.NichtErreichbar> { html.weiter() }
+        // Eigene Fehlermeldung des Dogear-Servers (z. B. ABS antwortet nicht) bleibt sichtbar.
+        val eigene = ServerApi(neuerHttpClient(MockEngine {
+            respond("""{"meldung":"Audiobookshelf antwortet nicht"}""", HttpStatusCode.BadGateway, json)
+        }), s)
+        assertEquals("Audiobookshelf antwortet nicht", assertFailsWith<ApiFehler.Server> { eigene.weiter() }.meldung)
+        assertEquals(
+            "Audiobookshelf antwortet nicht",
+            assertFailsWith<ApiFehler.Server> { eigene.dateiLaden("b1", 0) { java.io.ByteArrayOutputStream() } }.meldung,
+        )
         // 500 bleibt ein Server-Fehler.
         val api = ServerApi(neuerHttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }), s)
         assertFailsWith<ApiFehler.Server> { api.weiter() }
