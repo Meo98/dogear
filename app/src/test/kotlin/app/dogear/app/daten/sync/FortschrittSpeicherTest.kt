@@ -20,6 +20,12 @@ private class FakeServer(private val uhr: () -> Long) : FortschrittServer {
     val gesendet = mutableListOf<Pair<String, FortschrittSetzen>>()
     var erreichbar = true
 
+    /** Jedes Setzen wirft diesen Fehler. */
+    var setzenWirft: ApiFehler? = null
+
+    /** Läuft bei jedem erfolgreichen Setzen (z. B. um nebenläufiges Schreiben zu simulieren). */
+    var beimSetzen: suspend (String) -> Unit = {}
+
     override suspend fun fortschritt(id: String): Fortschritt? {
         if (!erreichbar) throw ApiFehler.NichtErreichbar
         return staende[id]
@@ -27,8 +33,10 @@ private class FakeServer(private val uhr: () -> Long) : FortschrittServer {
 
     override suspend fun fortschrittSetzen(id: String, f: FortschrittSetzen) {
         if (!erreichbar) throw ApiFehler.NichtErreichbar
+        setzenWirft?.let { throw it }
         gesendet += id to f
         staende[id] = Fortschritt(id, f.anteil, f.locator, f.fertig == true, uhr(), f.sekunden)
+        beimSetzen(id)
     }
 }
 
@@ -74,7 +82,10 @@ class FortschrittSpeicherTest {
     }
 
     @Test
-    fun offlineHinterServerVerwirft() = runTest {
+    fun offlineHinterServerVerwirft() = runTest { offlineHinterServer() }
+
+    /** Offline 0.3, Server inzwischen 0.8, Abgleich verwirft. */
+    private suspend fun offlineHinterServer() {
         server.erreichbar = false
         speicher.schreiben("b1", FortschrittSetzen(0.3, null))
         // Anderes Gerät liest inzwischen weiter.
@@ -87,12 +98,12 @@ class FortschrittSpeicherTest {
         val z = zeile()!!
         assertFalse(z.offen)
         assertTrue(z.vergleichen)
-        assertEquals(0.8, speicher.lesenLokal(z).anteil)
+        assertEquals(0.8, z.alsFortschritt().anteil)
     }
 
     @Test
     fun nachVerwerfenKeinDirektesUeberschreiben() = runTest {
-        offlineHinterServerVerwirft()
+        offlineHinterServer()
         jetzt = 3000
         speicher.schreiben("b1", FortschrittSetzen(0.31, null))
         assertEquals(0.8, server.staende["b1"]!!.anteil)
@@ -101,7 +112,7 @@ class FortschrittSpeicherTest {
 
     @Test
     fun lesenBeendetVergleich() = runTest {
-        offlineHinterServerVerwirft()
+        offlineHinterServer()
         assertEquals(0.8, speicher.lesen("b1")!!.anteil)
         assertFalse(zeile()!!.vergleichen)
         speicher.schreiben("b1", FortschrittSetzen(0.2, null))
@@ -196,7 +207,7 @@ class FortschrittSpeicherTest {
         speicher.schreiben("b1", FortschrittSetzen(0.5, null))
         speicher.merken("b1", Fortschritt("b1", 0.9, null, false, 5))
         assertTrue(zeile()!!.offen)
-        assertEquals(0.5, speicher.lesenLokal(zeile()!!).anteil)
+        assertEquals(0.5, zeile()!!.alsFortschritt().anteil)
     }
 
     @Test
@@ -218,5 +229,94 @@ class FortschrittSpeicherTest {
         assertNull(zeile()!!.ausdruecklichSeit)
     }
 
-    private fun FortschrittSpeicher.lesenLokal(z: LokalerStand) = z.alsFortschritt()
+    @Test
+    fun offlineGeoeffnetDannOnlineVergleicht() = runTest {
+        speicher.schreiben("b1", FortschrittSetzen(0.2, null))
+        speicher.lesen("b1")
+        // Offline geöffnet: lokale Zeile.
+        server.erreichbar = false
+        assertEquals(0.2, speicher.lesen("b1")!!.anteil)
+        assertTrue(zeile()!!.vergleichen)
+        // Anderes Gerät liest weiter, dann kommt das Netz zurück.
+        server.erreichbar = true
+        jetzt = 2000
+        serverStand(0.8)
+        jetzt = 3000
+        speicher.schreiben("b1", FortschrittSetzen(0.31, null))
+        assertEquals(0.8, server.staende["b1"]!!.anteil)
+    }
+
+    @Test
+    fun lesenTrotzServerFehlerBeimNachreichen() = runTest {
+        server.erreichbar = false
+        speicher.schreiben("b1", FortschrittSetzen(0.6, null))
+        serverStand(0.4)
+        server.erreichbar = true
+        server.setzenWirft = ApiFehler.Server("kaputt")
+        assertEquals(0.4, speicher.lesen("b1")!!.anteil)
+        // Der offene Stand bleibt für später.
+        assertTrue(zeile()!!.offen)
+        assertEquals(0.6, zeile()!!.alsFortschritt().anteil)
+    }
+
+    @Test
+    fun abgleichenNimmtWaehrendDesLaufsGeschriebeneMit() = runTest {
+        server.erreichbar = false
+        speicher.schreiben("b1", FortschrittSetzen(0.5, null))
+        server.erreichbar = true
+        // Während b1 gesendet wird, entsteht offline ein Stand für b2.
+        server.beimSetzen = { id ->
+            if (id == "b1") dao.speichern(LokalerStand("K1", "b2", DogearJsonText.setzen(0.3), jetzt, true, true, null))
+        }
+        speicher.abgleichen()
+        assertEquals(listOf("b1", "b2"), server.gesendet.map { it.first })
+        assertFalse(dao.zeilen["K1" to "b2"]!!.offen)
+    }
+
+    @Test
+    fun kaputteZeileHaeltAndereNichtAuf() = runTest {
+        dao.speichern(LokalerStand("K1", "b0", "kaputt", jetzt, true, true, null))
+        server.erreichbar = false
+        speicher.schreiben("b1", FortschrittSetzen(0.5, null))
+        server.erreichbar = true
+        speicher.abgleichen()
+        assertEquals(listOf("b1"), server.gesendet.map { it.first })
+        assertTrue(dao.zeilen["K1" to "b0"]!!.offen)
+    }
+
+    @Test
+    fun zweiterPutScheitertNachZuruecksetzen() = runTest {
+        server.staende["b1"] = Fortschritt("b1", 1.0, null, true, 500)
+        server.erreichbar = false
+        jetzt = 2000
+        speicher.schreiben("b1", FortschrittSetzen(0.0, null, vonVorn = true), ausdruecklich = true)
+        jetzt = 2100
+        speicher.schreiben("b1", FortschrittSetzen(0.05, "loc"))
+        server.erreichbar = true
+        jetzt = 3000
+        // Rücksetzen gelingt, dann reisst das Netz.
+        server.beimSetzen = { server.erreichbar = false }
+        assertFailsWith<ApiFehler.NichtErreichbar> { speicher.abgleichen() }
+        assertFalse(server.staende["b1"]!!.fertig)
+        val z = zeile()!!
+        assertTrue(z.offen)
+        assertFalse(z.setzen().vonVorn)
+        // Netz zurück: nur noch die Position, kein zweites Rücksetzen.
+        server.beimSetzen = {}
+        server.erreichbar = true
+        jetzt = 4000
+        speicher.abgleichen()
+        assertEquals(
+            listOf("b1" to FortschrittSetzen(0.0, null, vonVorn = true), "b1" to FortschrittSetzen(0.05, "loc")),
+            server.gesendet,
+        )
+        assertEquals(0.05, server.staende["b1"]!!.anteil)
+        assertFalse(zeile()!!.offen)
+    }
+}
+
+private object DogearJsonText {
+    fun setzen(anteil: Double) = app.dogear.shared.DogearJson.encodeToString(
+        FortschrittSetzen.serializer(), FortschrittSetzen(anteil, null),
+    )
 }

@@ -9,6 +9,7 @@ import app.dogear.shared.FortschrittSetzen
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Die zwei Server-Aufrufe, die der Speicher braucht ([app.dogear.app.daten.ServerApi]). */
 interface FortschrittServer {
@@ -70,14 +71,24 @@ class FortschrittSpeicher(
         val k = konto() ?: return server.fortschritt(buchId)
         return sperre(buchId).withLock {
             try {
-                if (staende.holen(k, buchId)?.offen == true) buchAbgleichen(k, buchId)
+                if (staende.holen(k, buchId)?.offen == true) {
+                    try {
+                        buchAbgleichen(k, buchId)
+                    } catch (e: ApiFehler.Server) {
+                        // Nachreichen scheitert am Server: Zeile bleibt offen, das Buch öffnet trotzdem.
+                    }
+                }
                 val s = server.fortschritt(buchId)
                 // Neue Lesesitzung: ab jetzt wieder direkt schreiben.
                 uebernehmen(k, buchId, s, vergleichen = false)
                 s
             } catch (e: ApiFehler) {
                 if (!netzOderAnmeldung(e)) throw e
-                staende.holen(k, buchId)?.alsFortschritt() ?: throw e
+                val zeile = staende.holen(k, buchId) ?: throw e
+                // Offline geöffnet: diese Sitzung vergleicht, damit sie nach dem Wiederverbinden
+                // keinen inzwischen weiteren Server-Stand direkt überschreibt.
+                if (!zeile.vergleichen) staende.speichern(zeile.copy(vergleichen = true))
+                zeile.alsFortschritt()
             }
         }
     }
@@ -94,13 +105,24 @@ class FortschrittSpeicher(
     /** Alle offenen Stände des aktuellen Kontos nachreichen. Wirft [ApiFehler.NichtErreichbar] weiter. */
     suspend fun abgleichen() {
         val k = konto() ?: return
-        for (zeile in staende.offene(k)) {
-            try {
-                sperre(zeile.buchId).withLock { buchAbgleichen(k, zeile.buchId) }
-            } catch (e: ApiFehler.AnmeldungAbgelaufen) {
-                return
-            } catch (e: ApiFehler.Server) {
-                // Dieses Buch bleibt offen; die anderen trotzdem nachreichen.
+        val versucht = mutableSetOf<String>()
+        // Neu offene Zeilen, die während des Laufs entstehen, gleich mitnehmen (KEEP plant sie nicht neu ein).
+        while (true) {
+            val neue = staende.offene(k).filter { it.buchId !in versucht }
+            if (neue.isEmpty()) return
+            for (zeile in neue) {
+                versucht += zeile.buchId
+                try {
+                    sperre(zeile.buchId).withLock { buchAbgleichen(k, zeile.buchId) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiFehler.NichtErreichbar) {
+                    throw e
+                } catch (e: ApiFehler.AnmeldungAbgelaufen) {
+                    return
+                } catch (e: Exception) {
+                    // Server-Fehler oder kaputte Zeile: dieses Buch bleibt offen, die anderen trotzdem nachreichen.
+                }
             }
         }
     }
@@ -111,9 +133,20 @@ class FortschrittSpeicher(
         if (!zeile.offen) return
         val serverStand = server.fortschritt(buchId)
         when (val e = syncEntscheid(zeile, serverStand)) {
+            // Nach dem Senden bleibt die Sitzung im Vergleich (vergleichen=true): ein späteres Zurückblättern
+            // in derselben Sitzung wird bewusst verworfen, bis das Buch das nächste Mal geöffnet wird ([lesen]).
             SyncEntscheid.Senden -> {
-                val f = zeile.setzen()
-                senden(buchId, f)
+                var f = zeile.setzen()
+                if (f.vonVorn && weitergelesen(f)) {
+                    // Offline «Von vorn» und danach weitergelesen: zuerst zurücksetzen (nur so geht
+                    // isFinished:false an ABS), dann die Position – sonst bliebe ein fertiges Buch fertig
+                    // oder die Position fiele auf 0. Gelungenes Rücksetzen sofort festhalten, damit ein
+                    // Abbruch vor dem zweiten PUT es beim nächsten Versuch nicht wiederholt.
+                    server.fortschrittSetzen(buchId, ruecksetzen(f))
+                    f = f.copy(vonVorn = false)
+                    staende.speichern(zeile.copy(fortschritt = json(f)))
+                }
+                server.fortschrittSetzen(buchId, f)
                 staende.speichern(
                     zeile.copy(fortschritt = json(f.copy(vonVorn = false)), offen = false, ausdruecklichSeit = null),
                 )
@@ -129,22 +162,10 @@ class FortschrittSpeicher(
         }
     }
 
-    /**
-     * Offline «Von vorn» und danach weitergelesen: zuerst zurücksetzen (nur so geht isFinished:false
-     * an ABS), dann die Position senden – sonst bliebe ein fertiges Buch fertig oder die Position fiele auf 0.
-     */
-    private suspend fun senden(buchId: String, f: FortschrittSetzen) {
-        val weitergelesen = f.anteil > 0.0 || (f.sekunden ?: 0.0) > 0.0 || f.locator != null
-        if (f.vonVorn && weitergelesen) {
-            server.fortschrittSetzen(
-                buchId,
-                FortschrittSetzen(0.0, null, sekunden = f.sekunden?.let { 0.0 }, dauer = f.dauer, vonVorn = true),
-            )
-            server.fortschrittSetzen(buchId, f.copy(vonVorn = false))
-        } else {
-            server.fortschrittSetzen(buchId, f)
-        }
-    }
+    private fun weitergelesen(f: FortschrittSetzen) = f.anteil > 0.0 || (f.sekunden ?: 0.0) > 0.0 || f.locator != null
+
+    private fun ruecksetzen(f: FortschrittSetzen) =
+        FortschrittSetzen(0.0, null, sekunden = f.sekunden?.let { 0.0 }, dauer = f.dauer, vonVorn = true)
 
     /** [vergleichen] null = bestehenden Wert behalten. */
     private suspend fun uebernehmen(k: String, buchId: String, s: Fortschritt?, vergleichen: Boolean?) {
