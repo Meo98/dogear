@@ -19,7 +19,9 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.header
@@ -50,6 +52,8 @@ sealed class ApiFehler(meldung: String) : Exception(meldung) {
 fun neuerHttpClient(engine: HttpClientEngine? = null): HttpClient {
     val konfig: io.ktor.client.HttpClientConfig<*>.() -> Unit = {
         install(ContentNegotiation) { json(DogearJson) }
+        // Ohne Vorgaben: nur Aufrufe mit eigenem `timeout { }` ändern die Engine-Limits.
+        install(HttpTimeout)
         expectSuccess = false
     }
     return if (engine == null) HttpClient(OkHttp, konfig) else HttpClient(engine, konfig)
@@ -121,11 +125,16 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
     suspend fun suche(text: String): Suchergebnis =
         lesen(angemeldet("/api/suche?q=${text.encodeURLParameter()}"))
 
+    /** Release-Suche über Indexer: dauert teils über eine Minute, daher [LANGE_SUCHE]. */
     suspend fun angebote(quelleId: String, art: Art): List<Angebot> =
-        lesen(angemeldet("/api/quelle/angebote?quelleId=${quelleId.encodeURLParameter()}&art=${art.name}"))
+        lesen(angemeldet("/api/quelle/angebote?quelleId=${quelleId.encodeURLParameter()}&art=${art.name}") {
+            langeWarten()
+        })
 
+    /** Ohne `angebotId` sucht der Server die Releases ggf. neu, daher ebenfalls [LANGE_SUCHE]. */
     suspend fun anfordern(a: AnfordernAnfrage): Anfrage =
         lesen(angemeldet("/api/anfragen", methode = "POST") {
+            langeWarten()
             contentType(ContentType.Application.Json)
             setBody(a)
         })
@@ -156,6 +165,14 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
 
     private companion object {
         val ADRESSE = Regex("^https?://[^/\\s]+(/\\S*)?$", RegexOption.IGNORE_CASE)
+
+        /** Zeitlimit für Release-Suchen (OkHttp-Vorgabe wären 10 s). */
+        const val LANGE_SUCHE = 150_000L
+    }
+
+    private fun HttpRequestBuilder.langeWarten() = timeout {
+        requestTimeoutMillis = LANGE_SUCHE
+        socketTimeoutMillis = LANGE_SUCHE
     }
 
     private suspend fun angemeldet(

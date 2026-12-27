@@ -182,4 +182,30 @@ class ServerApiTest {
         assertEquals("audio/mpeg", inhalt.spuren.single().mime)
         assertEquals("https://x.test/api/buch/b1/spur/3", api.spurUrl("b1", 3))
     }
+
+    @Test
+    fun `angebote und anfordern warten laenger als andere aufrufe`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val limits = mutableMapOf<String, Pair<Long?, Long?>>()
+        val engine = MockEngine { req ->
+            val t = req.getCapabilityOrNull(io.ktor.client.plugins.HttpTimeoutCapability)
+            limits[req.url.encodedPath] = t?.requestTimeoutMillis to t?.socketTimeoutMillis
+            val body = if (req.url.encodedPath == "/api/anfragen")
+                """{"id":1,"quelleId":"q:1","titel":"A","autoren":[],"art":"BUCH","stand":"WARTET","fortschritt":null,"meldung":null,"buchId":null,"erstellt":1}"""
+            else "[]"
+            respond(body, HttpStatusCode.OK, json)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        api.angebote("hardcover:1", app.dogear.shared.Art.BUCH)
+        api.anfordern(app.dogear.shared.AnfordernAnfrage("hardcover:1", app.dogear.shared.Art.BUCH))
+        api.weiter()
+
+        // Release-Suchen dauern teils über eine Minute (OkHttp bricht sonst nach 10 s ab).
+        assertEquals(150_000L to 150_000L, limits["/api/quelle/angebote"])
+        assertEquals(150_000L to 150_000L, limits["/api/anfragen"])
+        // Alles andere bleibt bei den Vorgaben.
+        assertEquals(null to null, limits["/api/weiter"])
+    }
 }

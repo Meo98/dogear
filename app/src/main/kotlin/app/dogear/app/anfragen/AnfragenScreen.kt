@@ -81,11 +81,17 @@ private fun AnfrageZeile(a: Anfrage, vm: AnfragenViewModel, onBuch: (String) -> 
                 listOfNotNull(a.autoren.takeIf { it.isNotEmpty() }?.joinToString(", "), art).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
             )
-            if (a.stand == AnfrageStand.FEHLGESCHLAGEN && a.meldung != null) {
-                Text(a.meldung!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            a.meldung?.let { meldung ->
+                when (a.stand) {
+                    AnfrageStand.FEHLGESCHLAGEN ->
+                        Text(meldung, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    // «Fertig» mit Hinweis: Buch ist da, nur nicht automatisch zugeordnet.
+                    AnfrageStand.FERTIG -> Text(meldung, style = MaterialTheme.typography.bodySmall)
+                    else -> {}
+                }
             }
         }
-        if (a.stand == AnfrageStand.FEHLGESCHLAGEN) TextButton(onClick = { vm.nochmals(a) }) { Text("Nochmals") }
+        if (a.nochmalsMoeglich) TextButton(onClick = { vm.nochmals(a) }) { Text("Nochmals") }
         AssistChip(onClick = { if (oeffnen) onBuch(buchId!!) }, label = { Text(standText(a)) })
     }
 }

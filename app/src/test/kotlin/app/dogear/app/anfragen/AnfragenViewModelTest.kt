@@ -36,7 +36,8 @@ class AnfragenViewModelTest {
     @AfterTest fun ende() = Dispatchers.resetMain()
 
     private fun anfrage(stand: AnfrageStand, fortschritt: Double? = null) =
-        Anfrage(7, "q:1", "Dune", listOf("Herbert"), Art.BUCH, stand, fortschritt, null, null, 1)
+        Anfrage(7, "q:1", "Dune", listOf("Herbert"), Art.BUCH, stand, fortschritt, null, null, 1,
+            nochmalsMoeglich = stand == AnfrageStand.FEHLGESCHLAGEN)
 
     private fun liste(vararg a: Anfrage) = DogearJson.encodeToString(ListSerializer(Anfrage.serializer()), a.toList())
 
@@ -98,6 +99,46 @@ class AnfragenViewModelTest {
         withTimeout(5000) { while (pfade.isEmpty()) delay(10) }
 
         assertEquals(listOf("/api/anfragen/7/nochmals"), pfade)
+    }
+
+    @Test
+    fun `nochmalsDoppeltippSchicktEinmal`() = runBlocking {
+        val posts = AtomicInteger()
+        val api = testApi { req ->
+            if (req.method == HttpMethod.Post) {
+                posts.incrementAndGet()
+                delay(300) // Shelfmark antwortet langsam
+                respond(
+                    DogearJson.encodeToString(Anfrage.serializer(), anfrage(AnfrageStand.WARTET)),
+                    HttpStatusCode.OK, json,
+                )
+            } else respond(liste(anfrage(AnfrageStand.FEHLGESCHLAGEN)), HttpStatusCode.OK, json)
+        }
+        val vm = AnfragenViewModel(api)
+        vm.sichtbar(true)
+        val a = (withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } } as Laden.Fertig).wert.single()
+
+        vm.nochmals(a)
+        vm.nochmals(a)
+        warteAuf(posts, 1)
+        delay(600)
+        assertEquals(1, posts.get())
+        // Nach der Antwort ist «Nochmals» wieder frei.
+        vm.nochmals(a)
+        warteAuf(posts, 2)
+    }
+
+    @Test
+    fun `nochmalsNurWennMoeglich`() = runBlocking {
+        val posts = AtomicInteger()
+        val api = testApi { req ->
+            if (req.method == HttpMethod.Post) posts.incrementAndGet()
+            respond(liste(), HttpStatusCode.OK, json)
+        }
+        val vm = AnfragenViewModel(api)
+        vm.nochmals(anfrage(AnfrageStand.FEHLGESCHLAGEN).copy(nochmalsMoeglich = false))
+        delay(200)
+        assertEquals(0, posts.get())
     }
 
     @Test

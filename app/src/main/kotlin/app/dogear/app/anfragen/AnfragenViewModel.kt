@@ -58,8 +58,12 @@ class AnfragenViewModel(private val api: ServerApi, private val intervall: Long 
         if (neu is Laden.Fertig || _zustand.value !is Laden.Fertig) _zustand.value = neu
     }
 
-    /** «Nochmals» bei einer fehlgeschlagenen Anfrage. */
+    /** Anfragen, deren «Nochmals» gerade läuft (Doppeltipp-Sperre). */
+    private val laufendeNochmals = mutableSetOf<Long>()
+
+    /** «Nochmals» bei einer fehlgeschlagenen, wiederholbaren Anfrage; ein zweiter Tipp währenddessen zählt nicht. */
     fun nochmals(a: Anfrage) {
+        if (!a.nochmalsMoeglich || !laufendeNochmals.add(a.id)) return
         viewModelScope.launch {
             try {
                 api.nochmals(a.id)
@@ -68,6 +72,8 @@ class AnfragenViewModel(private val api: ServerApi, private val intervall: Long 
                 throw e
             } catch (e: ApiFehler) {
                 _meldung.value = e.message ?: "Nochmals fehlgeschlagen"
+            } finally {
+                laufendeNochmals.remove(a.id)
             }
         }
     }
