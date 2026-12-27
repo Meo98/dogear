@@ -96,24 +96,45 @@ internal enum class Zugang {
 
     /** Vom System vertraut (Sperrbildschirm, Bluetooth, Systemoberfläche): nur steuern. */
     VERTRAUT,
-    ABGELEHNT,
+
+    /**
+     * Andere Apps, z. B. Medien-Widgets. Media3 hält sie oft für unvertraut, obwohl sie
+     * Benachrichtigungszugriff haben (Dogear sieht ihr Paket wegen der Paket-Sichtbarkeit nicht):
+     * nur abspielen, anhalten, springen und lesen, was gerade läuft.
+     */
+    FREMD,
 }
 
 internal fun zugang(uid: Int, eigeneUid: Int, vertraut: Boolean): Zugang = when {
     uid == eigeneUid -> Zugang.EIGEN
     vertraut -> Zugang.VERTRAUT
-    else -> Zugang.ABGELEHNT
+    else -> Zugang.FREMD
 }
 
-/** Befehle und Sichtbarkeit der Extras für einen Controller; null = Verbindung ablehnen. */
+/** Befehle und Sichtbarkeit der Extras für einen Controller. */
 internal class VerbindungsBefehle(
     val sitzung: SessionCommands,
     val spieler: Player.Commands,
     val extrasErlaubt: Boolean,
 )
 
-internal fun verbindungsBefehle(z: Zugang): VerbindungsBefehle? = when (z) {
-    Zugang.ABGELEHNT -> null
+/** Für [Zugang.FREMD]: Weiter/Zurück und Vor/Zurück springen über [HoerSpieler] ±30 s, nie ganze Dateien. */
+private val FREMDE_SPIELER_BEFEHLE = Player.Commands.Builder().addAll(
+    Player.COMMAND_PLAY_PAUSE,
+    Player.COMMAND_PREPARE,
+    Player.COMMAND_STOP,
+    Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+    Player.COMMAND_SEEK_BACK,
+    Player.COMMAND_SEEK_FORWARD,
+    Player.COMMAND_SEEK_TO_NEXT,
+    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+    Player.COMMAND_SEEK_TO_PREVIOUS,
+    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+    Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+    Player.COMMAND_GET_METADATA,
+).build()
+
+internal fun verbindungsBefehle(z: Zugang): VerbindungsBefehle = when (z) {
     Zugang.EIGEN -> VerbindungsBefehle(
         sitzung = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
             .add(SessionCommand(AKTION_STARTEN, Bundle.EMPTY))
@@ -121,13 +142,19 @@ internal fun verbindungsBefehle(z: Zugang): VerbindungsBefehle? = when (z) {
         spieler = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
         extrasErlaubt = true,
     )
-    // Fremde dürfen spielen, pausieren und springen, aber keine eigenen Adressen in die Playlist legen.
+    // Vertraute dürfen spielen, pausieren und springen, aber keine eigenen Adressen in die Playlist legen.
     Zugang.VERTRAUT -> VerbindungsBefehle(
         sitzung = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS,
         spieler = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
             .remove(Player.COMMAND_SET_MEDIA_ITEM)
             .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
             .build(),
+        extrasErlaubt = false,
+    )
+    // Fremde: nur die Liste oben, keine Session-Befehle (auch keine AKTION_*), keine Extras.
+    Zugang.FREMD -> VerbindungsBefehle(
+        sitzung = SessionCommands.EMPTY,
+        spieler = FREMDE_SPIELER_BEFEHLE,
         extrasErlaubt = false,
     )
 }
@@ -499,7 +526,7 @@ class WiedergabeDienst : MediaSessionService() {
         ): MediaSession.ConnectionResult {
             // Nach UID, nicht nach Paketname (der ist vom Aufrufer behauptet).
             val z = zugang(controller.uid, android.os.Process.myUid(), controller.isTrusted)
-            val befehle = verbindungsBefehle(z) ?: return MediaSession.ConnectionResult.reject()
+            val befehle = verbindungsBefehle(z)
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(befehle.sitzung)
                 .setAvailablePlayerCommands(befehle.spieler)
