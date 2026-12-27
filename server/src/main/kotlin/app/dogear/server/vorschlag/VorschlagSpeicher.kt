@@ -61,6 +61,15 @@ class VorschlagSpeicher(
         }
     }
 
+    /** Markiert den Vorschlags-Cache von [benutzer] als veraltet (bleibt lesbar, wird neu berechnet). */
+    fun cacheVeraltet(benutzer: String) = synchronized(db) {
+        verbindung.prepareStatement("UPDATE vorschlag_cache SET erstellt = 0 WHERE benutzer = ?").use { ps ->
+            ps.setString(1, benutzer)
+            ps.executeUpdate()
+        }
+        Unit
+    }
+
     fun cacheSetzen(benutzer: String, v: Vorschlaege) = synchronized(db) {
         verbindung.prepareStatement("INSERT OR REPLACE INTO vorschlag_cache (benutzer, json, erstellt) VALUES (?, ?, ?)").use { ps ->
             ps.setString(1, benutzer)

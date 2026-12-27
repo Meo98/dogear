@@ -138,6 +138,16 @@ class VorschlagDienst(
         if (speicher != null) io { speicher.cacheSetzen(benutzer, v) } else fluechtig[benutzer] = v to v.erstellt
     }
 
+    /**
+     * Die Bibliothek von [benutzer] hat sich geändert (Buch gelöscht): der Cache gilt als veraltet, die
+     * nächste Abfrage liefert ihn noch und stösst die Neuberechnung an.
+     */
+    suspend fun veraltet(benutzer: String) {
+        if (speicher != null) io { speicher.cacheVeraltet(benutzer) }
+        else fluechtig.computeIfPresent(benutzer) { _, (v, _) -> v to 0L }
+        negativ.remove(benutzer)
+    }
+
     /** Genre-Katalog mit Auswahl und Leseprofil; null ohne Datenbank. */
     suspend fun genreWahl(benutzer: String, token: String): List<GenreWahl>? {
         val s = speicher ?: return null

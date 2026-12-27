@@ -151,6 +151,8 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     // Offener Vorschlags-Fund (vom Start) als JSON, damit rememberSaveable ihn speichern kann.
     var fundJson by rememberSaveable { mutableStateOf<String?>(null) }
     var genresOffen by rememberSaveable { mutableStateOf(false) }
+    // Nach dem Löschen eines Buchs: Listen beim nächsten Anzeigen neu laden.
+    var listenNeu by rememberSaveable { mutableStateOf(false) }
     val hoerZustand by wiedergabe.zustand.collectAsStateWithLifecycle()
     // Eine laufende Wiedergabe (z. B. nach dem Wegwischen der App) sofort anzeigen.
     LaunchedEffect(Unit) { wiedergabe.verbinden() }
@@ -204,7 +206,9 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
                 val vm: DetailViewModel = viewModel(factory = DetailViewModel.Fabrik(api, app.downloads, app.fortschritt, buch))
                 DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
                     if (lesbar(d.kurz.format)) leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
-                }, onHoeren = { d -> hoeren(d.kurz.id) }, hoerZustand = hoerZustand, onWiedergabeStoppen = wiedergabe::stoppenUndSichern)
+                }, onHoeren = { d -> hoeren(d.kurz.id) }, hoerZustand = hoerZustand, onWiedergabeStoppen = wiedergabe::stoppenUndSichern,
+                    onGeloescht = { listenNeu = true; detailId = null },
+                    onBuch = { listenNeu = true; detailId = it })
             }
         }
         return
@@ -262,6 +266,14 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     val sucheVm: SucheViewModel = viewModel(key = sitzungsSchluessel("suche", sitzungId), factory = SucheViewModel.Fabrik(api))
     val verlaufVm: VerlaufViewModel = viewModel(key = sitzungsSchluessel("verlauf", sitzungId), factory = VerlaufViewModel.Fabrik(api))
     val anfragenVm: AnfragenViewModel = viewModel(key = sitzungsSchluessel("anfragen", sitzungId), factory = AnfragenViewModel.Fabrik(api))
+    LaunchedEffect(listenNeu) {
+        if (!listenNeu) return@LaunchedEffect
+        listenNeu = false
+        startVm.aktualisieren()
+        bibVm.aktualisieren()
+        verlaufVm.aktualisieren()
+        // «Meine Anfragen» lädt sich beim Anzeigen ohnehin regelmässig neu.
+    }
     Scaffold(
         bottomBar = {
             Column {

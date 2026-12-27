@@ -18,6 +18,10 @@ import app.dogear.shared.BuchKurz
 import app.dogear.shared.DogearJson
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
+import app.dogear.shared.Art
+import app.dogear.shared.FalscheVersion
+import app.dogear.shared.Fehler
+import io.ktor.http.HttpMethod
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -217,5 +221,97 @@ class DetailViewModelTest {
         vm.loeschen().join()
         assertNull(db.downloads().holen("b1"))
         assertEquals(stand, db.staende().holen("K1", "b1"))
+    }
+
+    // --- Aus der Bibliothek löschen / «Falsches Buch» (nur MockEngine, nie echte Löschungen) ---
+
+    private val angefordertesEpub = epub.copy(ausAnfrage = true)
+    private val ereignisse = CopyOnWriteArrayList<String>()
+    private val jsonKopf = headersOf(HttpHeaders.ContentType, "application/json")
+
+    /** Server, der Löschungen nur aufzeichnet; [loeschStatus] antwortet auf DELETE und POST …/falsch. */
+    private fun loeschApi(d: BuchDetail, loeschStatus: HttpStatusCode = HttpStatusCode.NoContent) = testApi { req ->
+        val pfad = req.url.encodedPath
+        when {
+            req.method == HttpMethod.Delete && pfad == "/api/buch/${d.kurz.id}" -> {
+                ereignisse += "DELETE $pfad"
+                if (loeschStatus.value < 300) respond("", loeschStatus)
+                else respond(DogearJson.encodeToString(Fehler.serializer(), Fehler("Keine Berechtigung zum Löschen")), loeschStatus, jsonKopf)
+            }
+            req.method == HttpMethod.Post && pfad == "/api/buch/${d.kurz.id}/falsch" -> {
+                ereignisse += "POST $pfad"
+                respond(DogearJson.encodeToString(FalscheVersion.serializer(), FalscheVersion("hardcover:1001", Art.HOERBUCH)), HttpStatusCode.OK, jsonKopf)
+            }
+            pfad == "/api/quelle/angebote" -> {
+                ereignisse += "ANGEBOTE ${req.url.parameters["quelleId"]} ${req.url.parameters["art"]}"
+                respond("[]", HttpStatusCode.OK, jsonKopf)
+            }
+            else -> respond(DogearJson.encodeToString(BuchDetail.serializer(), d), HttpStatusCode.OK, jsonKopf)
+        }
+    }
+
+    @Test
+    fun loeschDialogFlussOhneAnfrageNurLoeschen() = runBlocking<Unit> {
+        val vm = neu(loeschApi(epub), ablage, weg, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.falschFragen() // nicht über Dogear angefordert: keine Rückfrage
+        assertNull(vm.frage.value)
+        vm.loeschenFragen()
+        assertEquals(LoeschFrage.LOESCHEN, vm.frage.value)
+        vm.frageAbbrechen()
+        assertNull(vm.frage.value)
+        // Ohne offene Frage löscht «Bestätigen» nichts.
+        vm.bestaetigen().join()
+        assertEquals(emptyList(), ereignisse.toList())
+        assertEquals(false, vm.geloescht.value)
+    }
+
+    @Test
+    fun loeschenStopptWiedergabeLoeschtDownloadUndBehaeltStand() = runBlocking<Unit> {
+        db.downloads().speichern(zeile(epub, DownloadZustand.FERTIG))
+        val stand = app.dogear.app.daten.lokal.LokalerStand("K1", "b1", "{}", 1, false, false, null)
+        db.staende().speichern(stand)
+        val vm = neu(loeschApi(epub), ablage, weg, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        withTimeout(5000) { vm.download.first { it != null } }
+        vm.loeschenFragen()
+        vm.bestaetigen(vorher = { ereignisse += "STOPP" }).join()
+        // Wiedergabe endet vor dem Löschen am Server.
+        assertEquals(listOf("STOPP", "DELETE /api/buch/b1"), ereignisse.toList())
+        assertNull(db.downloads().holen("b1"))
+        assertEquals(stand, db.staende().holen("K1", "b1"))
+        assertEquals(true, vm.geloescht.value)
+        assertNull(vm.anforderer.blatt.value)
+        assertNull(vm.frage.value)
+    }
+
+    @Test
+    fun loeschenOhneRechtMeldetUndBehaeltDownload() = runBlocking<Unit> {
+        db.downloads().speichern(zeile(epub, DownloadZustand.FERTIG))
+        val vm = neu(loeschApi(epub, HttpStatusCode.Forbidden), ablage, weg, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.loeschenFragen()
+        vm.bestaetigen().join()
+        assertEquals("Keine Berechtigung zum Löschen", vm.meldung.value)
+        assertEquals(false, vm.geloescht.value)
+        assertEquals(false, vm.loescht.value)
+        assertNotNull(db.downloads().holen("b1"))
+    }
+
+    @Test
+    fun falschesBuchLoeschtUndOeffnetAngeboteDerQuelle() = runBlocking<Unit> {
+        db.downloads().speichern(zeile(angefordertesEpub, DownloadZustand.FERTIG))
+        val vm = neu(loeschApi(angefordertesEpub), ablage, weg, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.falschFragen()
+        assertEquals(LoeschFrage.FALSCH, vm.frage.value)
+        vm.bestaetigen(vorher = { ereignisse += "STOPP" }).join()
+        val blatt = withTimeout(5000) { vm.anforderer.blatt.first { it?.angebote is Laden.Fertig } }!!
+        assertEquals("hardcover:1001", blatt.fund.quelleId)
+        assertEquals("Titel", blatt.fund.titel)
+        assertEquals(Art.HOERBUCH, blatt.art)
+        assertEquals(listOf("STOPP", "POST /api/buch/b1/falsch", "ANGEBOTE hardcover:1001 HOERBUCH"), ereignisse.toList())
+        assertNull(db.downloads().holen("b1"))
+        assertEquals(true, vm.geloescht.value)
     }
 }

@@ -55,7 +55,7 @@ class AnfrageDbTest {
         AnfrageDb(pfad).close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
             c.createStatement().use { st ->
-                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(3, rs.getInt(1)) }
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(4, rs.getInt(1)) }
                 val spalten = st.executeQuery("PRAGMA table_info(anfrage)").use { rs ->
                     buildList { while (rs.next()) add(rs.getString("name")) }
                 }
@@ -144,7 +144,7 @@ class AnfrageDbTest {
         assertEquals(NICHT_ZUGEORDNET_MELDUNG, zeilen[2].anfrage.meldung)
         db.close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
-            c.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(3, rs.getInt(1)) } }
+            c.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(4, rs.getInt(1)) } }
         }
     }
 
@@ -165,7 +165,7 @@ class AnfrageDbTest {
         db.close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
             c.createStatement().use { st ->
-                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(3, rs.getInt(1)) }
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(4, rs.getInt(1)) }
                 val tabellen = st.executeQuery("SELECT name FROM sqlite_master WHERE type = 'table'").use { rs ->
                     buildSet { while (rs.next()) add(rs.getString(1)) }
                 }
@@ -198,6 +198,72 @@ class AnfrageDbTest {
         val b = db.anlegenFallsNeu("u", "p:1", "A", emptyList(), Art.BUCH, "t3")
         assertEquals(b, db.anlegenFallsNeu("u", "p:1", "A", emptyList(), Art.BUCH, "t3"))
         assertEquals(2, db.fuerBenutzer("u").size)
+        db.close()
+    }
+
+    @Test
+    fun migrationAuf4BehaeltDatenUndLegtSperrenAn() {
+        // Datenbank im Stand von Teil 5b vor «Falsches Buch» (user_version 3), mit Anfrage und Lieblingsgenre.
+        val alt = AnfrageDb(pfad)
+        val a = alt.anlegen("usr_a", "hardcover:1", "Mort", listOf("Terry Pratchett"), Art.BUCH, "t1", jetzt = 1000)
+        alt.close()
+        DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
+            c.createStatement().use { st ->
+                st.execute("DROP TABLE IF EXISTS gesperrt")
+                st.execute("INSERT INTO lieblingsgenre (benutzer, schluessel, rang) VALUES ('usr_a', 'fantasy', 0)")
+                st.execute("PRAGMA user_version = 3")
+            }
+        }
+        val db = AnfrageDb(pfad)
+        assertEquals(listOf(a), db.fuerBenutzer("usr_a"))
+        db.sperren("usr_a", "hardcover:1", "t1")
+        assertEquals(setOf("t1"), db.gesperrte("usr_a", "hardcover:1"))
+        db.close()
+        DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(4, rs.getInt(1)) }
+                st.executeQuery("SELECT COUNT(*) FROM lieblingsgenre").use { rs -> assertEquals(1, rs.getInt(1)) }
+            }
+        }
+    }
+
+    @Test
+    fun sperrenJeBenutzerUndFund() {
+        val db = AnfrageDb(pfad)
+        db.sperren("u", "p:1", "t1")
+        db.sperren("u", "p:1", "t1") // doppelt schadet nicht
+        db.sperren("u", "p:1", "t2")
+        assertEquals(setOf("t1", "t2"), db.gesperrte("u", "p:1"))
+        assertEquals(emptySet(), db.gesperrte("u", "p:2"))
+        assertEquals(emptySet(), db.gesperrte("andere", "p:1"))
+        db.close()
+    }
+
+    @Test
+    fun buchGeloeschtTrifftNurEigeneAnfragenZumBuch() {
+        val db = AnfrageDb(pfad)
+        val a = db.anlegen("u", "p:1", "A", emptyList(), Art.BUCH, "t1")
+        db.aktualisieren(a.id, AnfrageStand.IN_BIBLIOTHEK, null, null, "li_1")
+        val fremd = db.anlegen("andere", "p:1", "A", emptyList(), Art.BUCH, "t1")
+        db.aktualisieren(fremd.id, AnfrageStand.IN_BIBLIOTHEK, null, null, "li_1")
+        val anderesBuch = db.anlegen("u", "p:2", "B", emptyList(), Art.BUCH, "t2")
+        db.aktualisieren(anderesBuch.id, AnfrageStand.IN_BIBLIOTHEK, null, null, "li_2")
+
+        assertEquals(a.id, db.mitBuch("u", "li_1")?.anfrage?.id)
+        assertNull(db.mitBuch("u", "li_9"))
+        assertEquals(1, db.buchGeloescht("u", "li_1", GELOESCHT_MELDUNG))
+
+        val z = checkNotNull(db.eigeneZeile("u", a.id))
+        assertEquals(AnfrageStand.FEHLGESCHLAGEN, z.anfrage.stand)
+        assertEquals(GELOESCHT_MELDUNG, z.anfrage.meldung)
+        assertEquals(Ursache.GELOESCHT, z.ursache)
+        assertFalse(z.anfrage.nochmalsMoeglich)
+        assertNull(z.anfrage.buchId)
+        assertNull(db.mitBuch("u", "li_1"))
+        // Der Abgleich verfolgt sie nicht mehr.
+        assertTrue(db.offene(seit = 0).none { it.anfrage.id == a.id })
+        assertEquals(AnfrageStand.IN_BIBLIOTHEK, db.eigene("andere", fremd.id)?.stand)
+        assertEquals(AnfrageStand.IN_BIBLIOTHEK, db.eigene("u", anderesBuch.id)?.stand)
         db.close()
     }
 }

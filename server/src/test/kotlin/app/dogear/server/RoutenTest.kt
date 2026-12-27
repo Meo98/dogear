@@ -3,6 +3,8 @@ package app.dogear.server
 import app.dogear.server.abs.AbsClient
 import app.dogear.server.anfrage.Abgleich
 import app.dogear.server.anfrage.AnfrageDb
+import app.dogear.server.anfrage.FALSCHE_VERSION_MELDUNG
+import app.dogear.server.anfrage.GELOESCHT_MELDUNG
 import app.dogear.server.anfrage.Ursache
 import app.dogear.server.quelle.ShelfmarkClient
 import app.dogear.server.vorschlag.Aufloeser
@@ -18,7 +20,9 @@ import app.dogear.shared.Angebot
 import app.dogear.shared.AnfrageStand
 import app.dogear.shared.Art
 import app.dogear.shared.Suchergebnis
+import app.dogear.shared.BuchDetail
 import app.dogear.shared.BuchFormat
+import app.dogear.shared.FalscheVersion
 import app.dogear.shared.BuchKurz
 import app.dogear.shared.DogearJson
 import app.dogear.shared.VerlaufEintrag
@@ -29,6 +33,7 @@ import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -799,5 +804,163 @@ class RoutenTest {
             // Nur lesende Metadatensuche: nie Releases, nie Downloads, nie etwas anderes als GET.
             assertTrue(gesehen.all { it.method == HttpMethod.Get && it.url.encodedPath == "/api/metadata/search" }, gesehen.map { "${it.method.value} ${it.url}" }.toString())
         }
+    }
+
+    // --- Löschen und «Falsches Buch» (nur MockEngine: nie echte Löschungen) ---
+
+    /** ABS, das Löschungen nur aufzeichnet; [loeschStatus] ist die Antwort auf DELETE. */
+    private fun loeschAbs(
+        loeschungen: MutableList<HttpRequestData>,
+        loeschStatus: HttpStatusCode = HttpStatusCode.OK,
+    ): suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { req ->
+        when {
+            req.method == HttpMethod.Delete -> { loeschungen += req; respond("", loeschStatus) }
+            req.url.encodedPath == "/api/items/li_hoerbuch" -> antwort("item-hoerbuch-expanded.json")
+            else -> standardAbs(req)
+        }
+    }
+
+    /** Eigene Anfrage (usr_test0001 aus me.json), die mit Release a3 im Buch li_hoerbuch landete. */
+    private fun dbMitGeladenerAnfrage(): Pair<AnfrageDb, Anfrage> {
+        val db = neueDb()
+        val a = db.anlegen("usr_test0001", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, "1:https://indexer.test/details/a3")
+        db.aktualisieren(a.id, AnfrageStand.IN_BIBLIOTHEK, null, null, "li_hoerbuch")
+        return db to a
+    }
+
+    @Test
+    fun loeschenHartMitEigenemTokenUndAnfrageFehlgeschlagen() {
+        val (db, a) = dbMitGeladenerAnfrage()
+        val fremd = db.anlegen("usr_andere", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, "t9")
+        db.aktualisieren(fremd.id, AnfrageStand.IN_BIBLIOTHEK, null, null, "li_hoerbuch")
+        val speicher = VorschlagSpeicher(db)
+        speicher.cacheSetzen("usr_test0001", Vorschlaege(emptyList(), 5_000, null))
+        speicher.cacheSetzen("usr_andere", Vorschlaege(emptyList(), 5_000, null))
+        val loeschungen = mutableListOf<HttpRequestData>()
+        mitAbs(loeschAbs(loeschungen), db = db) {
+            val r = client.delete("/api/buch/li_hoerbuch") { bearerAuth("TEST-TOKEN") }
+            assertEquals(HttpStatusCode.NoContent, r.status)
+            val req = loeschungen.single()
+            assertEquals("/api/items/li_hoerbuch", req.url.encodedPath)
+            assertEquals("1", req.url.parameters["hard"])
+            assertEquals("Bearer TEST-TOKEN", req.headers[HttpHeaders.Authorization])
+            val z = checkNotNull(db.eigeneZeile("usr_test0001", a.id))
+            assertEquals(AnfrageStand.FEHLGESCHLAGEN, z.anfrage.stand)
+            assertEquals(GELOESCHT_MELDUNG, z.anfrage.meldung)
+            assertEquals(false, z.anfrage.nochmalsMoeglich)
+            // Keine Sperre beim einfachen Löschen; fremde Anfragen und Caches bleiben.
+            assertEquals(emptySet(), db.gesperrte("usr_test0001", "hardcover:1001"))
+            assertEquals(AnfrageStand.IN_BIBLIOTHEK, db.eigene("usr_andere", fremd.id)?.stand)
+            assertEquals(0L, speicher.cache("usr_test0001")?.second)
+            assertEquals(5_000L, speicher.cache("usr_andere")?.second)
+        }
+    }
+
+    @Test
+    fun loeschenOhneRecht403UndNichtsVeraendert() {
+        val (db, a) = dbMitGeladenerAnfrage()
+        val loeschungen = mutableListOf<HttpRequestData>()
+        mitAbs(loeschAbs(loeschungen, HttpStatusCode.Forbidden), db = db) {
+            for (r in listOf(
+                client.delete("/api/buch/li_hoerbuch") { bearerAuth("TEST-TOKEN") },
+                client.post("/api/buch/li_hoerbuch/falsch") { bearerAuth("TEST-TOKEN") },
+            )) {
+                assertEquals(HttpStatusCode.Forbidden, r.status)
+                assertTrue(r.bodyAsText().contains("Keine Berechtigung zum Löschen"), r.bodyAsText())
+            }
+            assertEquals(2, loeschungen.size)
+            assertEquals(AnfrageStand.IN_BIBLIOTHEK, db.eigene("usr_test0001", a.id)?.stand)
+            assertEquals(emptySet(), db.gesperrte("usr_test0001", "hardcover:1001"))
+        }
+    }
+
+    @Test
+    fun loeschenOhneTokenUndMitUngueltigerIdLoeschtNichts() {
+        val loeschungen = mutableListOf<HttpRequestData>()
+        mitAbs(loeschAbs(loeschungen)) {
+            assertEquals(HttpStatusCode.Unauthorized, client.delete("/api/buch/li_hoerbuch").status)
+            assertEquals(HttpStatusCode.Unauthorized, client.post("/api/buch/li_hoerbuch/falsch").status)
+            assertEquals(HttpStatusCode.BadRequest, client.delete("/api/buch/a.b") { bearerAuth("TEST-TOKEN") }.status)
+            assertEquals(0, loeschungen.size)
+        }
+    }
+
+    @Test
+    fun falschesBuchSperrtReleaseLoeschtUndLiefertQuelle() {
+        val (db, a) = dbMitGeladenerAnfrage()
+        val loeschungen = mutableListOf<HttpRequestData>()
+        val aufrufe = mutableMapOf<String, Int>()
+        val sourceIds = mutableListOf<String>()
+        mitAbs(loeschAbs(loeschungen), shelfmark = anfordernShelfmark(aufrufe, sourceIds), db = db) {
+            val r = client.post("/api/buch/li_hoerbuch/falsch") { bearerAuth("TEST-TOKEN") }
+            assertEquals(HttpStatusCode.OK, r.status)
+            assertEquals(FalscheVersion("hardcover:1001", Art.BUCH), DogearJson.decodeFromString(FalscheVersion.serializer(), r.bodyAsText()))
+            assertEquals("1", loeschungen.single().url.parameters["hard"])
+            val z = checkNotNull(db.eigeneZeile("usr_test0001", a.id))
+            assertEquals(AnfrageStand.FEHLGESCHLAGEN, z.anfrage.stand)
+            assertEquals(FALSCHE_VERSION_MELDUNG, z.anfrage.meldung)
+            assertEquals(false, z.anfrage.nochmalsMoeglich)
+            assertEquals(setOf("1:https://indexer.test/details/a3"), db.gesperrte("usr_test0001", "hardcover:1001"))
+
+            // Angebote ohne das falsche EPUB (a3) …
+            val angebote = DogearJson.decodeFromString(
+                ListSerializer(Angebot.serializer()),
+                client.get("/api/quelle/angebote?quelleId=hardcover:1001&art=BUCH") { bearerAuth("TEST-TOKEN") }.bodyAsText(),
+            )
+            assertEquals(3, angebote.size)
+            assertTrue(angebote.none { it.format == "epub" }, angebote.toString())
+            // … und die automatische Wahl nimmt nicht wieder a3.
+            assertEquals(HttpStatusCode.OK, anfordern("""{"quelleId":"hardcover:1001","art":"BUCH"}""").status)
+            assertEquals(listOf("1:https://indexer.test/details/a2"), sourceIds)
+        }
+    }
+
+    @Test
+    fun sperreGiltNurFuerDenEigenenBenutzer() {
+        val db = neueDb()
+        // Ein anderes Konto hat a3 gesperrt; usr_test0001 sieht und bekommt es weiterhin.
+        db.sperren("usr_andere", "hardcover:1001", "1:https://indexer.test/details/a3")
+        val sourceIds = mutableListOf<String>()
+        mitAbs(standardAbs, shelfmark = anfordernShelfmark(mutableMapOf(), sourceIds), db = db) {
+            val angebote = DogearJson.decodeFromString(
+                ListSerializer(Angebot.serializer()),
+                client.get("/api/quelle/angebote?quelleId=hardcover:1001&art=BUCH") { bearerAuth("TEST-TOKEN") }.bodyAsText(),
+            )
+            assertEquals(4, angebote.size)
+            assertEquals(HttpStatusCode.OK, anfordern("""{"quelleId":"hardcover:1001","art":"BUCH"}""").status)
+            assertEquals(listOf("1:https://indexer.test/details/a3"), sourceIds)
+        }
+    }
+
+    @Test
+    fun falschesBuchOhneEigeneAnfrage404OhneLoeschen() {
+        val db = neueDb()
+        // Nur eine fremde Anfrage zeigt auf das Buch.
+        val fremd = db.anlegen("usr_andere", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, "t9")
+        db.aktualisieren(fremd.id, AnfrageStand.IN_BIBLIOTHEK, null, null, "li_hoerbuch")
+        val loeschungen = mutableListOf<HttpRequestData>()
+        mitAbs(loeschAbs(loeschungen), db = db) {
+            val r = client.post("/api/buch/li_hoerbuch/falsch") { bearerAuth("TEST-TOKEN") }
+            assertEquals(HttpStatusCode.NotFound, r.status)
+            assertTrue(r.bodyAsText().contains("Nicht über Dogear angefordert"), r.bodyAsText())
+            assertEquals(0, loeschungen.size)
+            assertEquals(AnfrageStand.IN_BIBLIOTHEK, db.eigene("usr_andere", fremd.id)?.stand)
+            assertEquals(emptySet(), db.gesperrte("usr_andere", "hardcover:1001"))
+        }
+    }
+
+    @Test
+    fun buchDetailZeigtAusAnfrageNurFuerEigeneAnfrage() {
+        suspend fun ApplicationTestBuilder.detail() = DogearJson.decodeFromString(
+            BuchDetail.serializer(),
+            client.get("/api/buch/li_hoerbuch") { bearerAuth("TEST-TOKEN") }.bodyAsText(),
+        )
+        val (db, _) = dbMitGeladenerAnfrage()
+        mitAbs(loeschAbs(mutableListOf()), db = db) { assertEquals(true, detail().ausAnfrage) }
+        val fremdDb = neueDb()
+        val fremd = fremdDb.anlegen("usr_andere", "hardcover:1001", "X", emptyList(), Art.BUCH, "t9")
+        fremdDb.aktualisieren(fremd.id, AnfrageStand.IN_BIBLIOTHEK, null, null, "li_hoerbuch")
+        mitAbs(loeschAbs(mutableListOf()), db = fremdDb) { assertEquals(false, detail().ausAnfrage) }
+        mitAbs(loeschAbs(mutableListOf()), db = null) { assertEquals(false, detail().ausAnfrage) }
     }
 }

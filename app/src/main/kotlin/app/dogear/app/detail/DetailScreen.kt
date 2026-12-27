@@ -1,6 +1,7 @@
 package app.dogear.app.detail
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -9,6 +10,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -40,6 +45,8 @@ import app.dogear.app.daten.lokal.Download
 import app.dogear.app.daten.lokal.DownloadZustand
 import app.dogear.app.offline.LoeschenDialog
 import app.dogear.app.offline.groesseText
+import app.dogear.app.suche.AngeboteBlatt
+import app.dogear.app.suche.VorhandenDialog
 import app.dogear.app.hoeren.WiedergabeZustand
 import app.dogear.app.hoeren.restzeitText
 import app.dogear.app.ui.Cover
@@ -72,18 +79,39 @@ fun DetailScreen(
     hoerZustand: WiedergabeZustand,
     /** Beendet die Wiedergabe; vor dem Löschen bzw. «Von vorn» eines gerade laufenden Hörbuchs. */
     onWiedergabeStoppen: suspend () -> Unit,
+    /** Buch aus der Bibliothek gelöscht: Detail schliessen und Listen neu laden. */
+    onGeloescht: () -> Unit,
+    /** «Öffnen» im Dialog «Schon in deiner Bibliothek» nach «Falsches Buch». */
+    onBuch: (String) -> Unit,
 ) {
     // Zurück vom Leser: Fortschritt und Beschriftung «Weiterlesen» aktualisieren.
     LifecycleResumeEffect(Unit) { vm.aktualisieren(); onPauseOrDispose {} }
     val z by vm.zustand.collectAsStateWithLifecycle()
     val download by vm.download.collectAsStateWithLifecycle()
     val meldung by vm.meldung.collectAsStateWithLifecycle()
+    val frage by vm.frage.collectAsStateWithLifecycle()
+    val loescht by vm.loescht.collectAsStateWithLifecycle()
+    val geloescht by vm.geloescht.collectAsStateWithLifecycle()
+    val a = vm.anforderer
+    val blatt by a.blatt.collectAsStateWithLifecycle()
+    val anfordernd by a.anfordernd.collectAsStateWithLifecycle()
+    val vorhanden by a.schonVorhanden.collectAsStateWithLifecycle()
+    val anforderMeldung by a.meldung.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(meldung) {
         val m = meldung ?: return@LaunchedEffect
         snackbar.showSnackbar(m)
         vm.meldungGezeigt()
     }
+    LaunchedEffect(anforderMeldung) {
+        val m = anforderMeldung ?: return@LaunchedEffect
+        snackbar.showSnackbar(m)
+        a.meldungGezeigt()
+    }
+    // Erst schliessen, wenn nach «Falsches Buch» nichts mehr offen ist: sonst bräche das Anfordern mit dem ViewModel ab.
+    val fertigGeloescht = geloescht && blatt == null && anfordernd.isEmpty() && vorhanden == null && anforderMeldung == null
+    LaunchedEffect(fertigGeloescht) { if (fertigGeloescht) onGeloescht() }
+    val buch = (z as? Laden.Fertig)?.wert
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -91,6 +119,11 @@ fun DetailScreen(
                 title = {},
                 navigationIcon = {
                     IconButton(onClick = onZurueck) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück") }
+                },
+                actions = {
+                    if (buch != null && !geloescht) {
+                        BuchMenue(buch.ausAnfrage, gesperrt = loescht, vm::loeschenFragen, vm::falschFragen)
+                    }
                 },
             )
         },
@@ -102,6 +135,56 @@ fun DetailScreen(
             is Laden.Fertig -> DetailInhalt(s.wert, api, download, vm, onLesen, onHoeren, hoerZustand, onWiedergabeStoppen, m)
         }
     }
+    val f = frage
+    if (f != null && buch != null) {
+        // Läuft genau dieses Hörbuch, endet die Wiedergabe vor dem Löschen (letzte Position noch gespeichert).
+        val laeuftDiesesBuch = hoerZustand.buchId == buch.kurz.id
+        BuchLoeschenDialog(f, buch.kurz.titel, onBestaetigt = {
+            vm.bestaetigen(vorher = { if (laeuftDiesesBuch) onWiedergabeStoppen() })
+        }, onAbbrechen = vm::frageAbbrechen)
+    }
+    blatt?.let { AngeboteBlatt(it, a) }
+    vorhanden?.let { VorhandenDialog(it, onBuch, a) }
+}
+
+/** Überlauf-Menü: aus der Bibliothek löschen; «Falsches Buch» nur, wenn es über Dogear angefordert wurde. */
+@Composable
+private fun BuchMenue(ausAnfrage: Boolean, gesperrt: Boolean, onLoeschen: () -> Unit, onFalsch: () -> Unit) {
+    var offen by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { offen = true }, enabled = !gesperrt) {
+            Icon(Icons.Default.MoreVert, contentDescription = "Mehr")
+        }
+        DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
+            DropdownMenuItem(text = { Text("Aus Bibliothek löschen") }, onClick = { offen = false; onLoeschen() })
+            if (ausAnfrage) {
+                DropdownMenuItem(text = { Text("Falsches Buch … andere Version wählen") }, onClick = { offen = false; onFalsch() })
+            }
+        }
+    }
+}
+
+@Composable
+private fun BuchLoeschenDialog(frage: LoeschFrage, titel: String, onBestaetigt: () -> Unit, onAbbrechen: () -> Unit) {
+    val falsch = frage == LoeschFrage.FALSCH
+    AlertDialog(
+        onDismissRequest = onAbbrechen,
+        title = { Text(if (falsch) "Falsches Buch?" else "Buch und Dateien endgültig löschen?") },
+        text = {
+            Text(
+                if (falsch) {
+                    "«$titel» und seine Dateien werden endgültig aus der Bibliothek gelöscht. Diese Version wird dir " +
+                        "nicht mehr angeboten; danach wählst du eine andere."
+                } else {
+                    "«$titel» verschwindet samt Dateien für alle aus der Bibliothek. Das lässt sich nicht rückgängig machen."
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onBestaetigt) { Text(if (falsch) "Löschen und andere wählen" else "Endgültig löschen") }
+        },
+        dismissButton = { TextButton(onClick = onAbbrechen) { Text("Abbrechen") } },
+    )
 }
 
 @Composable

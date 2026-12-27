@@ -18,8 +18,10 @@ import io.ktor.client.engine.cio.CIOEngineConfig
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.prepareGet
@@ -142,6 +144,17 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             dauerSekunden = item.media.duration?.takeIf { it > 0 },
             dateiGroesse = item.media.ebookFile?.metadata?.size ?: item.media.size ?: item.size,
         )
+    }
+
+    /**
+     * Löscht das Buch samt Dateien (`DELETE /api/items/<id>?hard=1`) mit dem Token des Benutzers.
+     * ABS prüft selbst `canDelete` (403) und den Zugriff auf die Bibliothek (403/404).
+     */
+    suspend fun loeschen(token: String, id: String) {
+        http.delete("$basis/api/items/$id") {
+            bearerAuth(token)
+            parameter("hard", 1)
+        }.geprueft()
     }
 
     suspend fun dateipfad(token: String, id: String): String {

@@ -5,6 +5,8 @@ import app.dogear.server.abs.AbsFehler
 import app.dogear.server.abs.AbsIch
 import app.dogear.server.anfrage.Abgleich
 import app.dogear.server.anfrage.AnfrageDb
+import app.dogear.server.anfrage.FALSCHE_VERSION_MELDUNG
+import app.dogear.server.anfrage.GELOESCHT_MELDUNG
 import app.dogear.server.anfrage.normalisiert
 import app.dogear.server.anfrage.schonVorhanden
 import app.dogear.server.quelle.COVER_ID
@@ -27,6 +29,7 @@ import app.dogear.server.comic.ComicDienst
 import app.dogear.server.comic.Groesse
 import app.dogear.server.comic.SeiteNichtGefunden
 import app.dogear.server.comic.UngueltigesArchiv
+import app.dogear.shared.FalscheVersion
 import app.dogear.shared.Fehler
 import app.dogear.shared.FortschrittSetzen
 import io.ktor.client.statement.HttpResponse
@@ -47,6 +50,7 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondBytesWriter
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
@@ -236,8 +240,10 @@ fun Application.dogear(
                     ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige quelleId"))
                 val art = artAus(call.request.queryParameters["art"])
                     ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Unbekannte Art"))
-                ichCache.von(token) // nur angemeldete ABS-Konten
-                call.respond(shelfmark.angebote(quelleId, art))
+                val ich = ichCache.von(token) // nur angemeldete ABS-Konten
+                // «Falsches Buch»: gesperrte Releases sieht dieser Benutzer nicht mehr.
+                val gesperrt = anfragenDb?.let { db -> withContext(Dispatchers.IO) { db.gesperrte(ich.id, quelleId) } }.orEmpty()
+                call.respond(shelfmark.angebote(quelleId, art, gesperrt))
             }
             get("/quelle/cover/{coverId}") {
                 val token = call.token() ?: return@get call.nichtAngemeldet()
@@ -262,8 +268,9 @@ fun Application.dogear(
                         return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige quelleId"))
                     }
                     val ich = ichCache.von(token)
+                    val gesperrt = withContext(Dispatchers.IO) { anfragen.gesperrte(ich.id, a.quelleId) }
                     val auswahl = try {
-                        shelfmark.waehlen(a.quelleId, a.art, a.angebotId)
+                        shelfmark.waehlen(a.quelleId, a.art, a.angebotId, gesperrt)
                     } catch (e: KeinPassendesAngebot) {
                         // Nur Releases anderer Bücher (gleiche Wörter im Titel): der Nutzer wählt selbst.
                         return@post call.respond(HttpStatusCode.Conflict, Fehler(KEINE_PASSENDE_VERSION))
@@ -329,7 +336,35 @@ fun Application.dogear(
                 install(BuchIdPruefen)
                 get {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
-                    call.respond(abs.buch(token, call.parameters["id"]!!))
+                    val id = call.parameters["id"]!!
+                    val buch = abs.buch(token, id)
+                    call.respond(buch.copy(ausAnfrage = ausAnfrage(ichCache, anfragenDb, token, id)))
+                }
+                delete {
+                    val token = call.token() ?: return@delete call.nichtAngemeldet()
+                    val id = call.parameters["id"]!!
+                    val ich = ichCache.von(token)
+                    if (!inAbsGeloescht(abs, token, id)) return@delete call.keinLoeschrecht()
+                    withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(ich.id, id, GELOESCHT_MELDUNG) }
+                    vorschlaege?.veraltet(ich.id)
+                    call.respond(HttpStatusCode.NoContent)
+                }
+                post("/falsch") {
+                    val token = call.token() ?: return@post call.nichtAngemeldet()
+                    val anfragen = anfragenDb ?: return@post call.anfragenWeg()
+                    val id = call.parameters["id"]!!
+                    val ich = ichCache.von(token)
+                    // Nur eigene Anfragen: ohne sie gibt es kein geladenes Release, das sich sperren liesse.
+                    val zeile = withContext(Dispatchers.IO) { anfragen.mitBuch(ich.id, id) }
+                        ?: return@post call.respond(HttpStatusCode.NotFound, Fehler(NICHT_UEBER_DOGEAR))
+                    if (!inAbsGeloescht(abs, token, id)) return@post call.keinLoeschrecht()
+                    val quelleId = zeile.anfrage.quelleId
+                    withContext(Dispatchers.IO) {
+                        zeile.shelfmarkId?.let { anfragen.sperren(ich.id, quelleId, it) }
+                        anfragen.buchGeloescht(ich.id, id, FALSCHE_VERSION_MELDUNG)
+                    }
+                    vorschlaege?.veraltet(ich.id)
+                    call.respond(FalscheVersion(quelleId, zeile.anfrage.art))
                 }
                 get("/cover") {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
@@ -393,6 +428,29 @@ fun Application.dogear(
     }
 }
 
+/** Löscht das Buch in ABS (hart, mit Dateien); false = ABS verweigert es diesem Konto (403). */
+private suspend fun inAbsGeloescht(abs: AbsClient, token: String, id: String): Boolean =
+    try {
+        abs.loeschen(token, id)
+        true
+    } catch (e: AbsFehler) {
+        if (e.status != 403) throw e
+        false
+    }
+
+/** true, wenn eine Anfrage des Kontos auf [id] zeigt; Ausfälle (DB, `/api/me`) kosten nur den Menüpunkt. */
+private suspend fun ausAnfrage(ichCache: IchCache, anfragenDb: AnfrageDb?, token: String, id: String): Boolean {
+    val db = anfragenDb ?: return false
+    return try {
+        val ich = ichCache.von(token)
+        withContext(Dispatchers.IO) { db.mitBuch(ich.id, id) } != null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
+    }
+}
+
 /** Pfad ausserhalb von `medienDir` (nach Auflösen von `..` und Symlinks). */
 private class PfadVerboten : Exception("Pfad ausserhalb von medienDir")
 
@@ -417,11 +475,15 @@ private fun ApplicationCall.token(): String? =
         ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
         ?.substring(7)?.trim()?.takeIf { it.isNotEmpty() }
 
+private const val NICHT_UEBER_DOGEAR = "Nicht über Dogear angefordert"
 private const val NICHT_WIEDERHOLBAR = "Dieser Download lässt sich nicht wiederholen"
 private const val KEINE_PASSENDE_VERSION = "Keine passende Version gefunden – bitte «Andere Version» wählen"
 
 private suspend fun ApplicationCall.anfragenWeg() =
     respond(HttpStatusCode.ServiceUnavailable, Fehler(ANFRAGEN_WEG))
+
+private suspend fun ApplicationCall.keinLoeschrecht() =
+    respond(HttpStatusCode.Forbidden, Fehler("Keine Berechtigung zum Löschen"))
 
 private suspend fun ApplicationCall.genresWeg() =
     respond(HttpStatusCode.ServiceUnavailable, Fehler(GENRES_WEG))

@@ -55,6 +55,27 @@ class AbsClientTest {
     }
 
     @Test
+    fun loeschenHartMitTokenDesBenutzers() = runTest {
+        val gesehen = mutableListOf<HttpRequestData>()
+        val abs = client { req ->
+            gesehen += req
+            respond("OK", HttpStatusCode.OK)
+        }
+        abs.loeschen("TEST-TOKEN", "li_cbr")
+        val req = gesehen.single()
+        assertEquals(HttpMethod.Delete, req.method)
+        assertEquals("/api/items/li_cbr", req.url.encodedPath)
+        assertEquals("1", req.url.parameters["hard"])
+        assertEquals("Bearer TEST-TOKEN", req.headers[HttpHeaders.Authorization])
+    }
+
+    @Test
+    fun loeschenOhneRechtWirft403() = runTest {
+        val abs = client { respond("Forbidden", HttpStatusCode.Forbidden) }
+        assertEquals(403, assertFailsWith<AbsFehler> { abs.loeschen("TEST-TOKEN", "li_cbr") }.status)
+    }
+
+    @Test
     fun buecherErkenntCbrUndHoerbuch() = runTest {
         val abs = client { req ->
             assertEquals("Bearer TEST-TOKEN", req.headers[HttpHeaders.Authorization])

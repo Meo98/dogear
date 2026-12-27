@@ -8,10 +8,12 @@ import app.dogear.app.daten.ServerApi
 import app.dogear.app.daten.lokal.Download
 import app.dogear.app.daten.sync.FortschrittWeg
 import app.dogear.app.offline.DownloadAblage
+import app.dogear.app.suche.Anforderer
 import app.dogear.app.ui.Laden
 import app.dogear.app.ui.ladeAls
 import app.dogear.shared.BuchDetail
 import app.dogear.shared.FortschrittSetzen
+import app.dogear.shared.Fund
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -20,6 +22,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
+
+/** Offene Rückfrage vor dem Löschen aus der Bibliothek. */
+enum class LoeschFrage {
+    /** «Aus Bibliothek löschen»: Buch und Dateien endgültig weg. */
+    LOESCHEN,
+
+    /** «Falsches Buch»: löschen, geladene Version sperren, andere wählen. */
+    FALSCH,
+}
 
 class DetailViewModel(
     private val api: ServerApi,
@@ -40,6 +51,20 @@ class DetailViewModel(
     val meldung: StateFlow<String?> = _meldung.asStateFlow()
 
     fun meldungGezeigt() { _meldung.value = null }
+
+    /** Anfordern einer anderen Version nach «Falsches Buch» (Blatt «Andere Version»). */
+    val anforderer = Anforderer(api, viewModelScope)
+
+    private val _frage = MutableStateFlow<LoeschFrage?>(null)
+    val frage: StateFlow<LoeschFrage?> = _frage.asStateFlow()
+
+    /** Löschen läuft am Server; Menü und Dialog sind solange gesperrt. */
+    private val _loescht = MutableStateFlow(false)
+    val loescht: StateFlow<Boolean> = _loescht.asStateFlow()
+
+    /** Buch ist aus der Bibliothek gelöscht; das Detail schliesst sich (nach dem Blatt, falls offen). */
+    private val _geloescht = MutableStateFlow(false)
+    val geloescht: StateFlow<Boolean> = _geloescht.asStateFlow()
 
     init { laden() }
 
@@ -88,6 +113,49 @@ class DetailViewModel(
     fun loeschen(vorher: suspend () -> Unit = {}): Job = viewModelScope.launch {
         vorher()
         downloads.loeschen(id)
+    }
+
+    fun loeschenFragen() {
+        if (!_loescht.value && !_geloescht.value) _frage.value = LoeschFrage.LOESCHEN
+    }
+
+    /** Nur für Bücher, die dieses Konto über Dogear angefordert hat (sonst gibt es keine Version zu sperren). */
+    fun falschFragen() {
+        val d = (_zustand.value as? Laden.Fertig)?.wert ?: return
+        if (d.ausAnfrage && !_loescht.value && !_geloescht.value) _frage.value = LoeschFrage.FALSCH
+    }
+
+    fun frageAbbrechen() { _frage.value = null }
+
+    /**
+     * Bestätigt die offene [frage]: [vorher] beendet eine laufende Wiedergabe dieses Buchs (samt letztem
+     * Speichern, solange es das Buch noch gibt), dann löscht der Server. Danach fällt der lokale Download weg;
+     * der lokale Lesestand bleibt. Bei «Falsches Buch» öffnet sich das Blatt mit den übrigen Versionen.
+     */
+    fun bestaetigen(vorher: suspend () -> Unit = {}): Job = viewModelScope.launch {
+        val frage = _frage.value ?: return@launch
+        val d = (_zustand.value as? Laden.Fertig)?.wert ?: return@launch
+        _frage.value = null
+        _loescht.value = true
+        try {
+            vorher()
+            val falsch = when (frage) {
+                LoeschFrage.LOESCHEN -> { api.buchLoeschen(id); null }
+                LoeschFrage.FALSCH -> api.falschesBuch(id)
+            }
+            downloads.loeschen(id)
+            if (falsch != null) {
+                val fund = Fund(falsch.quelleId, d.kurz.titel, listOfNotNull(d.kurz.autor), null, null, null)
+                anforderer.blattOeffnen(fund, falsch.art)
+            }
+            _geloescht.value = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiFehler) {
+            _meldung.value = e.message ?: "Löschen fehlgeschlagen"
+        } finally {
+            _loescht.value = false
+        }
     }
 
     /** «Von vorn beginnen»: setzt den Fortschritt ausdrücklich auf Anfang zurück. */

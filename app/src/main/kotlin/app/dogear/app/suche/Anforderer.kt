@@ -83,7 +83,7 @@ class Anforderer(private val api: ServerApi, private val scope: CoroutineScope) 
 
     fun meldungGezeigt() { _meldung.value = null }
 
-    fun blattOeffnen(fund: Fund) = angeboteLaden(fund, Art.BUCH)
+    fun blattOeffnen(fund: Fund, art: Art = Art.BUCH) = angeboteLaden(fund, art)
 
     fun blattArt(art: Art) {
         val b = _blatt.value ?: return

@@ -24,7 +24,16 @@ enum class Ursache {
 
     /** Download fertig, aber 24 h kein passender ABS-Eintrag gefunden. */
     NICHT_ZUGEORDNET,
+
+    /** Buch wurde aus der Bibliothek gelöscht (auch «Falsches Buch»); nicht wiederholbar. */
+    GELOESCHT,
 }
+
+/** Meldung der Anfrage, nachdem ihr Buch aus der Bibliothek gelöscht wurde. */
+const val GELOESCHT_MELDUNG = "Aus der Bibliothek gelöscht"
+
+/** Meldung nach «Falsches Buch»: das geladene Release wird nicht mehr angeboten. */
+const val FALSCHE_VERSION_MELDUNG = "Falsche Version – bitte eine andere wählen"
 
 /** Hinweis bei [Ursache.NICHT_ZUGEORDNET]: das Buch ist da, nur die Zuordnung fehlt. */
 const val NICHT_ZUGEORDNET_MELDUNG = "Nicht automatisch gefunden – bitte in der Bibliothek suchen"
@@ -81,6 +90,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             val version = st.executeQuery("PRAGMA user_version").use { rs -> rs.getInt(1) }
             if (version < 2) migrierenAuf2(st)
             if (version < 3) migrierenAuf3(st)
+            if (version < 4) migrierenAuf4(st)
         }
     }
 
@@ -134,6 +144,34 @@ class AnfrageDb(pfad: Path) : Closeable {
             st.execute("CREATE TABLE IF NOT EXISTS vorschlag_cache (benutzer TEXT PRIMARY KEY, json TEXT NOT NULL, erstellt INTEGER NOT NULL)")
             st.execute("CREATE TABLE IF NOT EXISTS aufloesung (schluessel TEXT PRIMARY KEY, fund_json TEXT, erstellt INTEGER NOT NULL)")
             st.execute("PRAGMA user_version = 3")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 4: gesperrte Angebote je Benutzer und Fund («Falsches Buch»). [angebot_schluessel] ist die
+     * Shelfmark-`source_id` (bleibt im Server). Bestehende Tabellen bleiben unverändert.
+     */
+    private fun migrierenAuf4(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS gesperrt (
+                    benutzer TEXT NOT NULL,
+                    quelle_id TEXT NOT NULL,
+                    angebot_schluessel TEXT NOT NULL,
+                    erstellt INTEGER NOT NULL,
+                    PRIMARY KEY (benutzer, quelle_id, angebot_schluessel)
+                )
+                """.trimIndent(),
+            )
+            st.execute("PRAGMA user_version = 4")
             verbindung.commit()
         } catch (e: Exception) {
             verbindung.rollback()
@@ -258,6 +296,53 @@ class AnfrageDb(pfad: Path) : Closeable {
             ps.executeUpdate()
         }
     }
+
+    /** Neueste Anfrage von [benutzer], die auf das ABS-Buch [buchId] zeigt; null = nicht über Dogear angefordert. */
+    @Synchronized
+    fun mitBuch(benutzer: String, buchId: String): AnfrageZeile? =
+        abfragen("SELECT * FROM anfrage WHERE benutzer = ? AND buch_id = ? ORDER BY id DESC", benutzer, buchId).firstOrNull()
+
+    /**
+     * Das Buch [buchId] ist gelöscht: alle Anfragen von [benutzer] darauf werden fehlgeschlagen mit [meldung],
+     * nicht wiederholbar und ohne Buch-Verweis. Liefert die Anzahl betroffener Anfragen.
+     */
+    @Synchronized
+    fun buchGeloescht(benutzer: String, buchId: String, meldung: String, jetzt: Long = System.currentTimeMillis()): Int {
+        val sql = "UPDATE anfrage SET stand = ?, fortschritt = NULL, meldung = ?, buch_id = NULL, aktualisiert = ?, ursache = ? " +
+            "WHERE benutzer = ? AND buch_id = ?"
+        return verbindung.prepareStatement(sql).use { ps ->
+            ps.setString(1, AnfrageStand.FEHLGESCHLAGEN.name)
+            ps.setString(2, meldung)
+            ps.setLong(3, jetzt)
+            ps.setString(4, Ursache.GELOESCHT.name)
+            ps.setString(5, benutzer)
+            ps.setString(6, buchId)
+            ps.executeUpdate()
+        }
+    }
+
+    /** Sperrt für [benutzer] das Release [schluessel] (Shelfmark-`source_id`) des Funds [quelleId]. */
+    @Synchronized
+    fun sperren(benutzer: String, quelleId: String, schluessel: String, jetzt: Long = System.currentTimeMillis()) {
+        verbindung.prepareStatement(
+            "INSERT OR IGNORE INTO gesperrt (benutzer, quelle_id, angebot_schluessel, erstellt) VALUES (?, ?, ?, ?)",
+        ).use { ps ->
+            ps.setString(1, benutzer)
+            ps.setString(2, quelleId)
+            ps.setString(3, schluessel)
+            ps.setLong(4, jetzt)
+            ps.executeUpdate()
+        }
+    }
+
+    /** Für [benutzer] gesperrte Releases (`source_id`) des Funds [quelleId]. */
+    @Synchronized
+    fun gesperrte(benutzer: String, quelleId: String): Set<String> =
+        verbindung.prepareStatement("SELECT angebot_schluessel FROM gesperrt WHERE benutzer = ? AND quelle_id = ?").use { ps ->
+            ps.setString(1, benutzer)
+            ps.setString(2, quelleId)
+            ps.executeQuery().use { rs -> buildSet { while (rs.next()) add(rs.getString(1)) } }
+        }
 
     @Synchronized
     override fun close() = verbindung.close()

@@ -174,19 +174,23 @@ class ShelfmarkClient(
             }
     }
 
-    /** Angebote frisch aus Shelfmark; gemerkt für ein anschliessendes Anfordern. */
-    suspend fun angebote(quelleId: String, art: Art): List<Angebot> =
-        releases(quelleId, art).liste.map { it.angebot }
+    /**
+     * Angebote frisch aus Shelfmark; gemerkt für ein anschliessendes Anfordern. Releases mit `source_id`
+     * in [gesperrt] («Falsches Buch») fehlen.
+     */
+    suspend fun angebote(quelleId: String, art: Art, gesperrt: Set<String> = emptySet()): List<Angebot> =
+        releases(quelleId, art).liste.filter { it.aufgabeId !in gesperrt }.map { it.angebot }
 
     /**
      * Wählt das gewünschte (undurchsichtige [angebotId]) Angebot ungefiltert, sonst unter den zum Buch
      * passenden Releases ([passtZumBuch]) das nach [bestesAngebot] beste. Nimmt die gemerkten Releases;
      * nur ohne Angebot der Art dort wird neu gesucht. null = kein Angebot (der Art bzw. mit [angebotId]);
-     * [KeinPassendesAngebot] = Angebote da, aber keines passt sicher zum Buch.
+     * [KeinPassendesAngebot] = Angebote da, aber keines passt sicher zum Buch (oder alle passenden sind
+     * [gesperrt]). Die automatische Wahl überspringt Releases mit `source_id` in [gesperrt].
      */
-    suspend fun waehlen(quelleId: String, art: Art, angebotId: String?): Auswahl? {
-        gemerkte(quelleId, art)?.let { r -> auswahl(r, art, angebotId)?.let { return it } }
-        return auswahl(releases(quelleId, art), art, angebotId)
+    suspend fun waehlen(quelleId: String, art: Art, angebotId: String?, gesperrt: Set<String> = emptySet()): Auswahl? {
+        gemerkte(quelleId, art)?.let { r -> auswahl(r, art, angebotId, gesperrt)?.let { return it } }
+        return auswahl(releases(quelleId, art), art, angebotId, gesperrt)
     }
 
     /** Löst den Download der [auswahl] aus. Shelfmark vergibt `source_id` als Aufgaben-ID. */
@@ -256,12 +260,13 @@ class ShelfmarkClient(
         }
     }
 
-    private fun auswahl(r: Releases, art: Art, angebotId: String?): Auswahl? {
+    private fun auswahl(r: Releases, art: Art, angebotId: String?, gesperrt: Set<String>): Auswahl? {
         // Bewusst gewählt: nicht filtern.
         if (angebotId != null) return r.liste.firstOrNull { it.angebot.angebotId == angebotId }
         val vonArt = r.liste.filter { it.angebot.art == art }
         if (vonArt.isEmpty()) return null
         val passend = vonArt.filter { a ->
+            if (a.aufgabeId in gesperrt) return@filter false // «Falsches Buch»: nie wieder automatisch
             val buch = a.buch ?: return@filter false // ohne Buchdaten nicht prüfbar: nicht automatisch
             passtZumBuch(a.angebot.titel, a.releaseAutor, buch.title, buch.authors)
         }

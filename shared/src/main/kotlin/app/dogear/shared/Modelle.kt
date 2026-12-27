@@ -49,6 +49,8 @@ data class BuchDetail(
     val seiten: Int?,
     val dauerSekunden: Double?,
     val dateiGroesse: Long?,
+    /** true, wenn eine Anfrage dieses Kontos auf das Buch zeigt («Falsches Buch» möglich). */
+    val ausAnfrage: Boolean = false,
 )
 
 @Serializable
@@ -172,6 +174,10 @@ data class Anfrage(
     val erstellt: Long,
     val nochmalsMoeglich: Boolean = false,
 )
+
+/** Antwort auf «Falsches Buch»: diese Angebotsliste öffnen und eine andere Version wählen. */
+@Serializable
+data class FalscheVersion(val quelleId: String, val art: Art)
 
 /** Antwort der Suche: zuerst die eigene Bibliothek, dann die Quellen; Hinweis, wenn diese ausfallen. */
 @Serializable

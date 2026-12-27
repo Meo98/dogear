@@ -150,6 +150,30 @@ class ShelfmarkClientTest {
     }
 
     @Test
+    fun gesperrteAngeboteFehlenUndWerdenNieAutomatischGewaehlt() = runTest {
+        var releaseSuchen = 0
+        val sm = client { req ->
+            assertEquals("/api/releases", req.url.encodedPath)
+            releaseSuchen++
+            antwort("angebote-buch.json")
+        }
+        val epub = "1:https://indexer.test/details/a3"
+        // Ungesperrt nimmt die Wahl das EPUB.
+        assertEquals(epub, sm.waehlen("hardcover:1001", Art.BUCH, null)?.aufgabeId)
+        val ohne = sm.angebote("hardcover:1001", Art.BUCH, setOf(epub))
+        assertEquals(3, ohne.size)
+        assertTrue(ohne.none { it.format == "epub" }, ohne.toString())
+        // Gesperrt: nächstbestes (PDF), ohne neue Release-Suche aus dem Gedächtnis.
+        val vorher = releaseSuchen
+        assertEquals("1:https://indexer.test/details/a2", sm.waehlen("hardcover:1001", Art.BUCH, null, setOf(epub))?.aufgabeId)
+        assertEquals(vorher, releaseSuchen)
+        // Alle gesperrt: kein automatisches Release, sondern «andere Version wählen».
+        val alle = (1..4).map { "1:https://indexer.test/details/a$it" }.toSet()
+        assertFailsWith<KeinPassendesAngebot> { sm.waehlen("hardcover:1001", Art.BUCH, null, alle) }
+        assertEquals(emptyList(), sm.angebote("hardcover:1001", Art.BUCH, alle))
+    }
+
+    @Test
     fun ungueltigeQuelleIdWirdAbgelehnt() = runTest {
         val sm = client { error("darf nicht aufgerufen werden") }
         assertFailsWith<IllegalArgumentException> { sm.angebote("ohne-doppelpunkt", Art.BUCH) }

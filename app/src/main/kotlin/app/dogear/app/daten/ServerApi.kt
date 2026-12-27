@@ -11,6 +11,7 @@ import app.dogear.shared.BuchDetail
 import app.dogear.shared.BuchKurz
 import app.dogear.shared.DogearJson
 import app.dogear.shared.ComicInhalt
+import app.dogear.shared.FalscheVersion
 import app.dogear.shared.Fehler
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.GenreAuswahl
@@ -29,6 +30,7 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.header
@@ -93,6 +95,14 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
     suspend fun weiter(): List<BuchKurz> = lesen(angemeldet("/api/weiter"))
 
     override suspend fun buch(id: String): BuchDetail = lesen(angemeldet("/api/buch/$id"))
+
+    /** Löscht das Buch samt Dateien aus der Bibliothek (der Server prüft das Löschrecht in ABS). */
+    suspend fun buchLoeschen(id: String) {
+        angemeldet("/api/buch/$id", methode = "DELETE")
+    }
+
+    /** «Falsches Buch»: sperrt das geladene Release, löscht das Buch; liefert, wo eine andere Version zu wählen ist. */
+    suspend fun falschesBuch(id: String): FalscheVersion = lesen(angemeldet("/api/buch/$id/falsch", methode = "POST"))
 
     override suspend fun fortschritt(id: String): Fortschritt? {
         val antwort = angemeldet("/api/buch/$id/fortschritt")
@@ -293,6 +303,7 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
             when (methode) {
                 "PUT" -> http.put(url, b)
                 "POST" -> http.post(url, b)
+                "DELETE" -> http.delete(url, b)
                 else -> http.get(url, b)
             }
         }
