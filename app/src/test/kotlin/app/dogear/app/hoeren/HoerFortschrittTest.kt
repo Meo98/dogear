@@ -147,46 +147,69 @@ class HoerFortschrittTest {
     }
 
     @Test
-    fun merktZeitDerEigenenSpeicherung() = runTest {
-        var wand = 5_000_000L
-        val f = HoerFortschritt(speichern = { gespeichert += it }, uhr = { jetzt }, scope = this, wanduhr = { wand }, bekannterStand = 4_000_000L)
-        assertEquals(4_000_000L, f.bekannterStand)
+    fun merktSekundenDesLetztenErfolgreichenSaves() = runTest {
+        val f = HoerFortschritt(speichern = { gespeichert += it }, uhr = { jetzt }, scope = this, startSekunden = 40.0)
+        assertEquals(40.0, f.zuletztGespeichertSek)
         jetzt += 6000
         f.position(50.0, 1000.0, laeuft = false)
         f.pause()
         runCurrent()
-        assertEquals(5_000_000L, f.bekannterStand)
+        assertEquals(50.0, f.zuletztGespeichertSek)
         // Übernommener fremder Stand zählt als bekannt.
-        f.standUebernommen(6_000_000L)
-        assertEquals(6_000_000L, f.bekannterStand)
-        wand = 5_500_000L
-        f.position(60.0, 1000.0, laeuft = false)
+        f.standUebernommen(800.0)
+        assertEquals(800.0, f.zuletztGespeichertSek)
+    }
+
+    @Test
+    fun fehlgeschlagenerSaveAendertMerkwertNicht() = runTest {
+        val f = HoerFortschritt(speichern = { error("Netz weg") }, uhr = { jetzt }, scope = this, startSekunden = 40.0)
+        jetzt += 6000
+        f.position(500.0, 1000.0, laeuft = false)
         f.pause()
         runCurrent()
-        assertEquals(6_000_000L, f.bekannterStand, "nie rückwärts")
+        assertEquals(40.0, f.zuletztGespeichertSek)
     }
 
     @Test
     fun fremderStandNachLangerPause() {
-        fun server(sek: Double, aktualisiert: Long, fertig: Boolean = false) =
+        fun server(sek: Double, aktualisiert: Long = 2_000L, fertig: Boolean = false) =
             Fortschritt("b", 0.0, null, fertig, aktualisiert, sek)
-        val bekannt = 1_000L
         // Kurz pausiert: nicht nachfragen.
         assertFalse(standPruefen(pausiertMs = 60_000L))
         assertTrue(standPruefen(pausiertMs = 60_001L))
         assertFalse(standPruefen(pausiertMs = null))
-        // Neuer und mehr als 5 s anders: dorthin.
-        assertEquals(800.0, fremdeSekunden(server(800.0, 2_000L), bekannt, lokal = 300.0))
-        assertEquals(294.0, fremdeSekunden(server(294.0, 2_000L), bekannt, lokal = 300.0))
-        // Höchstens 5 s Abweichung: bleiben.
-        assertNull(fremdeSekunden(server(305.0, 2_000L), bekannt, lokal = 300.0))
-        // Nicht neuer als der eigene Stand: bleiben.
-        assertNull(fremdeSekunden(server(800.0, 1_000L), bekannt, lokal = 300.0))
-        assertNull(fremdeSekunden(server(800.0, 500L), bekannt, lokal = 300.0))
+        // Echter fremder Stand (anderes Gerät, andere Sekunden): dorthin.
+        assertEquals(800.0, fremdeSekunden(server(800.0), zuletztGespeichertSek = 300.0, lokal = 300.0))
+        assertEquals(294.0, fremdeSekunden(server(294.0), zuletztGespeichertSek = 400.0, lokal = 300.0))
+        // Höchstens 5 s Abweichung vom Lokalen oder vom letzten Save: bleiben.
+        assertNull(fremdeSekunden(server(305.0), zuletztGespeichertSek = 300.0, lokal = 300.0))
+        assertNull(fremdeSekunden(server(800.0), zuletztGespeichertSek = 798.0, lokal = 300.0))
+        assertNull(fremdeSekunden(server(800.0), zuletztGespeichertSek = 300.0, lokal = 797.0))
         // Kein Stand, keine Sekunden oder anderswo fertig gehört: bleiben.
-        assertNull(fremdeSekunden(null, bekannt, lokal = 300.0))
-        assertNull(fremdeSekunden(Fortschritt("b", 0.0, null, false, 2_000L, null), bekannt, lokal = 300.0))
-        assertNull(fremdeSekunden(server(1000.0, 2_000L, fertig = true), bekannt, lokal = 300.0))
+        assertNull(fremdeSekunden(null, zuletztGespeichertSek = 300.0, lokal = 300.0))
+        assertNull(fremdeSekunden(Fortschritt("b", 0.0, null, false, 2_000L, null), zuletztGespeichertSek = 300.0, lokal = 300.0))
+        assertNull(fremdeSekunden(server(1000.0, fertig = true), zuletztGespeichertSek = 300.0, lokal = 300.0))
+    }
+
+    @Test
+    fun serverUhrVorausSpringtNichtAufEigenenAeltherenStandZurueck() = runTest {
+        // Offline weitergehört: Pause-Save schlug fehl, der Server hält den eigenen Stand von 300 s
+        // mit einer Uhr, die vorausgeht («neuer»). Lokal steht es inzwischen bei 900 s.
+        var klappt = false
+        val f = HoerFortschritt(
+            speichern = { if (klappt) gespeichert += it else error("offline") },
+            uhr = { jetzt }, scope = this, startSekunden = 300.0,
+        )
+        jetzt += 6000
+        f.position(900.0, 1000.0, laeuft = false)
+        f.pause()
+        runCurrent()
+        assertEquals(300.0, f.zuletztGespeichertSek)
+        val server = Fortschritt("b", 0.3, null, false, Long.MAX_VALUE, 300.0)
+        assertNull(fremdeSekunden(server, f.zuletztGespeichertSek, lokal = 900.0))
+        // Gegenprobe: anderes Gerät hat 300 s -> 600 s gehört, wir kennen nur 300.
+        val fremd = Fortschritt("b", 0.6, null, false, 1L, 600.0)
+        assertEquals(600.0, fremdeSekunden(fremd, f.zuletztGespeichertSek, lokal = 900.0))
     }
 
     @Test

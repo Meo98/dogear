@@ -61,14 +61,17 @@ internal suspend fun startStand(dauer: Double, lesen: suspend () -> Fortschritt?
 internal fun standPruefen(pausiertMs: Long?): Boolean = pausiertMs != null && pausiertMs > PAUSE_PRUEFEN_AB_MS
 
 /**
- * Wurde anderswo weitergehört? Liefert die Position des Server-Stands, wenn er neuer ist als
- * [bekannterStand] (Zeit der letzten eigenen Speicherung) und um mehr als 5 s von [lokal]
- * abweicht; sonst null. Anderswo fertig gehört zählt nicht (das Ende springt nicht).
+ * Wurde anderswo weitergehört? Liefert die Position des Server-Stands, wenn er sich um mehr als
+ * 5 s von [zuletztGespeichertSek] (letzter eigener Save bzw. Ladestand) UND von [lokal] unterscheidet;
+ * sonst null. Der Zeitstempel zählt bewusst nicht: Uhrabweichung darf nicht auf den eigenen
+ * älteren Stand zurückspringen lassen. Anderswo fertig gehört zählt nicht (das Ende springt nicht).
  */
-internal fun fremdeSekunden(server: Fortschritt?, bekannterStand: Long, lokal: Double): Double? {
+internal fun fremdeSekunden(server: Fortschritt?, zuletztGespeichertSek: Double?, lokal: Double): Double? {
     val s = server?.sekunden ?: return null
-    if (server.fertig || server.aktualisiert <= bekannterStand) return null
-    return if (abs(s - lokal) > FREMD_ABWEICHUNG_S) s else null
+    if (server.fertig) return null
+    if (abs(s - lokal) <= FREMD_ABWEICHUNG_S) return null
+    if (zuletztGespeichertSek != null && abs(s - zuletztGespeichertSek) <= FREMD_ABWEICHUNG_S) return null
+    return s
 }
 
 /**
@@ -81,21 +84,20 @@ internal fun fremdeSekunden(server: Fortschritt?, bekannterStand: Long, lokal: D
  * Gespeichert wird immer der neueste Stand; schlägt das Speichern fehl, versucht es der
  * nächste Anlass nochmals.
  *
- * [bekannterStand] ist die Server-Zeit (`aktualisiert`) des Stands, mit dem das Buch geladen
- * wurde; danach zählt die [wanduhr]-Zeit der letzten eigenen Speicherung.
+ * [startSekunden] ist die Position, mit der das Buch geladen wurde; danach zählen die Sekunden
+ * der letzten erfolgreichen eigenen Speicherung ([zuletztGespeichertSek]).
  */
 class HoerFortschritt(
     private val speichern: suspend (FortschrittSetzen) -> Unit,
     private val uhr: () -> Long,
     private val scope: CoroutineScope,
-    private val wanduhr: () -> Long = System::currentTimeMillis,
-    bekannterStand: Long = 0L,
+    startSekunden: Double? = null,
 ) {
     /** [fertig] nur, wenn die letzte Spur zu Ende gespielt hat. */
     private data class Stand(val sekunden: Double, val dauer: Double, val fertig: Boolean = false)
 
-    /** Zeit (ms seit 1970) des neuesten Stands, den dieses Gerät kennt: eigene Speicherung oder übernommen. */
-    @Volatile var bekannterStand: Long = bekannterStand
+    /** Sekunden des neuesten Stands, den dieses Gerät kennt: Ladestand, letzter erfolgreicher Save oder übernommener fremder Stand. */
+    @Volatile var zuletztGespeichertSek: Double? = startSekunden
         private set
 
     private val start = uhr()
@@ -126,9 +128,9 @@ class HoerFortschritt(
         jetztSpeichern()
     }
 
-    /** Ein fremder Server-Stand mit Zeit [aktualisiert] wurde übernommen. */
-    fun standUebernommen(aktualisiert: Long) {
-        bekannterStand = maxOf(bekannterStand, aktualisiert)
+    /** Ein fremder Server-Stand bei [sekunden] wurde übernommen. */
+    fun standUebernommen(sekunden: Double) {
+        zuletztGespeichertSek = sekunden
     }
 
     /** Gesprungen (Kapitel, ±30 s, Regler). */
@@ -153,7 +155,7 @@ class HoerFortschritt(
                 try {
                     speichern(alsAnfrage(stand))
                     gespeichert = stand
-                    bekannterStand = maxOf(bekannterStand, wanduhr())
+                    zuletztGespeichertSek = stand.sekunden
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

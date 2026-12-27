@@ -48,6 +48,19 @@ data class WiedergabeZustand(
     val fehler: String? = null,
 )
 
+/** Was «Nochmals» tut. */
+internal sealed interface Nochmals {
+    data class Starten(val buchId: String) : Nochmals
+    data object AbspielenPause : Nochmals
+}
+
+/**
+ * Ist ein anderes Buch geladen als das, dessen Start fehlschlug, wird das fehlgeschlagene neu
+ * gestartet (nicht das laufende pausiert); sonst wie ▶.
+ */
+internal fun nochmalsAktion(geladen: String?, zuletztGestartet: String?): Nochmals =
+    if (zuletztGestartet != null && geladen != zuletztGestartet) Nochmals.Starten(zuletztGestartet) else Nochmals.AbspielenPause
+
 /**
  * Verbindung der Oberfläche zum [WiedergabeDienst] über einen Media3-[MediaController].
  * Verbindet beim ersten Befehl oder bei [verbinden]; alle Befehle laufen auf dem Hauptthread.
@@ -84,10 +97,12 @@ class WiedergabeVerbindung(context: Context) {
     /** Spielt oder pausiert; nach einem Fehler («Nochmals») bereitet es die Wiedergabe neu vor. */
     fun abspielenPause() = mit { c -> Util.handlePlayPauseButtonAction(c) }
 
-    /** «Nochmals» nach einem Fehler: ohne geladenes Buch neu laden, sonst wie ▶. */
+    /** «Nochmals» nach einem Fehler: das fehlgeschlagene Buch neu laden, sonst wie ▶. */
     fun nochmals() {
-        val id = zuletztGestartet
-        if (_zustand.value.buchId == null && id != null) starten(id) else abspielenPause()
+        when (val a = nochmalsAktion(_zustand.value.buchId, zuletztGestartet)) {
+            is Nochmals.Starten -> starten(a.buchId)
+            Nochmals.AbspielenPause -> abspielenPause()
+        }
     }
 
     /** Springt an [sekunden] ab Buchanfang, auch über Spurgrenzen. */

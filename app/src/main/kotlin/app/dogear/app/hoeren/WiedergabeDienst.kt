@@ -294,8 +294,7 @@ class WiedergabeDienst : MediaSessionService() {
         }
         val achse = Zeitachse(inhalt.spuren, inhalt.kapitel)
         // Ohne lesbaren Fortschritt nicht abspielen: sonst begänne es bei 0 und überschriebe ihn.
-        var stand: Fortschritt? = null
-        val start = when (val s = startStand(achse.dauer) { api.fortschritt(buchId).also { stand = it } }) {
+        val start = when (val s = startStand(achse.dauer) { api.fortschritt(buchId) }) {
             is StartStand.Bei -> s.sekunden
             StartStand.NichtLesbar -> {
                 fehlerSetzen("Fortschritt konnte nicht geladen werden")
@@ -332,7 +331,7 @@ class WiedergabeDienst : MediaSessionService() {
                 speichern = { api.fortschrittSetzen(buchId, it) },
                 uhr = SystemClock::elapsedRealtime,
                 scope = speicherScope,
-                bekannterStand = stand?.aktualisiert ?: 0L,
+                startSekunden = start,
             ),
         )
         pruefJob?.cancel()
@@ -347,7 +346,7 @@ class WiedergabeDienst : MediaSessionService() {
 
     /**
      * Vor ▶: War das Buch über eine Minute pausiert, zuerst den Server-Stand holen; wurde
-     * anderswo weitergehört (neuer und mehr als 5 s anders), dorthin springen. Schlägt die
+     * anderswo weitergehört (mehr als 5 s anders als eigener Stand und Position), dorthin springen. Schlägt die
      * Abfrage fehl, geht es an der eigenen Position weiter.
      */
     private fun vorAbspielen(abspielen: () -> Unit) {
@@ -368,9 +367,9 @@ class WiedergabeDienst : MediaSessionService() {
             }
             if (buch !== b) return@launch
             val lokal = b.zeitachse.zuGesamt(player.currentMediaItemIndex, player.currentPosition)
-            val ziel = fremdeSekunden(server, b.fortschritt.bekannterStand, lokal)
+            val ziel = fremdeSekunden(server, b.fortschritt.zuletztGespeichertSek, lokal)
             if (server != null && ziel != null) {
-                b.fortschritt.standUebernommen(server.aktualisiert)
+                b.fortschritt.standUebernommen(ziel)
                 val (spur, ms) = b.zeitachse.zuSpur(ziel)
                 player.seekTo(spur, ms)
             }

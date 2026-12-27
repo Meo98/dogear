@@ -41,3 +41,25 @@ class PlayerViewModelTest {
         assertEquals("0 min übrig", restzeitText(-5.0))
     }
 }
+
+class NochmalsEntscheidungTest {
+    @Test
+    fun keinBuchGeladenStartetFehlgeschlagenesNeu() {
+        assertEquals(Nochmals.Starten("b1"), nochmalsAktion(geladen = null, zuletztGestartet = "b1"))
+    }
+
+    @Test
+    fun anderesBuchGeladenStartetFehlgeschlagenesStattPauseDesLaufenden() {
+        assertEquals(Nochmals.Starten("b2"), nochmalsAktion(geladen = "b1", zuletztGestartet = "b2"))
+    }
+
+    @Test
+    fun gleichesBuchGeladenIstWieAbspielen() {
+        assertEquals(Nochmals.AbspielenPause, nochmalsAktion(geladen = "b1", zuletztGestartet = "b1"))
+    }
+
+    @Test
+    fun nichtsGestartetIstWieAbspielen() {
+        assertEquals(Nochmals.AbspielenPause, nochmalsAktion(geladen = null, zuletztGestartet = null))
+    }
+}
