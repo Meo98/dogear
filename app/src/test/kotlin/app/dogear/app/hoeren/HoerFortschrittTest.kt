@@ -74,9 +74,11 @@ class HoerFortschrittTest {
         val f = fortschritt()
         abspielen(f, ab = 0.0, sekunden = 22) // speichert bei 15 s
         gespeichert.clear()
-        f.beenden()
+        val job = f.beenden()
         runCurrent()
         assertEquals(listOf(22.0), gespeichert.map { it.sekunden })
+        // Der Dienst wartet beim Beenden auf diesen Job.
+        assertTrue(job!!.isCompleted)
     }
 
     @Test
@@ -85,7 +87,7 @@ class HoerFortschrittTest {
         abspielen(f, ab = 100.0, sekunden = 4)
         f.pause()
         f.sprung()
-        f.beenden()
+        assertNull(f.beenden())
         runCurrent()
         assertTrue(gespeichert.isEmpty(), "in den ersten 5 s darf nichts gespeichert werden: $gespeichert")
         jetzt += 1000 // jetzt 5 s nach dem Start

@@ -2,6 +2,7 @@ package app.dogear.app.hoeren
 
 import app.dogear.shared.FortschrittSetzen
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,19 +51,26 @@ class HoerFortschritt(
     }
 
     /** Wiedergabe angehalten oder gestoppt. */
-    fun pause() = jetztSpeichern()
+    fun pause() {
+        jetztSpeichern()
+    }
 
     /** Gesprungen (Kapitel, ±30 s, Regler). */
-    fun sprung() = jetztSpeichern()
+    fun sprung() {
+        jetztSpeichern()
+    }
 
-    /** Dienst endet oder App wird weggewischt. */
-    fun beenden() = jetztSpeichern()
+    /**
+     * Dienst endet oder App wird weggewischt. Liefert den Speicher-Job (null in der Schutzzeit),
+     * damit der Dienst kurz darauf warten kann.
+     */
+    fun beenden(): Job? = jetztSpeichern()
 
-    private fun jetztSpeichern() {
+    private fun jetztSpeichern(): Job? {
         val jetzt = uhr()
-        if (jetzt - start < START_SCHUTZ_MS) return
+        if (jetzt - start < START_SCHUTZ_MS) return null
         letzterAnlass = jetzt
-        scope.launch {
+        return scope.launch {
             sperre.withLock {
                 val stand = aktuell ?: return@withLock
                 if (stand == gespeichert) return@withLock

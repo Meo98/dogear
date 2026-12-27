@@ -20,6 +20,7 @@ import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionCommands
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import app.dogear.app.App
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -58,6 +60,51 @@ internal const val EXTRA_FEHLER = "fehler"
 
 private const val SPRUNG_MS = 30_000L
 private const val POSITION_TAKT_MS = 1_000L
+
+/** Höchstens so lange wartet der Dienst beim Beenden auf das letzte Speichern. */
+private const val ENDE_SPEICHERN_MS = 2_000L
+
+/** Wer sich mit der Session verbinden darf. */
+internal enum class Zugang {
+    /** Diese App (gleiche UID), auch Media3s eigener Benachrichtigungs-Controller. */
+    EIGEN,
+
+    /** Vom System vertraut (Sperrbildschirm, Bluetooth, Systemoberfläche): nur steuern. */
+    VERTRAUT,
+    ABGELEHNT,
+}
+
+internal fun zugang(uid: Int, eigeneUid: Int, vertraut: Boolean): Zugang = when {
+    uid == eigeneUid -> Zugang.EIGEN
+    vertraut -> Zugang.VERTRAUT
+    else -> Zugang.ABGELEHNT
+}
+
+/** Befehle und Sichtbarkeit der Extras für einen Controller; null = Verbindung ablehnen. */
+internal class VerbindungsBefehle(
+    val sitzung: SessionCommands,
+    val spieler: Player.Commands,
+    val extrasErlaubt: Boolean,
+)
+
+internal fun verbindungsBefehle(z: Zugang): VerbindungsBefehle? = when (z) {
+    Zugang.ABGELEHNT -> null
+    Zugang.EIGEN -> VerbindungsBefehle(
+        sitzung = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+            .add(SessionCommand(AKTION_STARTEN, Bundle.EMPTY)).build(),
+        spieler = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
+        extrasErlaubt = true,
+    )
+    // Fremde dürfen spielen, pausieren und springen, aber keine eigenen Adressen in die Playlist legen.
+    Zugang.VERTRAUT -> VerbindungsBefehle(
+        sitzung = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS,
+        spieler = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+            .remove(Player.COMMAND_SET_MEDIA_ITEM)
+            .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+            .build(),
+        extrasErlaubt = false,
+    )
+}
 
 /**
  * true, wenn [url] zum Dogear-Server [serverUrl] gehört (gleiches Schema, Host, Port und
@@ -118,7 +165,7 @@ class WiedergabeDienst : MediaSessionService() {
         val http = OkHttpClient.Builder().addInterceptor(EigenerServerAuth(app.sitzung)).build()
         val quelle = OkHttpDataSource.Factory(http)
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(quelle))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(quelle).setLoadErrorHandlingPolicy(SpurLadeFehlerPolitik()))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
                 /* handleAudioFocus = */ true,
@@ -139,6 +186,11 @@ class WiedergabeDienst : MediaSessionService() {
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader.Builder(this).setDataSourceFactory(quelle).build()))
             .setSessionActivity(oeffnen)
             .build()
+        setListener(object : MediaSessionService.Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                fehlerSetzen("Wiedergabe konnte nicht im Hintergrund starten – bitte App öffnen")
+            }
+        })
         dienstScope.launch {
             while (isActive) {
                 delay(POSITION_TAKT_MS)
@@ -151,19 +203,27 @@ class WiedergabeDienst : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // App weggewischt: sofort speichern; läuft nichts, beendet sich der Dienst (Media3-Standard).
-        positionMelden()
-        buch?.fortschritt?.beenden()
+        endeSichern()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        positionMelden()
-        buch?.fortschritt?.beenden()
+        endeSichern()
         session?.release()
         session = null
         player.release()
         dienstScope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * Letzte Position sichern und kurz darauf warten. Best effort: höchstens 2 s, danach geht
+     * es ohne Bestätigung weiter (Android kann den Prozess ohnehin jederzeit beenden).
+     */
+    private fun endeSichern() {
+        positionMelden()
+        val job = buch?.fortschritt?.beenden() ?: return
+        runBlocking { withTimeoutOrNull(ENDE_SPEICHERN_MS) { job.join() } }
     }
 
     private fun positionMelden() {
@@ -268,8 +328,13 @@ class WiedergabeDienst : MediaSessionService() {
         putString(EXTRA_FEHLER, fehler)
     }
 
+    /** Extras (Buch, Kapitel, Fehler) gehen nur an Controller dieser App. */
     private fun extrasSenden() {
-        session?.setSessionExtras(extras())
+        val s = session ?: return
+        val e = extras()
+        for (c in s.connectedControllers) {
+            if (c.uid == android.os.Process.myUid()) s.setSessionExtras(c, e)
+        }
     }
 
     private inner class Beobachter : Player.Listener {
@@ -315,9 +380,12 @@ class WiedergabeDienst : MediaSessionService() {
             positionMelden()
             fehlerSetzen(fehlerText(error))
             if (anmeldungAbgelaufen(error)) {
-                // Kein erneuter Versuch: stoppen und zur Anmeldung.
+                // Kein erneuter Versuch: stoppen; abmelden nur, wenn der eigene Server abgelehnt hat.
                 player.stop()
-                dienstScope.launch { app.sitzung.abmelden() }
+                dienstScope.launch {
+                    val z = app.sitzung.zustand.first()
+                    if (sitzungAbgelaufen(error, z?.serverUrl)) app.sitzung.abmelden()
+                }
             }
         }
     }
@@ -327,13 +395,13 @@ class WiedergabeDienst : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
-            // Den eigenen Lade-Befehl dürfen nur Controller dieser App senden.
-            val befehle = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
-                if (controller.packageName == packageName) add(SessionCommand(AKTION_STARTEN, Bundle.EMPTY))
-            }.build()
+            // Nach UID, nicht nach Paketname (der ist vom Aufrufer behauptet).
+            val z = zugang(controller.uid, android.os.Process.myUid(), controller.isTrusted)
+            val befehle = verbindungsBefehle(z) ?: return MediaSession.ConnectionResult.reject()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                .setAvailableSessionCommands(befehle)
-                .setSessionExtras(extras())
+                .setAvailableSessionCommands(befehle.sitzung)
+                .setAvailablePlayerCommands(befehle.spieler)
+                .setSessionExtras(if (befehle.extrasErlaubt) extras() else Bundle.EMPTY)
                 .build()
         }
 
@@ -345,6 +413,9 @@ class WiedergabeDienst : MediaSessionService() {
         ): ListenableFuture<SessionResult> {
             if (customCommand.customAction != AKTION_STARTEN) {
                 return super.onCustomCommand(session, controller, customCommand, args)
+            }
+            if (controller.uid != android.os.Process.myUid()) {
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
             }
             val id = args.getString(EXTRA_BUCH)
                 ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))

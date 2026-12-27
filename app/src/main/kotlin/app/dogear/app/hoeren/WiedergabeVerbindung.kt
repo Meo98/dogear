@@ -16,12 +16,17 @@ import app.dogear.shared.Kapitel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
@@ -57,6 +62,10 @@ class WiedergabeVerbindung(context: Context) {
 
     private var controller: Deferred<MediaController>? = null
     private var zeitachse: Zeitachse? = null
+    private var abfrage: Job? = null
+
+    /** Spielt gerade; eigener Flow, damit das Mitlesen nicht als Beobachter von [zustand] zählt. */
+    private val spielt = MutableStateFlow(false)
 
     /** Stellt die Verbindung her (idempotent), z. B. damit der Mini-Player eine laufende Wiedergabe zeigt. */
     fun verbinden() {
@@ -126,6 +135,9 @@ class WiedergabeVerbindung(context: Context) {
                 override fun onExtrasChanged(controller: MediaController, extras: Bundle) = extrasLesen(extras)
 
                 override fun onDisconnected(controller: MediaController) {
+                    abfrage?.cancel()
+                    abfrage = null
+                    spielt.value = false
                     this@WiedergabeVerbindung.controller = null
                     zeitachse = null
                     _zustand.value = WiedergabeZustand()
@@ -138,12 +150,18 @@ class WiedergabeVerbindung(context: Context) {
         })
         extrasLesen(c.sessionExtras)
         aktualisieren(c)
-        scope.launch {
-            // Position läuft ohne Ereignisse weiter; regelmässig nachführen, solange verbunden.
-            while (isActive && c.isConnected) {
-                delay(ABFRAGE_TAKT_MS)
-                aktualisieren(c)
-            }
+        abfrage?.cancel()
+        abfrage = scope.launch {
+            // Die Position läuft ohne Ereignisse weiter: nachführen, aber nur solange etwas
+            // spielt oder die Oberfläche den Zustand beobachtet.
+            combine(spielt, _zustand.subscriptionCount.map { it > 0 }) { a, b -> a || b }
+                .distinctUntilChanged()
+                .collectLatest { noetig ->
+                    while (noetig && isActive && c.isConnected) {
+                        delay(ABFRAGE_TAKT_MS)
+                        aktualisieren(c)
+                    }
+                }
         }
         c
     }.also { controller = it }
@@ -163,13 +181,14 @@ class WiedergabeVerbindung(context: Context) {
             _zustand.update { WiedergabeZustand(tempo = it.tempo, fehler = fehler) }
             return
         }
-        zeitachse = Zeitachse(inhalt.spuren, inhalt.kapitel)
+        val achse = Zeitachse(inhalt.spuren, inhalt.kapitel)
+        zeitachse = achse
         _zustand.update {
             it.copy(
                 buchId = buchId,
                 titel = extras.getString(EXTRA_TITEL).orEmpty(),
                 autor = extras.getString(EXTRA_AUTOR),
-                dauer = inhalt.dauer,
+                dauer = achse.dauer,
                 kapitel = inhalt.kapitel,
                 fehler = fehler,
             )
@@ -177,6 +196,7 @@ class WiedergabeVerbindung(context: Context) {
     }
 
     private fun aktualisieren(c: MediaController) {
+        spielt.value = c.isPlaying
         val a = zeitachse
         _zustand.update {
             it.copy(

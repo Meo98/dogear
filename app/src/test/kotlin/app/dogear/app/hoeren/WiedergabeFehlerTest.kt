@@ -1,7 +1,11 @@
 package app.dogear.app.hoeren
 
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import org.junit.runner.RunWith
@@ -28,6 +32,31 @@ class WiedergabeFehlerTest {
         val e = PlaybackException("Quelle", ursache, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
         assertEquals("Anmeldung abgelaufen", fehlerText(e))
         assertTrue(anmeldungAbgelaufen(e))
+    }
+
+    @Test
+    fun spur401VonFremdemServerMeldetNichtAb() {
+        val ursache = HttpDataSource.InvalidResponseCodeException(
+            401, "Unauthorized", null, emptyMap(), spec, ByteArray(0),
+        )
+        val e = PlaybackException("Quelle", ursache, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+        assertTrue(sitzungAbgelaufen(e, "https://x.test"))
+        assertFalse(sitzungAbgelaufen(e, "https://anderer.test"))
+        assertFalse(sitzungAbgelaufen(e, null))
+    }
+
+    @Test
+    fun ladefehler401WirdNichtWiederholt() {
+        val politik = SpurLadeFehlerPolitik()
+        fun info(fehler: java.io.IOException) = LoadErrorHandlingPolicy.LoadErrorInfo(
+            LoadEventInfo(LoadEventInfo.getNewId(), spec, 0L), MediaLoadData(C.DATA_TYPE_MEDIA), fehler, 1,
+        )
+        val e401 = HttpDataSource.InvalidResponseCodeException(401, "Unauthorized", null, emptyMap(), spec, ByteArray(0))
+        assertEquals(C.TIME_UNSET, politik.getRetryDelayMsFor(info(e401)))
+        // Andere Fehler wiederholt der Player wie üblich.
+        val e503 = HttpDataSource.InvalidResponseCodeException(503, "Busy", null, emptyMap(), spec, ByteArray(0))
+        assertTrue(politik.getRetryDelayMsFor(info(e503)) != C.TIME_UNSET)
+        assertTrue(politik.getRetryDelayMsFor(info(IOException("weg"))) != C.TIME_UNSET)
     }
 
     @Test
