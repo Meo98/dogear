@@ -160,6 +160,7 @@ class ComicReaderViewModelTest {
         // ComicQuelle liefert offline den Inhalt aus dem Download; der Server wird dafür nicht gebraucht.
         val k = RuntimeEnvironment.getApplication()
         val db = Room.inMemoryDatabaseBuilder(k, DogearDb::class.java).allowMainThreadQueries().build()
+            .also { it.openHelper.writableDatabase }
         try {
             val ordner = File(k.filesDir, "downloads/b1").also { it.mkdirs() }
             val inhalt = ComicInhalt("b1", (0 until 12).map { ComicSeite(it, "$it.jpg") })

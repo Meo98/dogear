@@ -19,6 +19,8 @@ class DaosTest {
     private val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), DogearDb::class.java)
         .allowMainThreadQueries()
         .build()
+        // Room 2.6: DB auf dem Test-Thread öffnen, sonst kann close() gegen einen trägen Öffner verklemmen.
+        .also { it.openHelper.writableDatabase }
 
     @After
     fun zu() = db.close()

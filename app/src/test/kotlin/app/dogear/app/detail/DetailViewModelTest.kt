@@ -71,6 +71,8 @@ class DetailViewModelTest {
         Dispatchers.setMain(dispatcher)
         WorkManagerTestInitHelper.initializeTestWorkManager(kontext)
         db = Room.inMemoryDatabaseBuilder(kontext, DogearDb::class.java).allowMainThreadQueries().build()
+        // Room 2.6: DB auf dem Test-Thread öffnen, sonst kann close() gegen einen trägen Öffner verklemmen.
+        db.openHelper.writableDatabase
         ablage = DownloadAblage(kontext, db.downloads())
     }
 

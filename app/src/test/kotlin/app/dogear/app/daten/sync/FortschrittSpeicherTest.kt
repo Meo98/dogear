@@ -5,6 +5,9 @@ import app.dogear.app.daten.lokal.LokalerStand
 import app.dogear.app.daten.lokal.StandDao
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -23,6 +26,9 @@ private class FakeServer(private val uhr: () -> Long) : FortschrittServer {
     /** Lesen kehrt nie zurück (Server im Funkloch, TCP hängt). */
     var haengt = false
 
+    /** Setzen kehrt nie zurück (PUT hängt). */
+    var setzenHaengt = false
+
     /** Jedes Setzen wirft diesen Fehler. */
     var setzenWirft: ApiFehler? = null
 
@@ -36,6 +42,7 @@ private class FakeServer(private val uhr: () -> Long) : FortschrittServer {
     }
 
     override suspend fun fortschrittSetzen(id: String, f: FortschrittSetzen) {
+        if (setzenHaengt) kotlinx.coroutines.awaitCancellation()
         if (!erreichbar) throw ApiFehler.NichtErreichbar
         setzenWirft?.let { throw it }
         gesendet += id to f
@@ -70,6 +77,27 @@ class FortschrittSpeicherTest {
     @Test
     fun onlineGehtDirektAuchRueckwaerts() = runTest {
         serverStand(0.8)
+        speicher.schreiben("b1", FortschrittSetzen(0.2, null))
+        assertEquals(0.2, server.staende["b1"]!!.anteil)
+        assertFalse(zeile()!!.offen)
+    }
+
+    @Test
+    fun abgebrochenerPutLaesstNeuestenStandOffen() = runTest {
+        serverStand(0.1)
+        speicher.lesen("b1")
+        server.setzenHaengt = true
+        val lauf = launch { speicher.schreiben("b1", FortschrittSetzen(0.6, "neu")) }
+        advanceUntilIdle()
+        // Prozess stirbt bzw. Speichern wird abgebrochen, während der PUT hängt.
+        lauf.cancelAndJoin()
+        val z = assertNotNull(zeile())
+        assertTrue(z.offen)
+        assertEquals(0.6, z.alsFortschritt().anteil)
+        assertEquals("neu", z.alsFortschritt().locator)
+        // Vergleichen bleibt, wie es war: die nächste Speicherung geht wieder direkt.
+        assertFalse(z.vergleichen)
+        server.setzenHaengt = false
         speicher.schreiben("b1", FortschrittSetzen(0.2, null))
         assertEquals(0.2, server.staende["b1"]!!.anteil)
         assertFalse(zeile()!!.offen)

@@ -117,6 +117,21 @@ class ServerApiTest {
     }
 
     @Test
+    fun `gateway fehler werden nicht erreichbar`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        for (status in listOf(HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, HttpStatusCode.GatewayTimeout)) {
+            val api = ServerApi(neuerHttpClient(MockEngine { respond("", status) }), s)
+            assertFailsWith<ApiFehler.NichtErreichbar>("$status") { api.weiter() }
+            assertFailsWith<ApiFehler.NichtErreichbar>("$status") { api.dateiLaden("b1", java.io.ByteArrayOutputStream()) }
+        }
+        // 500 bleibt ein Server-Fehler.
+        val api = ServerApi(neuerHttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }), s)
+        assertFailsWith<ApiFehler.Server> { api.weiter() }
+        Unit
+    }
+
+    @Test
     fun `io fehler wird nicht erreichbar`() = runBlocking {
         val s = sitzung()
         s.speichern("https://x.test", "TOKEN", "leser")

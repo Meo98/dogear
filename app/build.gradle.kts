@@ -1,3 +1,5 @@
+import java.time.Duration
+
 import java.util.Properties
 
 plugins {
@@ -99,6 +101,11 @@ android {
 // Room-Schema wird eingecheckt (app/schemas), damit spätere Migrationen geprüft werden können.
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Ein hängender Test (z. B. verklemmte DB) bricht nach 15 Minuten ab, statt den Lauf endlos zu blockieren.
+tasks.withType<Test>().configureEach {
+    timeout.set(Duration.ofMinutes(15))
 }
 
 dependencies {

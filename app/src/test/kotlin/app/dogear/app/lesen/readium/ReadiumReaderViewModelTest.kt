@@ -206,6 +206,7 @@ class ReadiumReaderViewModelTest {
         val kontext = RuntimeEnvironment.getApplication()
         WorkManagerTestInitHelper.initializeTestWorkManager(kontext)
         val db = Room.inMemoryDatabaseBuilder(kontext, DogearDb::class.java).allowMainThreadQueries().build()
+            .also { it.openHelper.writableDatabase }
         val ordner = File(kontext.filesDir, "downloads/b1").also { it.mkdirs() }
         val datei = File(ordner, "buch.epub").also { it.writeText("kein EPUB") }
         var serverGefragt = false

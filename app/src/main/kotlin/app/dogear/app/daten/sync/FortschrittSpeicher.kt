@@ -55,12 +55,18 @@ class FortschrittSpeicher(
             val alt = holen(k, buchId)
             val zeit = uhr()
             if (alt?.vergleichen != true) {
+                // Lokal zuerst: hängt oder stirbt der PUT, liegt der neueste Stand schon offen da und wird
+                // später (mit Vergleich) nachgereicht. Vergleichen bleibt, wie es war.
+                staende.speichern(
+                    zusammenfuehren(alt, k, buchId, f, ausdruecklich, zeit, offen = true).copy(vergleichen = false),
+                )
                 try {
                     server.fortschrittSetzen(buchId, f)
                     staende.speichern(
                         zusammenfuehren(alt, k, buchId, f, ausdruecklich, zeit, offen = false).copy(ausdruecklichSeit = null),
                     )
                 } catch (e: ApiFehler) {
+                    // Server-Fehler: die Zeile bleibt offen (nächster Abgleich vergleicht), der Fehler geht weiter.
                     if (!netzOderAnmeldung(e)) throw e
                     staende.speichern(zusammenfuehren(alt, k, buchId, f, ausdruecklich, zeit, offen = true))
                     syncAnstossen()

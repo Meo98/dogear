@@ -30,6 +30,7 @@ import kotlin.test.assertNull
 class DownloadAblageTest {
     private val kontext = RuntimeEnvironment.getApplication()
     private val db = Room.inMemoryDatabaseBuilder(kontext, DogearDb::class.java).allowMainThreadQueries().build()
+        .also { it.openHelper.writableDatabase }
     private val ablage = DownloadAblage(kontext, db.downloads())
 
     private val detail = BuchDetail(BuchKurz("b1", "Titel", null, null, BuchFormat.EPUB, 1, null), null, null, null, 10)

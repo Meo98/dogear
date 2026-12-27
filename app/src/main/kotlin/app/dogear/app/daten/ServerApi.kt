@@ -214,6 +214,9 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
 
         /** Zeitlimit für Release-Suchen (OkHttp-Vorgabe wären 10 s). */
         const val LANGE_SUCHE = 150_000L
+
+        /** 502, 503, 504: Server hinter dem Proxy nicht erreichbar. */
+        val GATEWAY_FEHLER = 502..504
     }
 
     private fun HttpRequestBuilder.langeWarten() = timeout {
@@ -278,6 +281,9 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
 
     private suspend fun pruefen(antwort: HttpResponse): HttpResponse {
         if (antwort.status.value in 200..299) return antwort
+        // Gateway-Fehler: der Proxy (Tailscale) erreicht den Dogear-Server nicht – wie offline behandeln,
+        // damit Fortschritt lokal bleibt und Downloads es später nochmals versuchen.
+        if (antwort.status.value in GATEWAY_FEHLER) throw ApiFehler.NichtErreichbar
         val fehler = fehler(antwort)
         val vorhandenId = fehler?.buchId
         if (antwort.status == HttpStatusCode.Conflict && vorhandenId != null) throw ApiFehler.SchonVorhanden(vorhandenId)
