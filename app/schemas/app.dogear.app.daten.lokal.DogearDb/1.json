@@ -1,0 +1,139 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "f3ff5f625bc9cc32f498f4af00212b87",
+    "entities": [
+      {
+        "tableName": "stand",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`konto` TEXT NOT NULL, `buchId` TEXT NOT NULL, `fortschritt` TEXT NOT NULL, `zeit` INTEGER NOT NULL, `offen` INTEGER NOT NULL, `vergleichen` INTEGER NOT NULL, `ausdruecklichSeit` INTEGER, PRIMARY KEY(`konto`, `buchId`))",
+        "fields": [
+          {
+            "fieldPath": "konto",
+            "columnName": "konto",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "buchId",
+            "columnName": "buchId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fortschritt",
+            "columnName": "fortschritt",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "zeit",
+            "columnName": "zeit",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "offen",
+            "columnName": "offen",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "vergleichen",
+            "columnName": "vergleichen",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ausdruecklichSeit",
+            "columnName": "ausdruecklichSeit",
+            "affinity": "INTEGER",
+            "notNull": false
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "konto",
+            "buchId"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "download",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`buchId` TEXT NOT NULL, `titel` TEXT NOT NULL, `format` TEXT NOT NULL, `detail` TEXT NOT NULL, `zustand` TEXT NOT NULL, `anteil` REAL NOT NULL, `groesse` INTEGER NOT NULL, `fehler` TEXT, `erstellt` INTEGER NOT NULL, PRIMARY KEY(`buchId`))",
+        "fields": [
+          {
+            "fieldPath": "buchId",
+            "columnName": "buchId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "titel",
+            "columnName": "titel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "format",
+            "columnName": "format",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "detail",
+            "columnName": "detail",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "zustand",
+            "columnName": "zustand",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "anteil",
+            "columnName": "anteil",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "groesse",
+            "columnName": "groesse",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fehler",
+            "columnName": "fehler",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "erstellt",
+            "columnName": "erstellt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "buchId"
+          ]
+        },
+        "indices": [],
+        "foreignKeys": []
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f3ff5f625bc9cc32f498f4af00212b87')"
+    ]
+  }
+}

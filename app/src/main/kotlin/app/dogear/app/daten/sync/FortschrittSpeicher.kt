@@ -1,0 +1,174 @@
+package app.dogear.app.daten.sync
+
+import app.dogear.app.daten.ApiFehler
+import app.dogear.app.daten.lokal.LokalerStand
+import app.dogear.app.daten.lokal.StandDao
+import app.dogear.shared.DogearJson
+import app.dogear.shared.Fortschritt
+import app.dogear.shared.FortschrittSetzen
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+
+/** Die zwei Server-Aufrufe, die der Speicher braucht ([app.dogear.app.daten.ServerApi]). */
+interface FortschrittServer {
+    suspend fun fortschritt(id: String): Fortschritt?
+    suspend fun fortschrittSetzen(id: String, f: FortschrittSetzen)
+}
+
+/** Lese- und Schreibweg für Fortschritt, den Reader und Player benutzen. */
+interface FortschrittWeg {
+    suspend fun lesen(buchId: String): Fortschritt?
+    suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean = false)
+}
+
+/**
+ * Fortschritt mit lokaler Kopie: online geht jede Speicherung direkt an den Server (auch rückwärts);
+ * offline gesammelte Stände werden später nachgereicht und dabei mit dem Server verglichen
+ * ([syncEntscheid]). Zeilen gehören einem Konto und werden nie an ein anderes gesendet.
+ */
+class FortschrittSpeicher(
+    private val server: FortschrittServer,
+    private val staende: StandDao,
+    private val konto: suspend () -> String?,
+    private val uhr: () -> Long,
+    private val syncAnstossen: () -> Unit,
+) : FortschrittWeg {
+    private val sperren = ConcurrentHashMap<String, Mutex>()
+
+    private fun sperre(buchId: String): Mutex = sperren.computeIfAbsent(buchId) { Mutex() }
+
+    override suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean) {
+        val k = konto() ?: return
+        sperre(buchId).withLock {
+            val alt = staende.holen(k, buchId)
+            val zeit = uhr()
+            if (alt?.vergleichen != true) {
+                try {
+                    server.fortschrittSetzen(buchId, f)
+                    staende.speichern(
+                        zusammenfuehren(alt, k, buchId, f, ausdruecklich, zeit, offen = false).copy(ausdruecklichSeit = null),
+                    )
+                } catch (e: ApiFehler) {
+                    if (!netzOderAnmeldung(e)) throw e
+                    staende.speichern(zusammenfuehren(alt, k, buchId, f, ausdruecklich, zeit, offen = true))
+                    syncAnstossen()
+                }
+            } else {
+                staende.speichern(zusammenfuehren(alt, k, buchId, f, ausdruecklich, zeit, offen = true))
+                try {
+                    buchAbgleichen(k, buchId)
+                } catch (e: ApiFehler) {
+                    // Still: die Zeile bleibt offen, der Worker reicht sie nach.
+                    if (netzOderAnmeldung(e)) syncAnstossen()
+                }
+            }
+        }
+    }
+
+    override suspend fun lesen(buchId: String): Fortschritt? {
+        val k = konto() ?: return server.fortschritt(buchId)
+        return sperre(buchId).withLock {
+            try {
+                if (staende.holen(k, buchId)?.offen == true) buchAbgleichen(k, buchId)
+                val s = server.fortschritt(buchId)
+                // Neue Lesesitzung: ab jetzt wieder direkt schreiben.
+                uebernehmen(k, buchId, s, vergleichen = false)
+                s
+            } catch (e: ApiFehler) {
+                if (!netzOderAnmeldung(e)) throw e
+                staende.holen(k, buchId)?.alsFortschritt() ?: throw e
+            }
+        }
+    }
+
+    /**
+     * Server-Stand lokal ablegen (z. B. nach einem Download), damit das Buch offline startet.
+     * Ohne Server-Stand entsteht eine Zeile «Anfang». Offene Zeilen bleiben unangetastet.
+     */
+    suspend fun merken(buchId: String, server: Fortschritt?) {
+        val k = konto() ?: return
+        sperre(buchId).withLock { uebernehmen(k, buchId, server, vergleichen = null) }
+    }
+
+    /** Alle offenen Stände des aktuellen Kontos nachreichen. Wirft [ApiFehler.NichtErreichbar] weiter. */
+    suspend fun abgleichen() {
+        val k = konto() ?: return
+        for (zeile in staende.offene(k)) {
+            try {
+                sperre(zeile.buchId).withLock { buchAbgleichen(k, zeile.buchId) }
+            } catch (e: ApiFehler.AnmeldungAbgelaufen) {
+                return
+            } catch (e: ApiFehler.Server) {
+                // Dieses Buch bleibt offen; die anderen trotzdem nachreichen.
+            }
+        }
+    }
+
+    /** Abgleich eines Buchs; Aufrufer hält die Sperre. */
+    private suspend fun buchAbgleichen(k: String, buchId: String) {
+        val zeile = staende.holen(k, buchId) ?: return
+        if (!zeile.offen) return
+        val serverStand = server.fortschritt(buchId)
+        when (val e = syncEntscheid(zeile, serverStand)) {
+            SyncEntscheid.Senden -> {
+                val f = zeile.setzen()
+                senden(buchId, f)
+                staende.speichern(
+                    zeile.copy(fortschritt = json(f.copy(vonVorn = false)), offen = false, ausdruecklichSeit = null),
+                )
+            }
+            is SyncEntscheid.Verwerfen -> staende.speichern(
+                zeile.copy(
+                    fortschritt = json(alsSetzen(e.server)),
+                    zeit = e.server.aktualisiert,
+                    offen = false,
+                    ausdruecklichSeit = null,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Offline «Von vorn» und danach weitergelesen: zuerst zurücksetzen (nur so geht isFinished:false
+     * an ABS), dann die Position senden – sonst bliebe ein fertiges Buch fertig oder die Position fiele auf 0.
+     */
+    private suspend fun senden(buchId: String, f: FortschrittSetzen) {
+        val weitergelesen = f.anteil > 0.0 || (f.sekunden ?: 0.0) > 0.0 || f.locator != null
+        if (f.vonVorn && weitergelesen) {
+            server.fortschrittSetzen(
+                buchId,
+                FortschrittSetzen(0.0, null, sekunden = f.sekunden?.let { 0.0 }, dauer = f.dauer, vonVorn = true),
+            )
+            server.fortschrittSetzen(buchId, f.copy(vonVorn = false))
+        } else {
+            server.fortschrittSetzen(buchId, f)
+        }
+    }
+
+    /** [vergleichen] null = bestehenden Wert behalten. */
+    private suspend fun uebernehmen(k: String, buchId: String, s: Fortschritt?, vergleichen: Boolean?) {
+        val alt = staende.holen(k, buchId)
+        if (alt?.offen == true) return
+        val f = if (s != null) alsSetzen(s) else FortschrittSetzen(0.0, null, sekunden = 0.0)
+        staende.speichern(
+            LokalerStand(
+                konto = k,
+                buchId = buchId,
+                fortschritt = json(f),
+                zeit = s?.aktualisiert ?: 0L,
+                offen = false,
+                vergleichen = vergleichen ?: (alt?.vergleichen ?: false),
+                ausdruecklichSeit = null,
+            ),
+        )
+    }
+
+    private fun alsSetzen(s: Fortschritt) =
+        FortschrittSetzen(s.anteil, s.locator, fertig = if (s.fertig) true else null, sekunden = s.sekunden)
+
+    private fun json(f: FortschrittSetzen) = DogearJson.encodeToString(FortschrittSetzen.serializer(), f)
+
+    private fun netzOderAnmeldung(e: ApiFehler) =
+        e == ApiFehler.NichtErreichbar || e == ApiFehler.AnmeldungAbgelaufen
+}

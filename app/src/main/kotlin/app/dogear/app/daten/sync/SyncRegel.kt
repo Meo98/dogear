@@ -1,0 +1,84 @@
+package app.dogear.app.daten.sync
+
+import app.dogear.app.daten.lokal.LokalerStand
+import app.dogear.shared.DogearJson
+import app.dogear.shared.Fortschritt
+import app.dogear.shared.FortschrittSetzen
+
+/** Hörbuch: so viele Sekunden muss der lokale Stand voraus sein, um als «weiter» zu gelten. */
+private const val SEKUNDEN_SCHWELLE = 1.0
+
+/** E-Book/Comic: so viel Anteil muss der lokale Stand voraus sein. */
+private const val ANTEIL_SCHWELLE = 0.0001
+
+/**
+ * Ist der lokale Stand weiter als der Server-Stand? Fertig schlägt alles; Hörbücher vergleichen
+ * Sekunden (Server ohne Sekunden = 0), sonst zählt der Anteil.
+ */
+fun istWeiter(lokal: FortschrittSetzen, server: Fortschritt): Boolean {
+    val lokalFertig = lokal.fertig == true
+    if (lokalFertig && !server.fertig) return true
+    if (server.fertig && !lokalFertig) return false
+    val sekunden = lokal.sekunden
+    if (sekunden != null) return sekunden > (server.sekunden ?: 0.0) + SEKUNDEN_SCHWELLE
+    return lokal.anteil > server.anteil + ANTEIL_SCHWELLE
+}
+
+sealed interface SyncEntscheid {
+    data object Senden : SyncEntscheid
+
+    /** Lokaler Stand verliert; [server] wird lokal übernommen. */
+    data class Verwerfen(val server: Fortschritt) : SyncEntscheid
+}
+
+/**
+ * Entscheid für einen offline gesammelten Stand: senden, wenn der Server keinen Stand hat,
+ * wenn der lokale weiter ist oder wenn eine ausdrückliche Aktion jünger ist als der Server-Stand.
+ */
+fun syncEntscheid(lokal: LokalerStand, server: Fortschritt?): SyncEntscheid {
+    if (server == null) return SyncEntscheid.Senden
+    val seit = lokal.ausdruecklichSeit
+    if (seit != null && seit > server.aktualisiert) return SyncEntscheid.Senden
+    return if (istWeiter(lokal.setzen(), server)) SyncEntscheid.Senden else SyncEntscheid.Verwerfen(server)
+}
+
+/**
+ * Neue Speicherung in die bestehende Zeile einarbeiten. Solange [alt] offen ist, bleibt eine
+ * ausdrückliche Aktion (Zeit und «von vorn») erhalten: Weiterlesen nach «Von vorn» hebt sie nicht auf.
+ * Eine offene Zeile wird immer verglichen.
+ */
+fun zusammenfuehren(
+    alt: LokalerStand?,
+    konto: String,
+    buchId: String,
+    neu: FortschrittSetzen,
+    ausdruecklich: Boolean,
+    zeit: Long,
+    offen: Boolean,
+): LokalerStand {
+    val altOffen = alt?.offen == true
+    val vonVorn = neu.vonVorn || (altOffen && alt!!.setzen().vonVorn)
+    val seit = when {
+        ausdruecklich -> zeit
+        altOffen -> alt!!.ausdruecklichSeit
+        else -> null
+    }
+    return LokalerStand(
+        konto = konto,
+        buchId = buchId,
+        fortschritt = DogearJson.encodeToString(FortschrittSetzen.serializer(), neu.copy(vonVorn = vonVorn)),
+        zeit = zeit,
+        offen = offen,
+        vergleichen = offen || alt?.vergleichen == true,
+        ausdruecklichSeit = seit,
+    )
+}
+
+/** Gespeicherten Stand als [FortschrittSetzen] lesen. */
+fun LokalerStand.setzen(): FortschrittSetzen = DogearJson.decodeFromString(FortschrittSetzen.serializer(), fortschritt)
+
+/** Gespeicherten Stand als [Fortschritt] (für Offline-Lesen). */
+fun LokalerStand.alsFortschritt(): Fortschritt {
+    val f = setzen()
+    return Fortschritt(buchId, f.anteil, f.locator, f.fertig ?: false, aktualisiert = zeit, sekunden = f.sekunden)
+}

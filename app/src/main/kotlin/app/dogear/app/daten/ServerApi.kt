@@ -15,6 +15,7 @@ import app.dogear.shared.Fehler
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
 import app.dogear.shared.HoerbuchInhalt
+import app.dogear.app.daten.sync.FortschrittServer
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
@@ -63,7 +64,7 @@ fun neuerHttpClient(engine: HttpClientEngine? = null): HttpClient {
 }
 
 /** Dünner Client für die Dogear-API. Bei 401 wird die Sitzung beendet. */
-class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
+class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : FortschrittServer {
 
     /** Anmeldung vor bestehender Sitzung: URL kommt aus der Maske, 401 heisst falsche Zugangsdaten. */
     suspend fun anmelden(serverUrl: String, benutzer: String, passwort: String): AnmeldeAntwort {
@@ -86,12 +87,12 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
 
     suspend fun buch(id: String): BuchDetail = lesen(angemeldet("/api/buch/$id"))
 
-    suspend fun fortschritt(id: String): Fortschritt? {
+    override suspend fun fortschritt(id: String): Fortschritt? {
         val antwort = angemeldet("/api/buch/$id/fortschritt")
         return if (antwort.status == HttpStatusCode.NoContent) null else lesen(antwort)
     }
 
-    suspend fun fortschrittSetzen(id: String, f: FortschrittSetzen) {
+    override suspend fun fortschrittSetzen(id: String, f: FortschrittSetzen) {
         angemeldet("/api/buch/$id/fortschritt", methode = "PUT") {
             contentType(ContentType.Application.Json)
             setBody(f)

@@ -4,7 +4,7 @@ Dogear itself is licensed under the MIT license (see [LICENSE](LICENSE)). It is 
 on the libraries below. The licenses were taken from the Maven POM files of the exact
 versions in use (`gradle/libs.versions.toml` and their resolved runtime dependencies),
 not guessed. Test-only libraries (JUnit, kotlin-test, ktor-client-mock,
-ktor-server-test-host, kotlinx-coroutines-test, Robolectric) are not shipped and are listed at the
+ktor-server-test-host, kotlinx-coroutines-test, Robolectric, work-testing) are not shipped and are listed at the
 end for completeness.
 
 ## Shipped in the server (`nix build .#server`, `:server:installDist`)
@@ -58,7 +58,7 @@ reproduce this notice:
 
 | Library | Version | License | Link |
 | --- | --- | --- | --- |
-| AndroidX Core, Activity (Compose), Lifecycle (ViewModel/Runtime Compose, LiveData), Navigation Compose, DataStore Preferences, Fragment (incl. Fragment Compose), AppCompat, ConstraintLayout, RecyclerView, ViewPager, WebKit, Browser, Media, Media3 (ExoPlayer, Session, DataSource OkHttp, Common, Container, Database, DataSource, Decoder, Extractor), Legacy Support, ViewBinding and their small support modules, SavedState, Startup, Tracing, ProfileInstaller, Annotation, Collection, Emoji2, Autofill, CustomView, Interpolator, VersionedParcelable, Arch Core, Concurrent Futures, Graphics | see `gradle/libs.versions.toml` (Core 1.16.0, Activity 1.9.3, Lifecycle 2.9.0, Navigation 2.8.5, Fragment 1.8.7, Media3 1.9.5, DataStore 1.1.1) | Apache-2.0 | https://developer.android.com/jetpack/androidx |
+| AndroidX Core, Activity (Compose), Lifecycle (ViewModel/Runtime Compose, LiveData), Navigation Compose, DataStore Preferences, Fragment (incl. Fragment Compose), AppCompat, ConstraintLayout, RecyclerView, ViewPager, WebKit, Browser, Media, Media3 (ExoPlayer, Session, DataSource OkHttp, Common, Container, Database, DataSource, Decoder, Extractor), Legacy Support, ViewBinding and their small support modules, SavedState, Startup, Tracing, ProfileInstaller, Annotation, Collection, Emoji2, Autofill, CustomView, Interpolator, VersionedParcelable, Arch Core, Concurrent Futures, Graphics, Room (runtime, ktx, common), SQLite (sqlite, sqlite-framework), WorkManager (work-runtime, work-runtime-ktx) | see `gradle/libs.versions.toml` (Core 1.16.0, Activity 1.9.3, Lifecycle 2.9.0, Navigation 2.8.5, Fragment 1.8.7, Media3 1.9.5, DataStore 1.1.1, Room 2.6.1, SQLite 2.4.0, WorkManager 2.10.0) | Apache-2.0 | https://developer.android.com/jetpack/androidx |
 | Jetpack Compose (runtime, UI, foundation, animation, Material 3, Material Icons Core, ripple) via Compose BOM 2025.06.01 | UI 1.8.3, Material 3 1.3.2 | Apache-2.0 | https://developer.android.com/jetpack/compose |
 | Ktor client (core, OkHttp engine, content negotiation, kotlinx.serialization JSON) | 3.0.3 | Apache-2.0 | https://github.com/ktorio/ktor |
 | OkHttp (incl. okhttp-sse) | 4.12.0 | Apache-2.0 | https://square.github.io/okhttp/ |
@@ -137,3 +137,4 @@ their licenses; see the link above for the full list.
 | ktor-client-mock, ktor-server-test-host | 3.0.3 | Apache-2.0 |
 | kotlinx-coroutines-test | 1.9.0 | Apache-2.0 |
 | Robolectric | 4.14.1 | MIT |
+| AndroidX WorkManager Testing (work-testing) | 2.10.0 | Apache-2.0 |
