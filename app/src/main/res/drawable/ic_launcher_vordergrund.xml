@@ -3,11 +3,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Aufgeschlagenes Buch, zwei Seiten -->
+    <!-- Eselsohr: Buchseite mit umgeknickter Ecke oben rechts (alles innerhalb der 66-dp-Schutzzone) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M30,38 Q42,34 54,40 L54,74 Q42,68 30,72 Z" />
+        android:pathData="M40,32 L58,32 L70,44 L70,74 Q70,76 68,76 L40,76 Q38,76 38,74 L38,34 Q38,32 40,32 Z" />
+    <!-- Umgeknickte Ecke (Rückseite des Blatts) -->
     <path
-        android:fillColor="#E4EFE9"
-        android:pathData="M54,40 Q66,34 78,38 L78,72 Q66,68 54,74 Z" />
+        android:fillColor="#9CC4AE"
+        android:pathData="M58,32 L58,42.5 Q58,44 59.5,44 L70,44 Z" />
+    <!-- Textzeilen -->
+    <path
+        android:fillColor="#C4DCCF"
+        android:pathData="M44,51 L64,51 L64,53 L44,53 Z M44,57 L64,57 L64,59 L44,59 Z M44,63 L64,63 L64,65 L44,65 Z M44,69 L56,69 L56,71 L44,71 Z" />
 </vector>

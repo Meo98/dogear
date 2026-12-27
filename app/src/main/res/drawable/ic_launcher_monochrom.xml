@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Themen-Icon (eine Farbe): Seite und umgeknickte Ecke, durch einen Spalt getrennt -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M40,32 L56.5,32 L56.5,45.5 L70,45.5 L70,74 Q70,76 68,76 L40,76 Q38,76 38,74 L38,34 Q38,32 40,32 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M58,32 L58,42.5 Q58,44 59.5,44 L70,44 Z" />
+</vector>
