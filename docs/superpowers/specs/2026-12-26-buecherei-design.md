@@ -203,6 +203,7 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
 5. App: Offline-Downloads + Sync.
 6. Web-Oberfläche mit allen Funktionen, inklusive Readium-Web und Prüfung der genauen Position.
 7. Verwaltung in Dogear (siehe unten).
+8. KI-Vorlesen (siehe unten).
 
 ## Verwaltung in Dogear (Wunsch des Betreibers, 2026-12-27)
 
@@ -216,6 +217,22 @@ Ziel: Für alltägliche Pflege muss niemand mehr die Audiobookshelf-Oberfläche 
 - Ausweichweg, wo eine Funktion nicht übertragbar ist: ein Knopf öffnet Audiobookshelf direkt an
   der passenden Stelle (z. B. die Seite genau dieses Buchs). Auf dem Handy die ABS-App per
   Deep-Link, falls installiert, sonst die ABS-Weboberfläche.
+
+## KI-Vorlesen (Wunsch des Betreibers, 2026-12-27)
+
+Ziel: Bücher ohne Hörbuch lassen sich als natürlich klingendes Hörbuch anhören – Figuren mit eigenen
+Stimmen, Sachbücher lebendig erzählt, nicht elektronisch oder eintönig.
+
+- Ein von Menschen gesprochenes Hörbuch hat immer Vorrang; KI-Vorlesen wird nur angeboten, wenn
+  kein Hörbuch zum Buch vorhanden ist, und ist überall als «KI-Stimme» gekennzeichnet.
+- Umsetzung als eigener Dienst auf meo mit der RTX-GPU: wandelt ein EPUB im Hintergrund in ein
+  Hörbuch um (Kapitel, Erzählstimme, nach Möglichkeit Figurenstimmen); das Ergebnis landet als
+  normales Hörbuch in Audiobookshelf, damit Dogear-Player, Fortschritt und Offline unverändert gehen.
+- Dogear: Knopf «Mit KI-Stimme vorlesen lassen» auf der Detailseite eines Buchs ohne Hörbuch,
+  Stand der Umwandlung wie bei «Meine Anfragen».
+- Vor dem Bauen frisch recherchieren: TTS-Modelle mit gutem Deutsch und offener Lizenz
+  (z. B. Chatterbox, XTTS-v2-Lizenz beachten, Kokoro, Piper), fertige Werkzeuge (ebook2audiobook),
+  Sprecherzuordnung für Figuren (z. B. lokale KI), GPU-Bedarf und Dauer pro Buch.
 
 ## Dem Builder überlassen
 
