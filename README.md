@@ -13,9 +13,11 @@ server behind it.
 
 *[Deutsch](README.de.md)*
 
-> **Status: Part 1 done: server + reading on the phone (EPUB, PDF, CBR/CBZ).**
-> Sign-in, library, reading progress and the three readers work. Audiobooks,
-> search and requests, offline downloads and a web interface come in later parts.
+> **Status: Part 2 done: audiobooks (player with chapters, speed, sleep timer).**
+> Part 1 (server + reading on the phone: EPUB, PDF, CBR/CBZ) is done too. Sign-in,
+> library, reading progress, the three readers and audiobook playback work. Search
+> and requests, offline downloads and a web interface come in later parts. The
+> debug build installs as "Dogear Debug" next to the release app.
 > Design: [spec](docs/superpowers/specs/2026-12-26-buecherei-design.md), implementation:
 > [plan for part 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md).
 

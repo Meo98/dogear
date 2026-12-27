@@ -13,10 +13,11 @@ und nur mit dem eigenen Server dahinter.
 
 *[English](README.md)*
 
-> **Stand: Teil 1 fertig: Server + Lesen am Handy (EPUB, PDF, CBR/CBZ).**
-> Anmeldung, Bibliothek, Lesefortschritt und die drei Leseansichten laufen. Hörbücher,
+> **Stand: Teil 2 fertig: Hörbücher (Player mit Kapiteln, Tempo, Schlaftimer).**
+> Teil 1 (Server + Lesen am Handy: EPUB, PDF, CBR/CBZ) ist ebenfalls fertig. Anmeldung,
+> Bibliothek, Lesefortschritt, die drei Leseansichten und die Hörbuch-Wiedergabe laufen.
 > Suche und Anfragen, Offline-Downloads und eine Web-Oberfläche folgen in späteren
-> Teilen. Entwurf: [Spec](docs/superpowers/specs/2026-12-26-buecherei-design.md),
+> Teilen. Der Debug-Build läuft als «Dogear Debug» neben der Release-App. Entwurf: [Spec](docs/superpowers/specs/2026-12-26-buecherei-design.md),
 > Umsetzung: [Plan Teil 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md).
 
 ## Aufbau
