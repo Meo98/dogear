@@ -153,6 +153,19 @@ fun Application.dogear(abs: AbsClient, einst: Einstellungen) {
                     call.response.header(HttpHeaders.CacheControl, "max-age=31536000, immutable")
                     call.respondBytes(bytes, ContentType.Image.JPEG)
                 }
+                get("/hoerbuch") {
+                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    call.respond(abs.hoerbuch(token, call.parameters["id"]!!))
+                }
+                get("/spur/{index}") {
+                    val index = call.parameters["index"]?.toIntOrNull()?.takeIf { it >= 0 }
+                        ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültiger Spur-Index"))
+                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val range = call.request.header(HttpHeaders.Range)
+                    abs.spur(token, call.parameters["id"]!!, index, range) { antwort ->
+                        call.durchreichen(antwort)
+                    }
+                }
                 get("/fortschritt") {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
                     val f = abs.fortschritt(token, call.parameters["id"]!!)

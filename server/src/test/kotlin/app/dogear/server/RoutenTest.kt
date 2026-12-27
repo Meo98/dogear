@@ -171,6 +171,69 @@ class RoutenTest {
     }
 
     @Test
+    fun hoerbuchLiefertInhalt() = mitAbs({ antwort("item-hoerbuch-expanded.json") }) {
+        val r = client.get("/api/buch/li_hoerbuch/hoerbuch") { bearerAuth("TEST-TOKEN") }
+        assertEquals(HttpStatusCode.OK, r.status)
+        val h = DogearJson.decodeFromString(app.dogear.shared.HoerbuchInhalt.serializer(), r.bodyAsText())
+        assertEquals(3, h.spuren.size)
+        assertEquals(4, h.kapitel.size)
+    }
+
+    @Test
+    fun hoerbuchOhneToken401() = mitAbs(standardAbs) {
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/buch/li_hoerbuch/hoerbuch").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/buch/li_hoerbuch/spur/0").status)
+    }
+
+    @Test
+    fun spurRangeWirdDurchgereicht() {
+        var range: String? = null
+        val inhalt = ByteArray(10) { it.toByte() }
+        mitAbs({ req ->
+            if (req.url.encodedPath == "/api/items/li_hoerbuch") antwort("item-hoerbuch-expanded.json")
+            else {
+                range = req.headers[HttpHeaders.Range]
+                respond(
+                    inhalt, HttpStatusCode.PartialContent,
+                    headersOf(
+                        HttpHeaders.ContentType to listOf("audio/mpeg"),
+                        HttpHeaders.ContentRange to listOf("bytes 0-9/19200000"),
+                        HttpHeaders.AcceptRanges to listOf("bytes"),
+                        HttpHeaders.ContentLength to listOf("10"),
+                    ),
+                )
+            }
+        }) {
+            val r = client.get("/api/buch/li_hoerbuch/spur/0") {
+                bearerAuth("TEST-TOKEN")
+                header(HttpHeaders.Range, "bytes=0-9")
+            }
+            assertEquals(HttpStatusCode.PartialContent, r.status)
+            assertEquals("bytes=0-9", range)
+            assertEquals("bytes 0-9/19200000", r.headers[HttpHeaders.ContentRange])
+            assertEquals("bytes", r.headers[HttpHeaders.AcceptRanges])
+            assertEquals("audio/mpeg", r.headers[HttpHeaders.ContentType])
+            assertContentEquals(inhalt, r.bodyAsBytes())
+        }
+    }
+
+    @Test
+    fun spurIndexAusserhalb404() = mitAbs({ antwort("item-hoerbuch-expanded.json") }) {
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/buch/li_hoerbuch/spur/3") { bearerAuth("TEST-TOKEN") }.status)
+    }
+
+    @Test
+    fun spurUngueltigerIndexUndIdGibt400() {
+        var absAnfragen = 0
+        mitAbs({ absAnfragen++; respond("", HttpStatusCode.OK) }) {
+            for (pfad in listOf("/api/buch/li_hoerbuch/spur/-1", "/api/buch/li_hoerbuch/spur/x", "/api/buch/a.b/spur/0", "/api/buch/a.b/hoerbuch")) {
+                assertEquals(HttpStatusCode.BadRequest, client.get(pfad) { bearerAuth("TEST-TOKEN") }.status, pfad)
+            }
+            assertEquals(0, absAnfragen)
+        }
+    }
+
+    @Test
     fun fortschrittGet404Wird204() = mitAbs({ respond("", HttpStatusCode.NotFound) }) {
         assertEquals(HttpStatusCode.NoContent, client.get("/api/buch/x/fortschritt") { bearerAuth("TEST-TOKEN") }.status)
     }

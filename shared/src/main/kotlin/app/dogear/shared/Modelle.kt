@@ -52,6 +52,8 @@ data class Fortschritt(
     val locator: String?,
     val fertig: Boolean,
     val aktualisiert: Long,
+    /** Hörbuch: Abspielposition in Sekunden (ABS `currentTime`); sonst null. */
+    val sekunden: Double? = null,
 )
 
 @Serializable
@@ -63,6 +65,10 @@ data class FortschrittSetzen(
      * isFinished:false einen fertigen Eintrag auf progress 0 und finishedAt null zurück.
      */
     val fertig: Boolean? = null,
+    /** Hörbuch: Abspielposition in Sekunden; gesetzt = Audio-Fortschritt (E-Book-Felder entfallen). */
+    val sekunden: Double? = null,
+    /** Hörbuch: Gesamtdauer in Sekunden. */
+    val dauer: Double? = null,
 )
 
 @Serializable
@@ -76,6 +82,22 @@ data class ComicSeite(val index: Int, val name: String)
 
 @Serializable
 data class ComicInhalt(val buchId: String, val seiten: List<ComicSeite>)
+
+/** Kapitel eines Hörbuchs; Zeiten in Sekunden ab Buchanfang. */
+@Serializable
+data class Kapitel(val index: Int, val titel: String, val start: Double, val ende: Double)
+
+/** Eine Audiodatei; `index` = Position in der Spurliste (0-basiert), `start` = Offset im Gesamtbuch. */
+@Serializable
+data class Spur(val index: Int, val start: Double, val dauer: Double, val mime: String)
+
+@Serializable
+data class HoerbuchInhalt(
+    val buchId: String,
+    val dauer: Double,
+    val kapitel: List<Kapitel>,
+    val spuren: List<Spur>,
+)
 
 @Serializable
 data class Fehler(val meldung: String)

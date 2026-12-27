@@ -16,6 +16,16 @@ class ModelleTest {
     }
 
     @Test
+    fun fortschrittSetzenAltKompatibel() {
+        val f = DogearJson.decodeFromString(
+            FortschrittSetzen.serializer(), """{"anteil":0.4,"locator":null}""",
+        )
+        assertNull(f.sekunden)
+        assertNull(f.dauer)
+        assertNull(f.fertig)
+    }
+
+    @Test
     fun buchKurzRundreise() {
         val buch = BuchKurz("b1", "Titel", null, "Reihe", BuchFormat.EPUB, 1700000000000L, null)
         val json = DogearJson.encodeToString(BuchKurz.serializer(), buch)
