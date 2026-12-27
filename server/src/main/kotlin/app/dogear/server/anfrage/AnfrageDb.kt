@@ -14,12 +14,33 @@ import java.sql.DriverManager
 import java.sql.ResultSet
 import java.sql.Types
 
+/** Warum eine Anfrage nicht (automatisch) in der Bibliothek landete. */
+enum class Ursache {
+    /** Shelfmark meldet Fehler oder Abbruch; «Nochmals» kann helfen. */
+    SHELFMARK_FEHLER,
+
+    /** Aufgabe fehlt in Shelfmark (entfernt, aus der Historie gefallen); nicht wiederholbar. */
+    VERSCHWUNDEN,
+
+    /** Download fertig, aber 24 h kein passender ABS-Eintrag gefunden. */
+    NICHT_ZUGEORDNET,
+}
+
+/** Hinweis bei [Ursache.NICHT_ZUGEORDNET]: das Buch ist da, nur die Zuordnung fehlt. */
+const val NICHT_ZUGEORDNET_MELDUNG = "Nicht automatisch gefunden – bitte in der Bibliothek suchen"
+
+private val LINK = Regex("https?://\\S+")
+
+/** Entfernt URLs (Indexer-Adressen, API-Schlüssel) aus Shelfmark-Meldungen. */
+fun ohneLinks(text: String): String = LINK.replace(text, "[Link entfernt]")
+
 /** Eine Zeile mit den Feldern, die nur der Server braucht (Besitzer, Shelfmark-Aufgabe). */
 data class AnfrageZeile(
     val anfrage: Anfrage,
     val benutzer: String,
     val shelfmarkId: String?,
     val aktualisiert: Long,
+    val ursache: Ursache? = null,
 )
 
 /**
@@ -56,7 +77,38 @@ class AnfrageDb(pfad: Path) : Closeable {
                 """.trimIndent(),
             )
             st.execute("CREATE INDEX IF NOT EXISTS anfrage_benutzer ON anfrage(benutzer)")
-            st.execute("PRAGMA user_version = 1")
+            val version = st.executeQuery("PRAGMA user_version").use { rs -> rs.getInt(1) }
+            if (version < 2) migrierenAuf2(st)
+        }
+    }
+
+    /**
+     * Version 2: Spalte `ursache`. Alte Fehlschläge bekommen ihre Ursache aus der Meldung;
+     * «Nicht in der Bibliothek gefunden» war kein Fehlschlag und wird «fertig» mit Hinweis.
+     */
+    private fun migrierenAuf2(st: java.sql.Statement) {
+        val spalten = st.executeQuery("PRAGMA table_info(anfrage)").use { rs ->
+            buildList { while (rs.next()) add(rs.getString("name")) }
+        }
+        verbindung.autoCommit = false
+        try {
+            if ("ursache" !in spalten) st.execute("ALTER TABLE anfrage ADD COLUMN ursache TEXT")
+            st.execute(
+                "UPDATE anfrage SET stand = 'FERTIG', ursache = 'NICHT_ZUGEORDNET', meldung = '$NICHT_ZUGEORDNET_MELDUNG' " +
+                    "WHERE stand = 'FEHLGESCHLAGEN' AND meldung = 'Nicht in der Bibliothek gefunden'",
+            )
+            st.execute(
+                "UPDATE anfrage SET ursache = 'VERSCHWUNDEN' " +
+                    "WHERE stand = 'FEHLGESCHLAGEN' AND meldung = 'In Shelfmark nicht mehr gefunden'",
+            )
+            st.execute("UPDATE anfrage SET ursache = 'SHELFMARK_FEHLER' WHERE stand = 'FEHLGESCHLAGEN' AND ursache IS NULL")
+            st.execute("PRAGMA user_version = 2")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
         }
     }
 
@@ -90,6 +142,33 @@ class AnfrageDb(pfad: Path) : Closeable {
         return Anfrage(id, quelleId, titel, autoren, art, AnfrageStand.WARTET, null, null, null, jetzt)
     }
 
+    /**
+     * Legt die Anfrage an, ausser [benutzer] hat schon eine offene mit derselben Shelfmark-Aufgabe
+     * (Doppeltipp, zweiter Versuch nach Zeitüberschreitung): dann diese.
+     */
+    @Synchronized
+    fun anlegenFallsNeu(
+        benutzer: String,
+        quelleId: String,
+        titel: String,
+        autoren: List<String>,
+        art: Art,
+        shelfmarkId: String,
+        jetzt: Long = System.currentTimeMillis(),
+    ): Anfrage = offeneMitAufgabe(benutzer, shelfmarkId) ?: anlegen(benutzer, quelleId, titel, autoren, art, shelfmarkId, jetzt)
+
+    /** Offene (wartend, ladend, fertig und noch verfolgt) Anfrage von [benutzer] zu [shelfmarkId]. */
+    @Synchronized
+    fun offeneMitAufgabe(benutzer: String, shelfmarkId: String): Anfrage? =
+        abfragen(
+            """
+            SELECT * FROM anfrage
+            WHERE benutzer = ? AND shelfmark_id = ? AND stand IN ('WARTET', 'LAEDT', 'FERTIG') AND ursache IS NULL
+            ORDER BY id DESC
+            """.trimIndent(),
+            benutzer, shelfmarkId,
+        ).firstOrNull()?.anfrage
+
     /** Alle Anfragen des Benutzers, neueste zuerst. */
     @Synchronized
     fun fuerBenutzer(benutzer: String): List<Anfrage> =
@@ -115,7 +194,7 @@ class AnfrageDb(pfad: Path) : Closeable {
         abfragen(
             """
             SELECT * FROM anfrage
-            WHERE stand IN ('WARTET', 'LAEDT') OR (stand = 'FERTIG' AND aktualisiert >= ?)
+            WHERE stand IN ('WARTET', 'LAEDT') OR (stand = 'FERTIG' AND ursache IS NULL AND aktualisiert >= ?)
             ORDER BY id
             """.trimIndent(),
             seit,
@@ -124,7 +203,7 @@ class AnfrageDb(pfad: Path) : Closeable {
     /** Fertige Anfragen ohne ABS-Treffer, die vor [grenze] fertig wurden (Suche aufgeben). */
     @Synchronized
     fun fertigeVor(grenze: Long): List<AnfrageZeile> =
-        abfragen("SELECT * FROM anfrage WHERE stand = 'FERTIG' AND aktualisiert < ? ORDER BY id", grenze)
+        abfragen("SELECT * FROM anfrage WHERE stand = 'FERTIG' AND ursache IS NULL AND aktualisiert < ? ORDER BY id", grenze)
 
     @Synchronized
     fun aktualisieren(
@@ -134,15 +213,17 @@ class AnfrageDb(pfad: Path) : Closeable {
         meldung: String?,
         buchId: String?,
         jetzt: Long = System.currentTimeMillis(),
+        ursache: Ursache? = null,
     ) {
-        val sql = "UPDATE anfrage SET stand = ?, fortschritt = ?, meldung = ?, buch_id = ?, aktualisiert = ? WHERE id = ?"
+        val sql = "UPDATE anfrage SET stand = ?, fortschritt = ?, meldung = ?, buch_id = ?, aktualisiert = ?, ursache = ? WHERE id = ?"
         verbindung.prepareStatement(sql).use { ps ->
             ps.setString(1, stand.name)
             if (fortschritt == null) ps.setNull(2, Types.REAL) else ps.setDouble(2, fortschritt)
-            ps.setString(3, meldung)
+            ps.setString(3, meldung?.let(::ohneLinks))
             ps.setString(4, buchId)
             ps.setLong(5, jetzt)
-            ps.setLong(6, id)
+            ps.setString(6, ursache?.name)
+            ps.setLong(7, id)
             ps.executeUpdate()
         }
     }
@@ -164,6 +245,9 @@ class AnfrageDb(pfad: Path) : Closeable {
 
     private fun ResultSet.zeile(): AnfrageZeile {
         val fortschritt = getDouble("fortschritt").takeUnless { wasNull() }
+        val stand = AnfrageStand.valueOf(getString("stand"))
+        val ursache = getString("ursache")?.let { u -> Ursache.entries.firstOrNull { it.name == u } }
+        val shelfmarkId = getString("shelfmark_id")
         return AnfrageZeile(
             anfrage = Anfrage(
                 id = getLong("id"),
@@ -171,15 +255,18 @@ class AnfrageDb(pfad: Path) : Closeable {
                 titel = getString("titel"),
                 autoren = DogearJson.decodeFromString(autorenListe, getString("autoren_json")),
                 art = Art.valueOf(getString("art")),
-                stand = AnfrageStand.valueOf(getString("stand")),
+                stand = stand,
                 fortschritt = fortschritt,
-                meldung = getString("meldung"),
+                // Auch ältere Zeilen: keine Indexer-URLs nach aussen.
+                meldung = getString("meldung")?.let(::ohneLinks),
                 buchId = getString("buch_id"),
                 erstellt = getLong("erstellt"),
+                nochmalsMoeglich = stand == AnfrageStand.FEHLGESCHLAGEN && ursache == Ursache.SHELFMARK_FEHLER && shelfmarkId != null,
             ),
             benutzer = getString("benutzer"),
-            shelfmarkId = getString("shelfmark_id"),
+            shelfmarkId = shelfmarkId,
             aktualisiert = getLong("aktualisiert"),
+            ursache = ursache,
         )
     }
 }

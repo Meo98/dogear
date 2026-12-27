@@ -6,6 +6,7 @@ import java.nio.file.Files
 import java.sql.DriverManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -54,13 +55,13 @@ class AnfrageDbTest {
         AnfrageDb(pfad).close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
             c.createStatement().use { st ->
-                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(1, rs.getInt(1)) }
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(2, rs.getInt(1)) }
                 val spalten = st.executeQuery("PRAGMA table_info(anfrage)").use { rs ->
                     buildList { while (rs.next()) add(rs.getString("name")) }
                 }
                 assertEquals(
                     listOf("id", "benutzer", "quelle_id", "titel", "autoren_json", "art", "stand", "fortschritt",
-                        "meldung", "shelfmark_id", "buch_id", "erstellt", "aktualisiert"),
+                        "meldung", "shelfmark_id", "buch_id", "erstellt", "aktualisiert", "ursache"),
                     spalten,
                 )
             }
@@ -81,6 +82,96 @@ class AnfrageDbTest {
         db.aktualisieren(kaputt.id, AnfrageStand.FEHLGESCHLAGEN, null, "kaputt", null, jetzt = 500)
         // Fertige nur, wenn sie nach `seit` fertig wurden; Wartende immer.
         assertEquals(listOf(wartet.id, fertigNeu.id), db.offene(seit = 200).map { it.anfrage.id })
+        db.close()
+    }
+
+    @Test
+    fun nochmalsNurBeiShelfmarkFehler() {
+        val db = AnfrageDb(pfad)
+        val fehler = db.anlegen("u", "p:1", "A", emptyList(), Art.BUCH, "t1")
+        val weg = db.anlegen("u", "p:2", "B", emptyList(), Art.BUCH, "t2")
+        val ohneAufgabe = db.anlegen("u", "p:3", "C", emptyList(), Art.BUCH, null)
+        db.aktualisieren(fehler.id, AnfrageStand.FEHLGESCHLAGEN, null, "kaputt", null, ursache = Ursache.SHELFMARK_FEHLER)
+        db.aktualisieren(weg.id, AnfrageStand.FEHLGESCHLAGEN, null, "weg", null, ursache = Ursache.VERSCHWUNDEN)
+        db.aktualisieren(ohneAufgabe.id, AnfrageStand.FEHLGESCHLAGEN, null, "kaputt", null, ursache = Ursache.SHELFMARK_FEHLER)
+        assertTrue(db.eigene("u", fehler.id)!!.nochmalsMoeglich)
+        assertFalse(db.eigene("u", weg.id)!!.nochmalsMoeglich)
+        assertFalse(db.eigene("u", ohneAufgabe.id)!!.nochmalsMoeglich)
+        assertEquals(Ursache.VERSCHWUNDEN, db.eigeneZeile("u", weg.id)!!.ursache)
+        // Zurück auf «wartet»: Ursache weg.
+        db.aktualisieren(fehler.id, AnfrageStand.WARTET, null, null, null)
+        assertNull(db.eigeneZeile("u", fehler.id)!!.ursache)
+        assertFalse(db.eigene("u", fehler.id)!!.nochmalsMoeglich)
+        db.close()
+    }
+
+    @Test
+    fun migrationVonVersion1() {
+        // Datenbank im Stand von Teil 3 vor dem Review (user_version 1, ohne Spalte ursache).
+        Files.createDirectories(pfad.parent)
+        DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
+            c.createStatement().use { st ->
+                st.execute(
+                    """
+                    CREATE TABLE anfrage (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT, benutzer TEXT NOT NULL, quelle_id TEXT NOT NULL,
+                        titel TEXT NOT NULL, autoren_json TEXT NOT NULL, art TEXT NOT NULL, stand TEXT NOT NULL,
+                        fortschritt REAL, meldung TEXT, shelfmark_id TEXT, buch_id TEXT,
+                        erstellt INTEGER NOT NULL, aktualisiert INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                st.execute("PRAGMA user_version = 1")
+                for ((meldung, stand) in listOf(
+                    "No book files found" to "FEHLGESCHLAGEN",
+                    "In Shelfmark nicht mehr gefunden" to "FEHLGESCHLAGEN",
+                    "Nicht in der Bibliothek gefunden" to "FEHLGESCHLAGEN",
+                    null to "WARTET",
+                )) {
+                    st.execute(
+                        "INSERT INTO anfrage (benutzer, quelle_id, titel, autoren_json, art, stand, meldung, shelfmark_id, erstellt, aktualisiert) " +
+                            "VALUES ('u', 'p:1', 'A', '[]', 'BUCH', '$stand', ${meldung?.let { "'$it'" } ?: "NULL"}, 't', 0, 0)",
+                    )
+                }
+            }
+        }
+        val db = AnfrageDb(pfad)
+        val zeilen = (1L..4L).map { db.eigeneZeile("u", it)!! }
+        assertEquals(listOf(Ursache.SHELFMARK_FEHLER, Ursache.VERSCHWUNDEN, Ursache.NICHT_ZUGEORDNET, null), zeilen.map { it.ursache })
+        assertEquals(listOf(true, false, false, false), zeilen.map { it.anfrage.nochmalsMoeglich })
+        // «Nicht in der Bibliothek gefunden» war kein Fehlschlag: jetzt fertig mit Hinweis.
+        assertEquals(AnfrageStand.FERTIG, zeilen[2].anfrage.stand)
+        assertEquals(NICHT_ZUGEORDNET_MELDUNG, zeilen[2].anfrage.meldung)
+        db.close()
+        DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
+            c.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(2, rs.getInt(1)) } }
+        }
+    }
+
+    @Test
+    fun meldungOhneLinks() {
+        val db = AnfrageDb(pfad)
+        val a = db.anlegen("u", "p:1", "A", emptyList(), Art.BUCH, "t1")
+        db.aktualisieren(a.id, AnfrageStand.FEHLGESCHLAGEN, null, "Fehler bei https://indexer.test/api?apikey=GEHEIM, bitte prüfen", null)
+        assertEquals("Fehler bei [Link entfernt] bitte prüfen", db.eigene("u", a.id)!!.meldung)
+        assertEquals("ok", ohneLinks("ok"))
+        assertEquals("a [Link entfernt] b [Link entfernt]", ohneLinks("a http://x.test/1 b https://y.test"))
+        db.close()
+    }
+
+    @Test
+    fun offeneMitAufgabeFindetNurOffeneEigene() {
+        val db = AnfrageDb(pfad)
+        val a = db.anlegen("u", "p:1", "A", emptyList(), Art.BUCH, "t1")
+        assertEquals(a.id, db.offeneMitAufgabe("u", "t1")?.id)
+        assertNull(db.offeneMitAufgabe("andere", "t1"))
+        assertNull(db.offeneMitAufgabe("u", "t2"))
+        db.aktualisieren(a.id, AnfrageStand.FEHLGESCHLAGEN, null, "kaputt", null, ursache = Ursache.SHELFMARK_FEHLER)
+        assertNull(db.offeneMitAufgabe("u", "t1"))
+        // anlegenFallsNeu: dieselbe offene Aufgabe gibt die vorhandene Zeile zurück.
+        val b = db.anlegenFallsNeu("u", "p:1", "A", emptyList(), Art.BUCH, "t3")
+        assertEquals(b, db.anlegenFallsNeu("u", "p:1", "A", emptyList(), Art.BUCH, "t3"))
+        assertEquals(2, db.fuerBenutzer("u").size)
         db.close()
     }
 }

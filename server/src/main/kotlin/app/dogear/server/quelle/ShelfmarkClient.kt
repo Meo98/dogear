@@ -27,6 +27,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /** Shelfmark nicht erreichbar oder Fehlerantwort; `status` ist der HTTP-Status (null = keine Antwort). */
 class ShelfmarkFehler(val status: Int?, meldung: String, ursache: Throwable? = null) : Exception(meldung, ursache)
@@ -35,6 +39,9 @@ class ShelfmarkFehler(val status: Int?, meldung: String, ursache: Throwable? = n
 private val QUELLE_ID = Regex("([A-Za-z0-9_-]+):([^\\s]+)")
 
 fun gueltigeQuelleId(quelleId: String): Boolean = QUELLE_ID.matches(quelleId)
+
+/** So lange gelten gemerkte Angebote fürs Anfordern. */
+const val ANGEBOTE_MS = 10L * 60 * 1000
 
 /** Shelfmark meldet so, dass dasselbe Release schon in der Warteschlange steht (queue_release). */
 private const val SCHON_IN_WARTESCHLANGE = "already in the download queue"
@@ -55,8 +62,23 @@ fun bestesAngebot(angebote: List<Angebot>, art: Art): Angebot? {
     return passend.firstOrNull()
 }
 
-/** Spricht mit Shelfmark (auf meo ohne Anmeldung, nur lokal). Wählt nie Quellen und ändert keine Einstellungen. */
-class ShelfmarkClient(basisUrl: String, private val http: HttpClient) {
+/** Ein gewähltes Angebot samt rohem Release; [aufgabeId] = Shelfmark-`source_id` (bleibt im Server). */
+class Auswahl internal constructor(
+    val angebot: Angebot,
+    val aufgabeId: String,
+    internal val buch: SmBuch?,
+    internal val roh: JsonObject,
+)
+
+/**
+ * Spricht mit Shelfmark (auf meo ohne Anmeldung, nur lokal). Wählt nie Quellen und ändert keine Einstellungen.
+ * [uhr] nur für Tests (Ablauf der gemerkten Angebote).
+ */
+class ShelfmarkClient(
+    basisUrl: String,
+    private val http: HttpClient,
+    private val uhr: () -> Long = System::currentTimeMillis,
+) {
 
     companion object {
         /** Release-Suchen dauern teils lange (Indexer); Verbindungsaufbau dagegen kurz. */
@@ -76,11 +98,25 @@ class ShelfmarkClient(basisUrl: String, private val http: HttpClient) {
     /** Cover-Pfade aus der Suche; nach aussen gehen nur IDs (siehe [CoverRegister]). */
     private val cover = CoverRegister()
 
+    /** Release-Liste eines Funds, wie sie [angebote] zuletzt geliefert hat. */
+    private class Releases(val liste: List<Auswahl>, val zeit: Long)
+
+    /**
+     * Zuletzt gelieferte Releases je `quelleId|art`, [ANGEBOTE_MS] lang: Anfordern nimmt das gewählte
+     * Angebot von hier statt die (langsame) Release-Suche zu wiederholen.
+     */
+    private val gemerkt = object : LinkedHashMap<String, Releases>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Releases>) = size > 200
+    }
+
+    /** Schlüssel für undurchsichtige Angebots-IDs (HMAC über `source_id`, wie [CoverRegister]). */
+    private val idSchluessel = ByteArray(32).also { SecureRandom().nextBytes(it) }
+
     suspend fun suche(text: String): List<Fund> = shelfmark {
         http.get("$basis/api/metadata/search") {
             parameter("query", text)
             parameter("limit", 20)
-        }.geprueft().body<SmSuche>().books.map { b ->
+        }.geprueft().body<SmSuche>().books.distinctBy { "${it.provider}:${it.provider_id}" }.map { b ->
             Fund(
                 quelleId = "${b.provider}:${b.provider_id}",
                 titel = b.title,
@@ -92,26 +128,28 @@ class ShelfmarkClient(basisUrl: String, private val http: HttpClient) {
         }
     }
 
+    /** Angebote frisch aus Shelfmark; gemerkt für ein anschliessendes Anfordern. */
     suspend fun angebote(quelleId: String, art: Art): List<Angebot> =
-        releases(quelleId, art).second.map { it.first }
+        releases(quelleId, art).liste.map { it.angebot }
 
     /**
-     * Löst den Download des gewünschten (oder nach [bestesAngebot] gewählten) Angebots aus.
-     * null = kein passendes Angebot. Shelfmark vergibt `source_id` als Aufgaben-ID.
+     * Wählt das gewünschte (undurchsichtige [angebotId]) oder nach [bestesAngebot] beste Angebot.
+     * Nimmt die gemerkten Releases; nur ohne Treffer dort wird neu gesucht. null = kein passendes Angebot.
      */
-    suspend fun herunterladen(quelleId: String, art: Art, angebotId: String?): Bestellung? {
-        val (buch, liste) = releases(quelleId, art)
-        val gewaehlt = if (angebotId != null) {
-            liste.firstOrNull { it.first.angebotId == angebotId }
-        } else {
-            bestesAngebot(liste.map { it.first }, art)?.let { b -> liste.first { it.first === b } }
-        } ?: return null
-        val (angebot, roh) = gewaehlt
+    suspend fun waehlen(quelleId: String, art: Art, angebotId: String?): Auswahl? {
+        gemerkte(quelleId, art)?.let { r -> auswahl(r, art, angebotId)?.let { return it } }
+        return auswahl(releases(quelleId, art), art, angebotId)
+    }
+
+    /** Löst den Download der [auswahl] aus. Shelfmark vergibt `source_id` als Aufgaben-ID. */
+    suspend fun bestellen(auswahl: Auswahl): Bestellung {
+        val buch = auswahl.buch
+        val art = auswahl.angebot.art
         val autoren = buch?.authors.orEmpty()
-        val titel = buch?.title ?: angebot.titel
+        val titel = buch?.title ?: auswahl.angebot.titel
         // Wie buildReleaseDownloadPayload im Shelfmark-Frontend: Release unverändert, dazu die Buchdaten.
         val nutzlast = buildJsonObject {
-            for ((k, v) in roh) put(k, v)
+            for ((k, v) in auswahl.roh) put(k, v)
             put("title", JsonPrimitive(titel))
             put("author", JsonPrimitive(autoren.joinToString(", ")))
             put("content_type", JsonPrimitive(art.inhaltstyp()))
@@ -132,8 +170,12 @@ class ShelfmarkClient(basisUrl: String, private val http: HttpClient) {
             // Ein anderes Konto hat dasselbe Release schon angefordert: dieselbe Aufgabe mitverfolgen.
             if (e.message?.contains(SCHON_IN_WARTESCHLANGE) != true) throw e
         }
-        return Bestellung(aufgabeId = angebot.angebotId, titel = titel, autoren = autoren)
+        return Bestellung(aufgabeId = auswahl.aufgabeId, titel = titel, autoren = autoren)
     }
+
+    /** [waehlen] und [bestellen] in einem; null = kein passendes Angebot. */
+    suspend fun herunterladen(quelleId: String, art: Art, angebotId: String?): Bestellung? =
+        waehlen(quelleId, art, angebotId)?.let { bestellen(it) }
 
     /** Alle Aufgaben aus Warteschlange und Download-Historie. */
     suspend fun aktivitaet(): List<ShelfmarkAufgabe> = shelfmark {
@@ -166,8 +208,34 @@ class ShelfmarkClient(basisUrl: String, private val http: HttpClient) {
         }
     }
 
-    /** Releases samt Buchdaten; jedes Angebot mit seinem rohen JSON für den Download. */
-    private suspend fun releases(quelleId: String, art: Art): Pair<SmBuch?, List<Pair<Angebot, JsonObject>>> {
+    private fun auswahl(r: Releases, art: Art, angebotId: String?): Auswahl? =
+        if (angebotId != null) {
+            r.liste.firstOrNull { it.angebot.angebotId == angebotId }
+        } else {
+            bestesAngebot(r.liste.map { it.angebot }, art)?.let { b -> r.liste.first { it.angebot === b } }
+        }
+
+    private fun schluessel(quelleId: String, art: Art) = "$quelleId|${art.name}"
+
+    @Synchronized
+    private fun gemerkte(quelleId: String, art: Art): Releases? {
+        val r = gemerkt[schluessel(quelleId, art)] ?: return null
+        return r.takeIf { uhr() - it.zeit < ANGEBOTE_MS }
+    }
+
+    @Synchronized
+    private fun merken(quelleId: String, art: Art, r: Releases) {
+        gemerkt[schluessel(quelleId, art)] = r
+    }
+
+    /** Undurchsichtige, pro Prozess stabile ID zu einer Shelfmark-`source_id`. */
+    private fun undurchsichtig(sourceId: String): String {
+        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(idSchluessel, "HmacSHA256")) }
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(sourceId.toByteArray()).copyOf(18))
+    }
+
+    /** Releases samt Buchdaten frisch aus Shelfmark (und gemerkt); jedes Angebot mit seinem rohen JSON. */
+    private suspend fun releases(quelleId: String, art: Art): Releases {
         val treffer = requireNotNull(QUELLE_ID.matchEntire(quelleId)) { "Ungültige quelleId" }
         val (provider, buchId) = treffer.destructured
         val antwort = shelfmark {
@@ -177,18 +245,21 @@ class ShelfmarkClient(basisUrl: String, private val http: HttpClient) {
                 parameter("content_type", art.inhaltstyp())
             }.geprueft().body<SmReleases>()
         }
-        val liste = antwort.releases.map { roh ->
-            val r = DogearJson.decodeFromJsonElement(SmRelease.serializer(), roh)
-            Angebot(
-                angebotId = r.source_id,
-                format = formatVon(r),
-                groesse = r.size_bytes,
-                quelle = r.source,
-                art = if (r.content_type?.lowercase() == "audiobook") Art.HOERBUCH else Art.BUCH,
-                titel = r.title,
-            ) to roh
-        }
-        return antwort.book to liste
+        val liste = antwort.releases
+            .map { roh -> DogearJson.decodeFromJsonElement(SmRelease.serializer(), roh) to roh }
+            .distinctBy { (r, _) -> r.source_id }
+            .map { (r, roh) ->
+                val angebot = Angebot(
+                    angebotId = undurchsichtig(r.source_id),
+                    format = formatVon(r),
+                    groesse = r.size_bytes,
+                    quelle = r.source,
+                    art = if (r.content_type?.lowercase() == "audiobook") Art.HOERBUCH else Art.BUCH,
+                    titel = r.title,
+                )
+                Auswahl(angebot, r.source_id, antwort.book, roh)
+            }
+        return Releases(liste, uhr()).also { merken(quelleId, art, it) }
     }
 
     /** `format`, sonst `extra.formats`, sonst aus dem Titel; klein geschrieben. */

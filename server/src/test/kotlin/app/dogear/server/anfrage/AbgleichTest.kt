@@ -122,6 +122,7 @@ class AbgleichTest {
         assertEquals(AnfrageStand.FEHLGESCHLAGEN, neu.stand)
         assertEquals("No book files found in download", neu.meldung)
         assertNull(neu.fortschritt)
+        assertTrue(neu.nochmalsMoeglich)
         db.close()
     }
 
@@ -182,11 +183,13 @@ class AbgleichTest {
         val neu = db.eigene("u", a.id)!!
         assertEquals(AnfrageStand.FEHLGESCHLAGEN, neu.stand)
         assertEquals("In Shelfmark nicht mehr gefunden", neu.meldung)
+        // Die Aufgabe ist weg: Shelfmark kann sie nicht wiederholen.
+        assertEquals(false, neu.nochmalsMoeglich)
         db.close()
     }
 
     @Test
-    fun fertigOhneTrefferWirdNach24hFehlgeschlagen() = runTest {
+    fun fertigOhneTrefferBleibtNach24hFertigMitHinweis() = runTest {
         val db = AnfrageDb(pfad)
         // Erneute Anfrage eines längst fertigen Releases: ABS-Eintrag ist älter als die Anfrage.
         val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", listOf("Franz Kafka"), Art.HOERBUCH, fertig, jetzt = 9_000_000)
@@ -196,9 +199,17 @@ class AbgleichTest {
         assertEquals(AnfrageStand.FERTIG, db.eigene("u", a.id)!!.stand)
         jetzt += Abgleich.SUCHDAUER_MS + 1
         abgleich.einmal()
-        val neu = db.eigene("u", a.id)!!
-        assertEquals(AnfrageStand.FEHLGESCHLAGEN, neu.stand)
-        assertEquals("Nicht in der Bibliothek gefunden", neu.meldung)
+        val neu = db.eigeneZeile("u", a.id)!!
+        // Der Download ist fertig; nur die Zuordnung fehlt. Kein Fehlschlag, kein «Nochmals».
+        assertEquals(AnfrageStand.FERTIG, neu.anfrage.stand)
+        assertEquals("Nicht automatisch gefunden – bitte in der Bibliothek suchen", neu.anfrage.meldung)
+        assertEquals(false, neu.anfrage.nochmalsMoeglich)
+        assertEquals(Ursache.NICHT_ZUGEORDNET, neu.ursache)
+        // Wird nicht mehr verfolgt und später nicht nochmals angefasst.
+        assertEquals(emptyList(), db.offene(seit = 0).map { it.anfrage.id })
+        jetzt += Abgleich.SUCHDAUER_MS + 1
+        abgleich.einmal()
+        assertEquals(neu.aktualisiert, db.eigeneZeile("u", a.id)!!.aktualisiert)
         db.close()
     }
 
@@ -226,5 +237,22 @@ class AbgleichTest {
     fun titelNormalisiert() {
         assertEquals("die verwandlung", normalisiert("Die_Verwandlung!"))
         assertEquals("kafka s process", normalisiert("  Kafka's — Process. "))
+    }
+
+    @Test
+    fun shelfmarkMeldungOhneLinks() = runTest {
+        val db = AnfrageDb(pfad)
+        val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, fehler, jetzt = 4_000_000)
+        val sm = shelfmark {
+            respond(
+                """{"status":{"error":{"$fehler":{"id":"$fehler","progress":0,"status_message":"Indexer https://indexer.test/api?apikey=GEHEIM antwortet nicht"}}}}""",
+                HttpStatusCode.OK, json,
+            )
+        }
+        val abgleich = Abgleich(db, sm, abs(), adminToken = null, uhr = { 4_100_000 })
+        abgleich.einmal()
+        val neu = db.eigeneZeile("u", a.id)!!
+        assertEquals("Indexer [Link entfernt] antwortet nicht", neu.anfrage.meldung)
+        db.close()
     }
 }

@@ -121,7 +121,10 @@ data class Fund(
     val beschreibung: String?,
 )
 
-/** Ein konkretes Angebot (Release) zu einem Fund; `format` klein geschrieben, z. B. "epub". */
+/**
+ * Ein konkretes Angebot (Release) zu einem Fund; `format` klein geschrieben, z. B. "epub".
+ * `angebotId` ist eine undurchsichtige Server-ID (keine Indexer-Interna).
+ */
 @Serializable
 data class Angebot(
     val angebotId: String,
@@ -135,7 +138,10 @@ data class Angebot(
 @Serializable
 enum class AnfrageStand { WARTET, LAEDT, FERTIG, IN_BIBLIOTHEK, FEHLGESCHLAGEN }
 
-/** Eine Anfrage eines Kontos; `fortschritt` 0..1 während des Ladens, `buchId` sobald in ABS. */
+/**
+ * Eine Anfrage eines Kontos; `fortschritt` 0..1 während des Ladens, `buchId` sobald in ABS.
+ * `nochmalsMoeglich`: Shelfmark kann den fehlgeschlagenen Download wiederholen (sonst kein «Nochmals»).
+ */
 @Serializable
 data class Anfrage(
     val id: Long,
@@ -148,6 +154,7 @@ data class Anfrage(
     val meldung: String?,
     val buchId: String?,
     val erstellt: Long,
+    val nochmalsMoeglich: Boolean = false,
 )
 
 /** Antwort der Suche: zuerst die eigene Bibliothek, dann die Quellen; Hinweis, wenn diese ausfallen. */

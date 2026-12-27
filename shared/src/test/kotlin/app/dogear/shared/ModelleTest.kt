@@ -42,4 +42,13 @@ class ModelleTest {
         assertEquals(Art.HOERBUCH, a.art)
         assertNull(a.angebotId)
     }
+
+    @Test
+    fun anfrageOhneNochmalsFeldAltKompatibel() {
+        val a = DogearJson.decodeFromString(
+            Anfrage.serializer(),
+            """{"id":1,"quelleId":"q:1","titel":"A","autoren":[],"art":"BUCH","stand":"FEHLGESCHLAGEN","fortschritt":null,"meldung":null,"buchId":null,"erstellt":1}""",
+        )
+        assertEquals(false, a.nochmalsMoeglich)
+    }
 }

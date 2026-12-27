@@ -75,6 +75,7 @@ internal val SERVER_VERSION: String =
     Einstellungen::class.java.getResource("version.txt")?.readText()?.trim() ?: "unbekannt"
 
 private const val QUELLEN_WEG = "Quellen gerade nicht erreichbar"
+private const val ANFRAGEN_WEG = "Anfragen gerade nicht verfügbar"
 
 /** ABS-Benutzer je Token, kurz gecacht (ein `/api/me` statt eines pro Aufruf). */
 private class IchCache(private val abs: AbsClient, private val dauerMs: Long = 5 * 60_000) {
@@ -95,8 +96,9 @@ fun Application.dogear(
     abs: AbsClient,
     einst: Einstellungen,
     shelfmark: ShelfmarkClient,
-    anfragen: AnfrageDb,
-    abgleich: Abgleich,
+    /** null = Datenbank liess sich nicht öffnen: Lesen und Hören laufen, Anfragen antworten 503. */
+    anfragenDb: AnfrageDb?,
+    abgleich: Abgleich?,
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val ichCache = IchCache(abs)
@@ -173,9 +175,11 @@ fun Application.dogear(
                             null
                         }
                     }
-                    val gesucht = normalisiert(q)
-                    val bibliothek = if (gesucht.isEmpty()) emptyList() else abs.buecher(token).filter { b ->
-                        normalisiert(listOfNotNull(b.titel, b.autor, b.reihe).joinToString(" ")).contains(gesucht)
+                    // Jedes Wort muss vorkommen, Reihenfolge egal («kafka process» findet «Der Process»).
+                    val woerter = normalisiert(q).split(' ').filter { it.isNotEmpty() }
+                    val bibliothek = if (woerter.isEmpty()) emptyList() else abs.buecher(token).filter { b ->
+                        val text = normalisiert(listOfNotNull(b.titel, b.autor, b.reihe).joinToString(" "))
+                        woerter.all { text.contains(it) }
                     }
                     val funde = quellen.await()
                     Suchergebnis(bibliothek, funde.orEmpty(), if (funde == null) QUELLEN_WEG else null)
@@ -208,26 +212,33 @@ fun Application.dogear(
             route("/anfragen") {
                 post {
                     val token = call.token() ?: return@post call.nichtAngemeldet()
+                    val anfragen = anfragenDb ?: return@post call.anfragenWeg()
                     val a = call.receive<AnfordernAnfrage>()
                     if (!gueltigeQuelleId(a.quelleId)) {
                         return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige quelleId"))
                     }
                     val ich = ichCache.von(token)
-                    val b = shelfmark.herunterladen(a.quelleId, a.art, a.angebotId)
+                    val auswahl = shelfmark.waehlen(a.quelleId, a.art, a.angebotId)
                         ?: return@post call.respond(HttpStatusCode.NotFound, Fehler("Kein passendes Angebot gefunden"))
+                    // Schon offen angefordert (Doppeltipp, Wiederholung nach Zeitüberschreitung): dieselbe Anfrage.
+                    withContext(Dispatchers.IO) { anfragen.offeneMitAufgabe(ich.id, auswahl.aufgabeId) }
+                        ?.let { return@post call.respond(it) }
+                    val b = shelfmark.bestellen(auswahl)
                     val anfrage = withContext(Dispatchers.IO) {
-                        anfragen.anlegen(ich.id, a.quelleId, b.titel, b.autoren, a.art, b.aufgabeId)
+                        anfragen.anlegenFallsNeu(ich.id, a.quelleId, b.titel, b.autoren, a.art, b.aufgabeId)
                     }
                     call.respond(anfrage)
                 }
                 get {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val anfragen = anfragenDb ?: return@get call.anfragenWeg()
                     val ich = ichCache.von(token)
-                    abgleich.zuordnenFuer(ich.id, token)
+                    abgleich?.zuordnenFuer(ich.id, token)
                     call.respond(withContext(Dispatchers.IO) { anfragen.fuerBenutzer(ich.id) })
                 }
                 post("/{id}/nochmals") {
                     val token = call.token() ?: return@post call.nichtAngemeldet()
+                    val anfragen = anfragenDb ?: return@post call.anfragenWeg()
                     val id = call.parameters["id"]?.toLongOrNull()
                         ?: return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige Anfrage-ID"))
                     val ich = ichCache.von(token)
@@ -235,10 +246,16 @@ fun Application.dogear(
                     val zeile = withContext(Dispatchers.IO) { anfragen.eigeneZeile(ich.id, id) }
                         ?: return@post call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
                     val aufgabe = zeile.shelfmarkId
-                    if (zeile.anfrage.stand != AnfrageStand.FEHLGESCHLAGEN || aufgabe == null) {
-                        return@post call.respond(HttpStatusCode.Conflict, Fehler("Nur fehlgeschlagene Anfragen lassen sich wiederholen"))
+                    if (!zeile.anfrage.nochmalsMoeglich || aufgabe == null) {
+                        return@post call.respond(HttpStatusCode.Conflict, Fehler(NICHT_WIEDERHOLBAR))
                     }
-                    shelfmark.nochmals(aufgabe)
+                    try {
+                        shelfmark.nochmals(aufgabe)
+                    } catch (e: ShelfmarkFehler) {
+                        // Shelfmark lehnt ab (nicht wiederholbar, nicht mehr vorhanden): kein Ausfall, sondern ein Zustand.
+                        if (e.status !in setOf(403, 404, 409)) throw e
+                        return@post call.respond(HttpStatusCode.Conflict, Fehler(NICHT_WIEDERHOLBAR))
+                    }
                     val neu = withContext(Dispatchers.IO) {
                         anfragen.aktualisieren(id, AnfrageStand.WARTET, null, null, null)
                         anfragen.eigene(ich.id, id)
@@ -337,6 +354,11 @@ private fun ApplicationCall.token(): String? =
     request.header(HttpHeaders.Authorization)
         ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
         ?.substring(7)?.trim()?.takeIf { it.isNotEmpty() }
+
+private const val NICHT_WIEDERHOLBAR = "Dieser Download lässt sich nicht wiederholen"
+
+private suspend fun ApplicationCall.anfragenWeg() =
+    respond(HttpStatusCode.ServiceUnavailable, Fehler(ANFRAGEN_WEG))
 
 private suspend fun ApplicationCall.nichtAngemeldet() =
     respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))

@@ -100,9 +100,15 @@ class Abgleich(
     }
 
     private suspend fun durchgang() {
-        // Nach 24 h ohne ABS-Treffer aufgeben (z. B. erneut angefordertes, längst fertiges Release).
+        // Nach 24 h ohne ABS-Treffer nicht mehr suchen (z. B. erneut angefordertes, längst fertiges Release).
+        // Der Download selbst hat geklappt: «fertig» mit Hinweis, kein Fehlschlag.
         for (z in io { db.fertigeVor(uhr() - SUCHDAUER_MS) }) {
-            io { db.aktualisieren(z.anfrage.id, AnfrageStand.FEHLGESCHLAGEN, null, "Nicht in der Bibliothek gefunden", null, uhr()) }
+            io {
+                db.aktualisieren(
+                    z.anfrage.id, AnfrageStand.FERTIG, null, NICHT_ZUGEORDNET_MELDUNG, null, uhr(),
+                    ursache = Ursache.NICHT_ZUGEORDNET,
+                )
+            }
         }
         val offene = io { db.offene(uhr() - SUCHDAUER_MS) }
         if (offene.isEmpty()) return
@@ -123,14 +129,20 @@ class Abgleich(
                 if (aufgabe == null) {
                     // Nur bei gelesener Aktivität: aus der Ansicht entfernt oder aus der Historie gefallen.
                     if (uhr() - z.aktualisiert > VERSCHWUNDEN_MS) {
-                        io { db.aktualisieren(z.anfrage.id, AnfrageStand.FEHLGESCHLAGEN, null, "In Shelfmark nicht mehr gefunden", null, uhr()) }
+                        io {
+                            db.aktualisieren(
+                                z.anfrage.id, AnfrageStand.FEHLGESCHLAGEN, null, "In Shelfmark nicht mehr gefunden", null, uhr(),
+                                ursache = Ursache.VERSCHWUNDEN,
+                            )
+                        }
                     }
                     continue
                 }
                 val (stand, fortschritt, meldung) = abbilden(aufgabe)
                 val a = z.anfrage
                 if (stand != a.stand || fortschritt != a.fortschritt || meldung != a.meldung) {
-                    io { db.aktualisieren(a.id, stand, fortschritt, meldung, null, uhr()) }
+                    val ursache = if (stand == AnfrageStand.FEHLGESCHLAGEN) Ursache.SHELFMARK_FEHLER else null
+                    io { db.aktualisieren(a.id, stand, fortschritt, meldung, null, uhr(), ursache) }
                     if (stand == AnfrageStand.FERTIG) neuFertig = true
                 }
             }
@@ -151,12 +163,12 @@ class Abgleich(
 
     private data class Abbild(val stand: AnfrageStand, val fortschritt: Double?, val meldung: String?)
 
-    /** Shelfmark-Eimer → Stand; Fortschritt 0..100 → 0..1. */
+    /** Shelfmark-Eimer → Stand; Fortschritt 0..100 → 0..1; Meldungen ohne URLs (wie gespeichert). */
     private fun abbilden(a: ShelfmarkAufgabe): Abbild = when (a.status) {
         "downloading" -> Abbild(AnfrageStand.LAEDT, a.fortschritt?.let { (it / 100).coerceIn(0.0, 1.0) }, null)
         "complete" -> Abbild(AnfrageStand.FERTIG, null, null)
-        "error" -> Abbild(AnfrageStand.FEHLGESCHLAGEN, null, a.meldung ?: "Download fehlgeschlagen")
-        "cancelled" -> Abbild(AnfrageStand.FEHLGESCHLAGEN, null, a.meldung ?: "Download abgebrochen")
+        "error" -> Abbild(AnfrageStand.FEHLGESCHLAGEN, null, a.meldung?.let(::ohneLinks) ?: "Download fehlgeschlagen")
+        "cancelled" -> Abbild(AnfrageStand.FEHLGESCHLAGEN, null, a.meldung?.let(::ohneLinks) ?: "Download abgebrochen")
         else -> Abbild(AnfrageStand.WARTET, null, null) // queued, resolving, locating
     }
 

@@ -33,8 +33,10 @@ class ShelfmarkClientTest {
     private fun MockRequestHandleScope.antwort(name: String): HttpResponseData =
         respond(fixture(name), HttpStatusCode.OK, json)
 
-    private fun client(handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData) =
-        ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(handler)))
+    private fun client(
+        uhr: () -> Long = System::currentTimeMillis,
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+    ) = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(handler)), uhr)
 
     @Test
     fun sucheAusFixture() = runTest {
@@ -77,7 +79,9 @@ class ShelfmarkClientTest {
         val buch = sm.angebote("hardcover:1001", Art.BUCH)
         assertEquals(4, buch.size)
         val epub = buch[2]
-        assertEquals("1:https://indexer.test/details/a3", epub.angebotId)
+        // Undurchsichtige ID: keine Indexer-URL nach aussen.
+        assertTrue(COVER_ID.matches(epub.angebotId), epub.angebotId)
+        assertFalse(epub.angebotId.contains("indexer"), epub.angebotId)
         assertEquals("epub", epub.format) // aus dem Titel erkannt
         assertEquals(3286000L, epub.groesse)
         assertEquals("prowlarr", epub.quelle)
@@ -151,16 +155,65 @@ class ShelfmarkClientTest {
     @Test
     fun herunterladenMitAngebotId() = runTest {
         var sourceId = ""
+        var releasesAufrufe = 0
         val sm = client { req ->
-            if (req.url.encodedPath == "/api/releases") antwort("angebote-buch.json")
+            if (req.url.encodedPath == "/api/releases") { releasesAufrufe++; antwort("angebote-buch.json") }
             else {
                 sourceId = Json.parseToJsonElement(String(req.body.toByteArray())).jsonObject["source_id"]!!.jsonPrimitive.content
                 antwort("download.json")
             }
         }
-        assertEquals("1:https://indexer.test/details/a2", sm.herunterladen("hardcover:1001", Art.BUCH, "1:https://indexer.test/details/a2")?.aufgabeId)
+        val pdf = sm.angebote("hardcover:1001", Art.BUCH)[1]
+        assertEquals("1:https://indexer.test/details/a2", sm.herunterladen("hardcover:1001", Art.BUCH, pdf.angebotId)?.aufgabeId)
         assertEquals("1:https://indexer.test/details/a2", sourceId)
+        // Das gewählte Angebot kommt aus dem Speicher: kein zweiter Release-Abruf.
+        assertEquals(1, releasesAufrufe)
+        // Rohe Indexer-IDs nimmt der Server nicht an.
+        assertNull(sm.herunterladen("hardcover:1001", Art.BUCH, "1:https://indexer.test/details/a2"))
         assertNull(sm.herunterladen("hardcover:1001", Art.BUCH, "gibt-es-nicht"))
+    }
+
+    @Test
+    fun angeboteNachZehnMinutenNeuGesucht() = runTest {
+        var jetzt = 0L
+        var releasesAufrufe = 0
+        val sm = client(uhr = { jetzt }) { req ->
+            if (req.url.encodedPath == "/api/releases") {
+                releasesAufrufe++
+                antwort(if (req.url.parameters["content_type"] == "audiobook") "angebote-hoerbuch.json" else "angebote-buch.json")
+            } else antwort("download.json")
+        }
+        val id = sm.angebote("hardcover:1001", Art.BUCH)[2].angebotId
+        jetzt = 9 * 60_000L
+        assertEquals("1:https://indexer.test/details/a3", sm.herunterladen("hardcover:1001", Art.BUCH, id)?.aufgabeId)
+        assertEquals(1, releasesAufrufe)
+        // Art gehört zum Schlüssel: Hörbuch-Angebote kommen nicht aus dem Buch-Speicher.
+        assertNull(sm.herunterladen("hardcover:1001", Art.HOERBUCH, id))
+        assertEquals(2, releasesAufrufe)
+        // Abgelaufen: neu suchen, dieselbe ID findet dasselbe Angebot.
+        jetzt = 21 * 60_000L
+        assertEquals("1:https://indexer.test/details/a3", sm.herunterladen("hardcover:1001", Art.BUCH, id)?.aufgabeId)
+        assertEquals(3, releasesAufrufe)
+    }
+
+    @Test
+    fun doppelteFundeUndAngeboteEinmal() = runTest {
+        val sm = client { req ->
+            if (req.url.encodedPath == "/api/metadata/search") {
+                respond(
+                    """{"books":[{"provider":"hardcover","provider_id":"1","title":"A"},{"provider":"hardcover","provider_id":"1","title":"A"},{"provider":"hardcover","provider_id":"2","title":"B"}]}""",
+                    HttpStatusCode.OK, json,
+                )
+            } else {
+                respond(
+                    """{"releases":[{"source":"prowlarr","source_id":"x"},{"source":"prowlarr","source_id":"x"},{"source":"prowlarr","source_id":"y"}]}""",
+                    HttpStatusCode.OK, json,
+                )
+            }
+        }
+        assertEquals(listOf("hardcover:1", "hardcover:2"), sm.suche("a").map { it.quelleId })
+        assertEquals(2, sm.angebote("hardcover:1", Art.BUCH).map { it.angebotId }.distinct().size)
+        assertEquals(2, sm.angebote("hardcover:2", Art.BUCH).size)
     }
 
     @Test
