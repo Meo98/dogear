@@ -118,8 +118,11 @@ internal class VerbindungsBefehle(
     val extrasErlaubt: Boolean,
 )
 
-/** Für [Zugang.FREMD]: Weiter/Zurück und Vor/Zurück springen über [HoerSpieler] ±30 s, nie ganze Dateien. */
-private val FREMDE_SPIELER_BEFEHLE = Player.Commands.Builder().addAll(
+/**
+ * Für [Zugang.FREMD]: Weiter/Zurück und Vor/Zurück springen über [HoerSpieler] ±30 s, nie ganze Dateien.
+ * Funktion statt Konstante: Player.Commands braucht Android-Klassen, diese Datei laden aber auch reine JVM-Tests.
+ */
+private fun fremdeSpielerBefehle(): Player.Commands = Player.Commands.Builder().addAll(
     Player.COMMAND_PLAY_PAUSE,
     Player.COMMAND_PREPARE,
     Player.COMMAND_STOP,
@@ -154,7 +157,7 @@ internal fun verbindungsBefehle(z: Zugang): VerbindungsBefehle = when (z) {
     // Fremde: nur die Liste oben, keine Session-Befehle (auch keine AKTION_*), keine Extras.
     Zugang.FREMD -> VerbindungsBefehle(
         sitzung = SessionCommands.EMPTY,
-        spieler = FREMDE_SPIELER_BEFEHLE,
+        spieler = fremdeSpielerBefehle(),
         extrasErlaubt = false,
     )
 }
