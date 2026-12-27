@@ -19,11 +19,12 @@ class SchlaftimerTest {
         val lautstaerken = mutableListOf<Float>()
     }
 
-    private fun TestScope.timer(s: Spuren) = Schlaftimer(
+    private fun TestScope.timer(s: Spuren, verbunden: () -> Boolean = { true }) = Schlaftimer(
         uhr = { currentTime },
         scope = backgroundScope,
         aufStopp = { s.stopps++ },
         lautstaerke = { s.lautstaerken += it },
+        verbunden = verbunden,
     )
 
     @Test
@@ -110,5 +111,67 @@ class SchlaftimerTest {
         assertEquals(0f, rampe.last())
         assertEquals(1, s.stopps)
         assertEquals(1f, s.lautstaerken.last())
+    }
+
+    @Test
+    fun ersetzenWaehrendRampeStelltLautstaerkeWieder() = runTest {
+        val s = Spuren()
+        val t = timer(s)
+        t.minuten(1)
+        advanceTimeBy(55_000)
+        runCurrent()
+        assertTrue(s.lautstaerken.last() < 1f)
+        t.minuten(5)
+        assertEquals(1f, s.lautstaerken.last())
+        t.kapitelende(100.0)
+        t.positionGeaendert(95.0, 100.0)
+        assertTrue(s.lautstaerken.last() < 1f)
+        t.minuten(5)
+        assertEquals(1f, s.lautstaerken.last())
+    }
+
+    @Test
+    fun sprungAusDerRampeStelltLautstaerkeWieder() = runTest {
+        val s = Spuren()
+        val t = timer(s)
+        t.kapitelende(100.0)
+        t.positionGeaendert(95.0, 100.0)
+        assertTrue(s.lautstaerken.last() < 1f)
+        t.positionGeaendert(10.0, 100.0)
+        assertEquals(1f, s.lautstaerken.last())
+        assertEquals(0, s.stopps)
+    }
+
+    @Test
+    fun beendetSetztZuruecksetzenOhneDienstZugriff() = runTest {
+        val s = Spuren()
+        val t = timer(s)
+        t.kapitelende(100.0)
+        t.positionGeaendert(95.0, 100.0)
+        val davor = s.lautstaerken.size
+        // Wiedergabe ist weg (buchId == null): Zustand leeren, den Dienst nicht anfassen.
+        t.beendet()
+        assertNull(t.restMs.value)
+        assertFalse(t.kapitelendeAktiv.value)
+        assertFalse(t.aktiv.value)
+        assertEquals(davor, s.lautstaerken.size)
+        assertEquals(0, s.stopps)
+    }
+
+    @Test
+    fun ohneVerbindungKeinStoppUndKeineLautstaerke() = runTest {
+        val s = Spuren()
+        val t = timer(s, verbunden = { false })
+        t.minuten(1)
+        advanceTimeBy(70_000)
+        runCurrent()
+        assertEquals(0, s.stopps)
+        assertTrue(s.lautstaerken.isEmpty())
+        assertFalse(t.aktiv.value)
+        t.kapitelende(100.0)
+        t.positionGeaendert(100.5, 100.0)
+        assertEquals(0, s.stopps)
+        assertTrue(s.lautstaerken.isEmpty())
+        assertFalse(t.aktiv.value)
     }
 }

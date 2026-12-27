@@ -7,10 +7,11 @@ import app.dogear.app.daten.Sitzung
 import app.dogear.app.daten.neuerHttpClient
 import app.dogear.app.hoeren.Schlaftimer
 import app.dogear.app.hoeren.WiedergabeVerbindung
-import app.dogear.app.hoeren.kapitelendeVerfolgen
+import app.dogear.app.hoeren.anWiedergabeBinden
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /** Hält die gemeinsamen Instanzen von Hand (kein DI-Framework). */
 class App : Application() {
@@ -31,12 +32,26 @@ class App : Application() {
             scope = appScope,
             aufStopp = wiedergabe::pausieren,
             lautstaerke = wiedergabe::lautstaerke,
-        ).also { it.kapitelendeVerfolgen(appScope, wiedergabe.zustand) }
+            verbunden = { wiedergabe.zustand.value.buchId != null },
+        ).also { it.anWiedergabeBinden(appScope, wiedergabe.zustand) }
     }
 
     override fun onCreate() {
         super.onCreate()
         sitzung = Sitzung(this)
         api = ServerApi(neuerHttpClient(), sitzung)
+        // Abmelden (auch durch ein 401) beendet Ton und Timer; ein Start ohne Sitzung fasst den Dienst nicht an.
+        appScope.launch {
+            var angemeldet = false
+            sitzung.zustand.collect { z ->
+                if (z != null) {
+                    angemeldet = true
+                } else if (angemeldet) {
+                    angemeldet = false
+                    schlaftimer.aus()
+                    if (wiedergabe.zustand.value.buchId != null) wiedergabe.stoppen()
+                }
+            }
+        }
     }
 }

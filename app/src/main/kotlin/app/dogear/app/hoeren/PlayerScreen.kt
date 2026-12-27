@@ -120,7 +120,7 @@ fun PlayerScreen(vm: PlayerViewModel, api: ServerApi, onZurueck: () -> Unit) {
                     FilterChip(selected = a.tempo == t, onClick = { vm.tempo(t) }, label = { Text(tempoText(t)) })
                 }
             }
-            SchlaftimerAuswahl(vm, rest, kapitelende)
+            SchlaftimerAuswahl(vm, rest, kapitelende, a.kapitelListe.isNotEmpty())
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -147,7 +147,7 @@ private fun Regler(a: PlayerAnsicht, vm: PlayerViewModel) {
 }
 
 @Composable
-private fun SchlaftimerAuswahl(vm: PlayerViewModel, restMs: Long?, kapitelende: Boolean) {
+private fun SchlaftimerAuswahl(vm: PlayerViewModel, restMs: Long?, kapitelende: Boolean, hatKapitel: Boolean) {
     var offen by remember { mutableStateOf(false) }
     val text = when {
         restMs != null -> "Schlaftimer ${zeitText(restMs / 1000.0)}"
@@ -160,7 +160,9 @@ private fun SchlaftimerAuswahl(vm: PlayerViewModel, restMs: Long?, kapitelende: 
             SCHLAFTIMER_MINUTEN.forEach { n ->
                 DropdownMenuItem(text = { Text("$n min") }, onClick = { offen = false; vm.schlaftimerMinuten(n) })
             }
-            DropdownMenuItem(text = { Text("Kapitelende") }, onClick = { offen = false; vm.schlaftimerKapitelende() })
+            if (hatKapitel) {
+                DropdownMenuItem(text = { Text("Kapitelende") }, onClick = { offen = false; vm.schlaftimerKapitelende() })
+            }
             DropdownMenuItem(text = { Text("Aus") }, onClick = { offen = false; vm.schlaftimerAus() })
         }
     }

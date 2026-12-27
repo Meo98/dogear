@@ -32,6 +32,8 @@ class Schlaftimer(
     private val scope: CoroutineScope,
     private val aufStopp: () -> Unit,
     private val lautstaerke: (Float) -> Unit,
+    /** Besteht die Verbindung zur Wiedergabe? Sonst fasst der Timer den Dienst nicht an (kein Neu-Binden). */
+    private val verbunden: () -> Boolean = { true },
 ) {
     private val _restMs = MutableStateFlow<Long?>(null)
 
@@ -43,6 +45,12 @@ class Schlaftimer(
     /** Der Timer wartet auf das Kapitelende. */
     val kapitelendeAktiv: StateFlow<Boolean> = _kapitelendeAktiv.asStateFlow()
 
+    private val _aktiv = MutableStateFlow(false)
+
+    /** Ein Timer ist scharf (Minuten oder Kapitelende). */
+    val aktiv: StateFlow<Boolean> = _aktiv.asStateFlow()
+
+    private var gedaempft = false
     private var auftrag: Job? = null
     private var kapitelEnde = 0.0
 
@@ -51,6 +59,7 @@ class Schlaftimer(
         zuruecksetzen()
         val ende = uhr() + n * 60_000L
         _restMs.value = n * 60_000L
+        _aktiv.value = true
         auftrag = scope.launch {
             while (true) {
                 val rest = ende - uhr()
@@ -70,13 +79,16 @@ class Schlaftimer(
         zuruecksetzen()
         kapitelEnde = ende
         _kapitelendeAktiv.value = true
+        _aktiv.value = true
     }
 
     /** Bricht ab und stellt die Lautstärke wieder her. */
-    fun aus() {
-        val warAktiv = auftrag != null || _kapitelendeAktiv.value
-        zuruecksetzen()
-        if (warAktiv) lautstaerke(1f)
+    fun aus() = zuruecksetzen()
+
+    /** Die Wiedergabe ist weg (Buch entladen, Dienst getrennt, abgemeldet): Timer verwerfen, den Dienst in Ruhe lassen. */
+    fun beendet() {
+        gedaempft = false
+        leeren()
     }
 
     /** Neue Abspielposition samt Ende des dort laufenden Kapitels; nur im Kapitelende-Modus von Belang. */
@@ -102,17 +114,37 @@ class Schlaftimer(
     }
 
     private fun rampe(restMs: Long) {
-        if (restMs < RAMPE_MS) lautstaerke(restMs.toFloat() / RAMPE_MS)
+        if (!verbunden()) return
+        if (restMs < RAMPE_MS) {
+            gedaempft = true
+            lautstaerke(restMs.toFloat() / RAMPE_MS)
+        } else if (gedaempft) {
+            // Aus der Rampe herausgesprungen.
+            gedaempft = false
+            lautstaerke(1f)
+        }
     }
 
     private fun abschliessen() {
-        lautstaerke(0f)
-        aufStopp()
-        lautstaerke(1f)
-        zuruecksetzen()
+        if (verbunden()) {
+            lautstaerke(0f)
+            aufStopp()
+            lautstaerke(1f)
+        }
+        beendet()
     }
 
+    /** Verwirft den Timer und holt eine gedämpfte Lautstärke zurück. */
     private fun zuruecksetzen() {
+        if (gedaempft) {
+            gedaempft = false
+            if (verbunden()) lautstaerke(1f)
+        }
+        leeren()
+    }
+
+    private fun leeren() {
+        _aktiv.value = false
         auftrag?.cancel()
         auftrag = null
         _kapitelendeAktiv.value = false
@@ -121,17 +153,23 @@ class Schlaftimer(
 }
 
 /**
- * Speist den Kapitelende-Modus mit der Abspielposition. Die Wiedergabe-Verbindung wird nur
- * beobachtet, solange der Modus aktiv ist, damit sonst nichts im Takt abgefragt wird.
+ * Hält den Timer an der Wiedergabe: speist den Kapitelende-Modus mit der Position und verwirft
+ * den Timer, sobald nichts mehr geladen ist. Die Verbindung wird nur beobachtet, solange ein
+ * Timer scharf ist, damit sonst nichts im Takt abgefragt wird.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-fun Schlaftimer.kapitelendeVerfolgen(scope: CoroutineScope, zustand: Flow<WiedergabeZustand>) {
+fun Schlaftimer.anWiedergabeBinden(scope: CoroutineScope, zustand: Flow<WiedergabeZustand>) {
     scope.launch {
-        kapitelendeAktiv
-            .flatMapLatest { aktiv -> if (aktiv) zustand else emptyFlow() }
+        aktiv
+            .flatMapLatest { an -> if (an) zustand else emptyFlow() }
             .collect { z ->
-                if (z.kapitel.isEmpty()) return@collect
-                positionGeaendert(z.sekunden, ansicht(z).kapitel.ende)
+                when {
+                    z.buchId == null -> beendet()
+                    kapitelendeAktiv.value -> {
+                        // Ohne Kapitelliste gibt es kein Kapitelende: nicht still scharf bleiben.
+                        if (z.kapitel.isEmpty()) aus() else positionGeaendert(z.sekunden, ansicht(z).kapitel.ende)
+                    }
+                }
             }
     }
 }

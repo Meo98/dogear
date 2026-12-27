@@ -101,7 +101,10 @@ class PlayerViewModel(private val wiedergabe: WiedergabeVerbindung, val schlafti
     fun reglerLoslassen(anteil: Float) = wiedergabe.springen(reglerZuBuchzeit(zustand.value.kapitel, anteil))
 
     fun schlaftimerMinuten(n: Int) = schlaftimer.minuten(n)
-    fun schlaftimerKapitelende() = schlaftimer.kapitelende(zustand.value.kapitel.ende)
+    fun schlaftimerKapitelende() {
+        val a = zustand.value
+        if (a.kapitelListe.isNotEmpty()) schlaftimer.kapitelende(a.kapitel.ende)
+    }
     fun schlaftimerAus() = schlaftimer.aus()
 
     class Fabrik(private val wiedergabe: WiedergabeVerbindung, private val schlaftimer: Schlaftimer) : ViewModelProvider.Factory {
