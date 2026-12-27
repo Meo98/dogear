@@ -44,13 +44,17 @@ private const val RESERVE = 200_000_000L
 /** Comic-Seiten, die gleichzeitig geladen werden. */
 private const val PARALLELE_SEITEN = 2
 
+/** Teil-Dateien, die so lange unverändert liegen, stammen von einem abgebrochenen Lauf. */
+private const val ALTE_TEILE_MS = 10 * 60 * 1000L
+
 /** Wie oft der Anteil während einer laufenden Datei gemeldet wird. */
 private const val MELDE_TAKT_MS = 250L
 
 /**
  * Lädt ein Buch nach `<ordner>/<buchId>/` (Layout siehe [DownloadAblage]). Jede Datei entsteht als
- * `<name>.teil` und wird erst vollständig umbenannt; fertige Seiten und Spuren werden beim
- * Fortsetzen übersprungen.
+ * eigene Teil-Datei `<name>.<zufall>.teil` dieses Laufs (zwei überlappende Läufe nach REPLACE teilen
+ * sich nie eine) und wird erst vollständig umbenannt; ist die Länge bekannt, muss sie stimmen.
+ * Fertige Seiten und Spuren werden beim Fortsetzen übersprungen.
  */
 class Herunterlader(
     private val quelle: DownloadQuelle,
@@ -66,12 +70,13 @@ class Herunterlader(
         if (frei < (detail.dateiGroesse ?: 0L) + RESERVE) throw ZuWenigSpeicher(frei)
 
         val buch = File(ordner, id).also { it.mkdirs() }
+        alteTeileWeg(buch)
         speichern(File(buch, DETAIL)) { it.write(DogearJson.encodeToString(BuchDetail.serializer(), detail).toByteArray()) }
         coverLaden(id, File(buch, COVER))
 
         when (detail.kurz.format) {
-            BuchFormat.EPUB -> dateiLaden(id, File(buch, EPUB), anteil)
-            BuchFormat.PDF -> dateiLaden(id, File(buch, PDF), anteil)
+            BuchFormat.EPUB -> dateiLaden(id, File(buch, EPUB), detail.dateiGroesse, anteil)
+            BuchFormat.PDF -> dateiLaden(id, File(buch, PDF), detail.dateiGroesse, anteil)
             BuchFormat.CBR, BuchFormat.CBZ -> comicLaden(id, buch, anteil)
             BuchFormat.HOERBUCH -> hoerbuchLaden(id, buch, anteil)
             BuchFormat.ANDERES -> throw ApiFehler.Server("Dieses Format lässt sich nicht laden")
@@ -93,10 +98,14 @@ class Herunterlader(
         }
     }
 
-    private suspend fun dateiLaden(id: String, ziel: File, anteil: suspend (Float) -> Unit) {
-        if (ziel.exists()) return
+    /** Eine vorhandene Datei gilt nur als fertig, wenn ihre Grösse zu [erwartet] passt (falls bekannt). */
+    private suspend fun dateiLaden(id: String, ziel: File, erwartet: Long?, anteil: suspend (Float) -> Unit) {
+        if (ziel.isFile && (erwartet == null || ziel.length() == erwartet)) return
         mitBruchteil({ it }, anteil) { zaehler ->
-            speichern(ziel) { aus -> quelle.dateiLaden(id, zaehler.um(aus), zaehler::laenge) }
+            speichern(ziel) { aus ->
+                quelle.dateiLaden(id, zaehler.um(aus), zaehler::laenge)
+                zaehler.vollstaendig()
+            }
         }
     }
 
@@ -136,7 +145,10 @@ class Herunterlader(
             val ziel = File(spuren, spurName(spur.index))
             if (!ziel.exists()) {
                 mitBruchteil({ (nr + it) / gesamt }, anteil) { zaehler ->
-                    speichern(ziel) { aus -> quelle.spurLaden(id, spur.index, zaehler.um(aus), zaehler::laenge) }
+                    speichern(ziel) { aus ->
+                        quelle.spurLaden(id, spur.index, zaehler.um(aus), zaehler::laenge)
+                        zaehler.vollstaendig()
+                    }
                 }
             }
             anteil((nr + 1).toFloat() / gesamt)
@@ -185,6 +197,12 @@ class Herunterlader(
             return (geschrieben.get().toFloat() / g).coerceIn(0f, 1f)
         }
 
+        /** Weniger Bytes als angekündigt: Verbindung abgerissen, die Datei ist nicht fertig. */
+        fun vollstaendig() {
+            val g = gesamt ?: return
+            if (geschrieben.get() != g) throw ApiFehler.NichtErreichbar
+        }
+
         fun um(ziel: OutputStream): OutputStream = object : FilterOutputStream(ziel) {
             override fun write(b: Int) {
                 out.write(b)
@@ -198,9 +216,15 @@ class Herunterlader(
         }
     }
 
-    /** Erst in `<name>.teil` schreiben, dann umbenennen: eine fertige Datei ist immer vollständig. */
+    /** Liegen gebliebene Teil-Dateien eines abgebrochenen Laufs entfernen (laufende sind frisch). */
+    private fun alteTeileWeg(buch: File) {
+        val grenze = System.currentTimeMillis() - ALTE_TEILE_MS
+        buch.walk().filter { it.isFile && it.name.endsWith(TEIL) && it.lastModified() < grenze }.forEach { it.delete() }
+    }
+
+    /** Erst in eine eigene Teil-Datei schreiben, dann umbenennen: eine fertige Datei ist immer vollständig. */
     private suspend fun speichern(ziel: File, schreiben: suspend (OutputStream) -> Unit) {
-        val teil = File(ziel.parentFile, ziel.name + TEIL)
+        val teil = File.createTempFile(ziel.name + ".", TEIL, ziel.parentFile)
         try {
             teil.outputStream().buffered().use { schreiben(it) }
             if (!teil.renameTo(ziel)) throw IOException("Umbenennen nach ${ziel.name} fehlgeschlagen")

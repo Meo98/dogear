@@ -10,6 +10,8 @@ import app.dogear.shared.Fortschritt
 import app.dogear.shared.HoerbuchInhalt
 import app.dogear.shared.Kapitel
 import app.dogear.shared.Spur
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
@@ -48,11 +50,30 @@ private class FakeQuelle(private val seitenZahl: Int = 8, private val spurenZahl
 
     override suspend fun fortschritt(id: String): Fortschritt? = fortschrittStand
 
+    /** Inhalt der Buchdatei; null = «BUCH-<id>». */
+    var dateiInhalt: String? = null
+
+    /** Gemeldete Content-Length; null = echte Länge. */
+    var gemeldeteLaenge: Long? = null
+
+    /** Gesetzt: nach dem ersten Teil anhalten ([dateiBegonnen]) und auf diese Freigabe warten. */
+    var dateiSperre: CompletableDeferred<Unit>? = null
+    val dateiBegonnen = CompletableDeferred<Unit>()
+
     override suspend fun dateiLaden(id: String, ziel: OutputStream, laenge: (Long?) -> Unit) {
         dateiLadungen++
-        val daten = "BUCH-$id".toByteArray()
-        laenge(daten.size.toLong())
-        ziel.write(daten)
+        val daten = (dateiInhalt ?: "BUCH-$id").toByteArray()
+        laenge(gemeldeteLaenge ?: daten.size.toLong())
+        val sperre = dateiSperre
+        if (sperre != null) {
+            ziel.write(daten, 0, 2)
+            ziel.flush()
+            dateiBegonnen.complete(Unit)
+            sperre.await()
+            ziel.write(daten, 2, daten.size - 2)
+        } else {
+            ziel.write(daten)
+        }
     }
 
     override suspend fun seiteLaden(id: String, index: Int, ziel: OutputStream) {
@@ -188,5 +209,43 @@ class HerunterladerTest {
         assertFailsWith<ApiFehler.Server> { herunterlader(q).laden(detail(BuchFormat.EPUB, id = "../x")) {} }
         assertEquals(0, q.dateiLadungen)
         assertFalse(File(tmp.root.parentFile, "x").exists())
+    }
+
+    @Test
+    fun paralleleLaeufeTeilenKeineTeilDatei() = runTest {
+        // Lauf B (alt, durch REPLACE abgelöst) hängt mitten in der Datei, Lauf A (neu) lädt derweil fertig.
+        val alt = FakeQuelle().apply { dateiInhalt = "ALT-VOLLSTAENDIG"; dateiSperre = CompletableDeferred() }
+        val b = async { runCatching { herunterlader(alt).laden(detail(BuchFormat.EPUB, groesse = null)) {} } }
+        alt.dateiBegonnen.await()
+        val neu = FakeQuelle().apply { dateiInhalt = "NEU-VOLLSTAENDIG" }
+        herunterlader(neu).laden(detail(BuchFormat.EPUB, groesse = null)) {}
+        assertEquals("NEU-VOLLSTAENDIG", File(ordner(), "buch.epub").readText())
+        alt.dateiSperre!!.complete(Unit)
+        val ergebnisB = b.await()
+        // Was auch immer der alte Lauf tut: die fertige Datei ist nie ein halber Stand.
+        assertTrue(ergebnisB.isSuccess, "alter Lauf: ${ergebnisB.exceptionOrNull()}")
+        assertTrue(File(ordner(), "buch.epub").readText() in setOf("NEU-VOLLSTAENDIG", "ALT-VOLLSTAENDIG"))
+        assertTrue(teilDateien().isEmpty())
+    }
+
+    @Test
+    fun kurzeDateiGiltNichtAlsFertig() = runTest {
+        val q = FakeQuelle().apply { gemeldeteLaenge = 100 }
+        assertFailsWith<ApiFehler.NichtErreichbar> { herunterlader(q).laden(detail(BuchFormat.EPUB)) {} }
+        assertFalse(File(ordner(), "buch.epub").exists())
+        assertTrue(teilDateien().isEmpty())
+    }
+
+    @Test
+    fun vorhandeneDateiMitFalscherGroesseWirdNeuGeladen() = runTest {
+        ordner().mkdirs()
+        File(ordner(), "buch.epub").writeText("BU")
+        val q = FakeQuelle()
+        herunterlader(q).laden(detail(BuchFormat.EPUB, groesse = "BUCH-b1".length.toLong())) {}
+        assertEquals(1, q.dateiLadungen)
+        assertEquals("BUCH-b1", File(ordner(), "buch.epub").readText())
+        // Passt die Grösse, wird nicht neu geladen.
+        herunterlader(q).laden(detail(BuchFormat.EPUB, groesse = "BUCH-b1".length.toLong())) {}
+        assertEquals(1, q.dateiLadungen)
     }
 }

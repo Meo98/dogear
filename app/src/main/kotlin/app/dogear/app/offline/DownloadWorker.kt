@@ -10,9 +10,11 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
+import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import app.dogear.app.App
 import app.dogear.app.daten.ApiFehler
+import app.dogear.app.daten.lokal.DownloadDao
 import app.dogear.app.daten.lokal.DownloadZustand
 import app.dogear.shared.BuchDetail
 import app.dogear.shared.DogearJson
@@ -30,59 +32,75 @@ private const val VERSUCHE = 5
 private const val SCHREIB_TAKT_MS = 500L
 
 private const val KANAL = "downloads"
+private const val TAG = "DogearDownload"
 
-/** Lädt ein Buch im Vordergrund (Benachrichtigung mit Balken) über den [Herunterlader]. */
-class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+internal enum class LaufErgebnis { ERFOLG, WIEDERHOLEN, FEHLER }
 
-    /** Die Zeile wurde gelöscht (Download entfernt): Arbeit beenden. */
+/**
+ * Ein Lauf des [DownloadWorker] ohne Android-Teile: Zustand in der Zeile pflegen, [laden] aufrufen,
+ * Fehler in Meldungen übersetzen. [wurzel] = Ordner aller Downloads.
+ */
+internal class DownloadLauf(
+    private val dao: DownloadDao,
+    private val wurzel: File,
+    private val frei: () -> Long,
+    private val uhr: () -> Long,
+    private val vordergrund: suspend (titel: String, anteil: Float) -> Unit,
+    private val laden: suspend (BuchDetail, suspend (Float) -> Unit) -> Long,
+    private val protokoll: (String, Throwable) -> Unit = { _, _ -> },
+) {
+    /** Die Zeile wurde gelöscht (Download entfernt): Lauf beenden. */
     private object Geloescht : Exception()
 
-    override suspend fun doWork(): Result {
-        val app = applicationContext as App
-        val dao = app.db.downloads()
-        val ablage = app.downloads
-        val id = inputData.getString(BUCH_ID) ?: return Result.failure()
-        if (!SICHERER_NAME.matches(id)) return Result.failure()
-        val ordner = File(ablage.ordner, id)
+    /**
+     * [versuch] = runAttemptCount. [abbruchDurchApp]: wurde die Arbeit von der App abgebrochen (Löschen
+     * oder REPLACE durch einen neuen Lauf)? Dann gehört die Zeile nicht mehr diesem Lauf.
+     */
+    suspend fun ausfuehren(id: String, versuch: Int, abbruchDurchApp: () -> Boolean): LaufErgebnis {
+        if (!SICHERER_NAME.matches(id)) return LaufErgebnis.FEHLER
+        val ordner = File(wurzel, id)
         val zeile = dao.holen(id) ?: return ordnerWeg(ordner)
         val detail = try {
             DogearJson.decodeFromString(BuchDetail.serializer(), zeile.detail)
         } catch (e: Exception) {
-            dao.stand(id, DownloadZustand.FEHLER, zeile.anteil, 0, "Download fehlgeschlagen")
-            return Result.failure()
+            return fehler(id, zeile.anteil, "Download fehlgeschlagen")
         }
         val titel = detail.kurz.titel
 
         var letzterAnteil = zeile.anteil
-        var zuletzt = 0L
+        var zuletzt = Long.MIN_VALUE
         vordergrund(titel, letzterAnteil)
         if (dao.stand(id, DownloadZustand.LAEDT, letzterAnteil, 0, null) == 0) return ordnerWeg(ordner)
 
-        val herunterlader = Herunterlader(app.api, ablage.ordner, ablage::frei, app.fortschritt::merken)
         return try {
-            val groesse = herunterlader.laden(detail) { a ->
+            val groesse = laden(detail) { a ->
                 letzterAnteil = a
-                val jetzt = SystemClock.elapsedRealtime()
-                if (jetzt - zuletzt >= SCHREIB_TAKT_MS) {
+                val jetzt = uhr()
+                if (zuletzt == Long.MIN_VALUE || jetzt - zuletzt >= SCHREIB_TAKT_MS) {
                     zuletzt = jetzt
                     if (dao.stand(id, DownloadZustand.LAEDT, a, 0, null) == 0) throw Geloescht
                     vordergrund(titel, a)
                 }
             }
-            if (dao.stand(id, DownloadZustand.FERTIG, 1f, groesse, null) == 0) ordnerWeg(ordner) else Result.success()
+            if (dao.stand(id, DownloadZustand.FERTIG, 1f, groesse, null) == 0) ordnerWeg(ordner) else LaufErgebnis.ERFOLG
         } catch (e: Geloescht) {
             ordnerWeg(ordner)
         } catch (e: CancellationException) {
-            // Abgebrochen: ist die Zeile weg (gelöscht), auch den Ordner entfernen; sonst wartet sie
-            // auf den nächsten Lauf (z. B. Netz weg).
             withContext(NonCancellable) {
-                if (dao.holen(id) == null) ordnerWeg(ordner) else dao.stand(id, DownloadZustand.WARTET, letzterAnteil, 0, null)
+                when {
+                    // Gelöscht: auch den Ordner entfernen (falls dieser Lauf noch etwas geschrieben hat).
+                    dao.holen(id) == null -> ordnerWeg(ordner)
+                    // Von der App ersetzt: die Zeile gehört dem neuen Lauf, nichts überschreiben.
+                    abbruchDurchApp() -> Unit
+                    // Vom System gestoppt (z. B. Netz weg): wartet auf den nächsten Lauf.
+                    else -> dao.stand(id, DownloadZustand.WARTET, letzterAnteil, 0, null)
+                }
             }
             throw e
         } catch (e: ApiFehler.NichtErreichbar) {
-            if (runAttemptCount < VERSUCHE) {
+            if (versuch < VERSUCHE) {
                 dao.stand(id, DownloadZustand.WARTET, letzterAnteil, 0, null)
-                Result.retry()
+                LaufErgebnis.WIEDERHOLEN
             } else {
                 fehler(id, letzterAnteil, "Server nicht erreichbar")
             }
@@ -94,24 +112,49 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             fehler(id, letzterAnteil, e.message ?: "Download fehlgeschlagen")
         } catch (e: IOException) {
             val voll = e.message?.let { "No space" in it || "ENOSPC" in it } == true
-            Log.w(TAG, "Download $id: Schreibfehler", e)
-            fehler(id, letzterAnteil, if (voll) zuWenig(ablage.frei()) else "Speichern fehlgeschlagen")
+            protokoll("Download $id: Schreibfehler", e)
+            fehler(id, letzterAnteil, if (voll) zuWenig(frei()) else "Speichern fehlgeschlagen")
         } catch (e: Exception) {
-            Log.w(TAG, "Download $id fehlgeschlagen", e)
+            protokoll("Download $id fehlgeschlagen", e)
             fehler(id, letzterAnteil, "Download fehlgeschlagen")
         }
     }
 
     private fun zuWenig(frei: Long) = "Zu wenig Speicher (frei: ${groesseText(frei)})"
 
-    private suspend fun fehler(id: String, anteil: Float, meldung: String): Result {
-        (applicationContext as App).db.downloads().stand(id, DownloadZustand.FEHLER, anteil, 0, meldung)
-        return Result.failure()
+    private suspend fun fehler(id: String, anteil: Float, meldung: String): LaufErgebnis {
+        dao.stand(id, DownloadZustand.FEHLER, anteil, 0, meldung)
+        return LaufErgebnis.FEHLER
     }
 
-    private suspend fun ordnerWeg(ordner: File): Result {
+    private suspend fun ordnerWeg(ordner: File): LaufErgebnis {
         withContext(Dispatchers.IO) { ordner.deleteRecursively() }
-        return Result.success()
+        return LaufErgebnis.ERFOLG
+    }
+}
+
+/** Lädt ein Buch im Vordergrund (Benachrichtigung mit Balken) über den [Herunterlader]. */
+class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+
+    override suspend fun doWork(): Result {
+        val app = applicationContext as App
+        val ablage = app.downloads
+        val id = inputData.getString(BUCH_ID) ?: return Result.failure()
+        val herunterlader = Herunterlader(app.api, ablage.ordner, ablage::frei, app.fortschritt::merken)
+        val lauf = DownloadLauf(
+            dao = app.db.downloads(),
+            wurzel = ablage.ordner,
+            frei = ablage::frei,
+            uhr = SystemClock::elapsedRealtime,
+            vordergrund = ::vordergrund,
+            laden = herunterlader::laden,
+            protokoll = { text, e -> Log.w(TAG, text, e) },
+        )
+        return when (lauf.ausfuehren(id, runAttemptCount) { stopReason == WorkInfo.STOP_REASON_CANCELLED_BY_APP }) {
+            LaufErgebnis.ERFOLG -> Result.success()
+            LaufErgebnis.WIEDERHOLEN -> Result.retry()
+            LaufErgebnis.FEHLER -> Result.failure()
+        }
     }
 
     /** Vordergrund mit Fortschrittsbalken; scheitert das (z. B. Start aus dem Hintergrund), lädt er trotzdem. */
@@ -151,6 +194,5 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
     companion object {
         const val BUCH_ID = "buchId"
-        private const val TAG = "DogearDownload"
     }
 }
