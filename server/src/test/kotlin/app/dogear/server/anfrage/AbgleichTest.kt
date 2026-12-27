@@ -13,11 +13,17 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AbgleichTest {
 
@@ -42,13 +48,15 @@ class AbgleichTest {
         {"id":"li_neu","addedAt":5000000,"media":{"metadata":{"title":"Die_Verwandlung (Ungekürzt)","authorName":"Kafka, Franz"},"numAudioFiles":2}}
     ]}"""
 
+    private var itemAbrufe = 0
+
     private fun abs(scans: MutableList<String> = mutableListOf()) = AbsClient(
         "http://abs.test",
         AbsClient.httpClient(MockEngine { req ->
             when {
                 req.method == HttpMethod.Post -> { scans += req.url.encodedPath; respond("", HttpStatusCode.OK) }
                 req.url.encodedPath == "/api/libraries" -> respond(fixture("/abs/libraries.json"), HttpStatusCode.OK, json)
-                req.url.encodedPath == "/api/libraries/lib_buecher/items" -> respond(items, HttpStatusCode.OK, json)
+                req.url.encodedPath == "/api/libraries/lib_buecher/items" -> { itemAbrufe++; respond(items, HttpStatusCode.OK, json) }
                 req.url.encodedPath == "/api/me" -> respond(fixture("/abs/me.json"), HttpStatusCode.OK, json)
                 else -> respond("", HttpStatusCode.NotFound)
             }
@@ -128,12 +136,89 @@ class AbgleichTest {
         db.close()
     }
 
+    /** Fängt die Log-Zeilen von [Abgleich] ab, statt sie auszugeben. */
+    private fun <T> mitLog(block: () -> T): Pair<T, List<String>> {
+        val logger = LoggerFactory.getLogger(Abgleich::class.java) as Logger
+        val mitschnitt = ListAppender<ILoggingEvent>().apply { start() }
+        val vorher = logger.isAdditive
+        logger.isAdditive = false
+        logger.addAppender(mitschnitt)
+        try {
+            return block() to mitschnitt.list.map { it.formattedMessage }
+        } finally {
+            logger.detachAppender(mitschnitt)
+            logger.isAdditive = vorher
+        }
+    }
+
     @Test
-    fun shelfmarkWegWirftNicht() = runTest {
+    fun shelfmarkWegWirftNicht() {
         val db = AnfrageDb(pfad)
         val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, laedt)
-        Abgleich(db, shelfmark { throw java.io.IOException("weg") }, abs(), adminToken = null).einmal()
+        val (_, log) = mitLog {
+            runBlocking { Abgleich(db, shelfmark { throw java.io.IOException("weg") }, abs(), adminToken = null).einmal() }
+        }
         assertEquals(AnfrageStand.WARTET, db.eigene("u", a.id)!!.stand)
+        assertEquals(1, log.size)
+        assertTrue(log.single().contains("weg"), log.single())
+        db.close()
+    }
+
+    @Test
+    fun verschwundeneAufgabeWirdNachEinerStundeFehlgeschlagen() = runTest {
+        val db = AnfrageDb(pfad)
+        val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, "1:https://indexer.test/details/weg", jetzt = 0)
+        var jetzt = Abgleich.VERSCHWUNDEN_MS - 1
+        val abgleich = Abgleich(db, shelfmark(), abs(), adminToken = null, uhr = { jetzt })
+        abgleich.einmal()
+        assertEquals(AnfrageStand.WARTET, db.eigene("u", a.id)!!.stand)
+        // Fällt Shelfmark aus, gilt die Aufgabe nicht als verschwunden.
+        jetzt = Abgleich.VERSCHWUNDEN_MS + 1
+        Abgleich(db, shelfmark { throw java.io.IOException("weg") }, abs(), adminToken = null, uhr = { jetzt }).let {
+            mitLog { runBlocking { it.einmal() } }
+        }
+        assertEquals(AnfrageStand.WARTET, db.eigene("u", a.id)!!.stand)
+        abgleich.einmal()
+        val neu = db.eigene("u", a.id)!!
+        assertEquals(AnfrageStand.FEHLGESCHLAGEN, neu.stand)
+        assertEquals("In Shelfmark nicht mehr gefunden", neu.meldung)
+        db.close()
+    }
+
+    @Test
+    fun fertigOhneTrefferWirdNach24hFehlgeschlagen() = runTest {
+        val db = AnfrageDb(pfad)
+        // Erneute Anfrage eines längst fertigen Releases: ABS-Eintrag ist älter als die Anfrage.
+        val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", listOf("Franz Kafka"), Art.HOERBUCH, fertig, jetzt = 9_000_000)
+        var jetzt = 9_100_000L
+        val abgleich = Abgleich(db, shelfmark(), abs(), adminToken = "ADMIN-TOKEN", uhr = { jetzt })
+        abgleich.einmal()
+        assertEquals(AnfrageStand.FERTIG, db.eigene("u", a.id)!!.stand)
+        jetzt += Abgleich.SUCHDAUER_MS + 1
+        abgleich.einmal()
+        val neu = db.eigene("u", a.id)!!
+        assertEquals(AnfrageStand.FEHLGESCHLAGEN, neu.stand)
+        assertEquals("Nicht in der Bibliothek gefunden", neu.meldung)
+        db.close()
+    }
+
+    @Test
+    fun zuordnenFuerHoechstensEinmalProMinute() = runTest {
+        val db = AnfrageDb(pfad)
+        db.anlegen("u", "hardcover:9", "Das Schloss", listOf("Franz Kafka"), Art.BUCH, fertig, jetzt = 4_000_000)
+        db.aktualisieren(1, AnfrageStand.FERTIG, null, null, null, jetzt = 4_000_000)
+        var jetzt = 4_100_000L
+        val abgleich = Abgleich(db, shelfmark(), abs(), adminToken = null, uhr = { jetzt })
+        abgleich.zuordnenFuer("u", "TEST-TOKEN")
+        abgleich.zuordnenFuer("u", "TEST-TOKEN")
+        assertEquals(1, itemAbrufe)
+        jetzt += 60_001
+        abgleich.zuordnenFuer("u", "TEST-TOKEN")
+        assertEquals(2, itemAbrufe)
+        // Mit Admin-Token ordnet der Hintergrund zu; der Abruf der Liste lädt ABS nie.
+        val mitAdmin = Abgleich(db, shelfmark(), abs(), adminToken = "ADMIN-TOKEN", uhr = { jetzt })
+        mitAdmin.zuordnenFuer("u", "TEST-TOKEN")
+        assertEquals(2, itemAbrufe)
         db.close()
     }
 

@@ -43,9 +43,18 @@ class Abgleich(
         /** So lange nach «fertig» wird in ABS nach dem Buch gesucht. */
         const val SUCHDAUER_MS = 24L * 60 * 60 * 1000
 
+        /** Fehlt eine wartende/ladende Aufgabe so lange in Shelfmark, gilt sie als verloren. */
+        const val VERSCHWUNDEN_MS = 60L * 60 * 1000
+
         /** ABS-Einträge, die so viel vor der Anfrage hinzukamen, gelten noch (Uhren, Scan-Verzug). */
         private const val VORLAUF_MS = 60_000L
+
+        /** Ohne Admin-Token: höchstens so oft je Benutzer die ganze ABS-Bibliothek laden. */
+        const val ZUORDNEN_PAUSE_MS = 60_000L
     }
+
+    /** Letzte Zuordnung je Benutzer (nur ohne Admin-Token). */
+    private val letzteZuordnung = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val log = LoggerFactory.getLogger(Abgleich::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -73,6 +82,12 @@ class Abgleich(
 
     /** Ordnet fertige Anfragen von [benutzer] mit dessen eigenem Token zu (ohne Admin-Token). */
     suspend fun zuordnenFuer(benutzer: String, token: String) {
+        // Mit Admin-Token erledigt das der Hintergrund; sonst gedrosselt, weil die Liste alle 10 s abgefragt wird.
+        if (adminToken != null) return
+        val jetzt = uhr()
+        val zuletzt = letzteZuordnung[benutzer]
+        if (zuletzt != null && jetzt - zuletzt < ZUORDNEN_PAUSE_MS) return
+        letzteZuordnung[benutzer] = jetzt
         try {
             val fertige = io { db.offene(uhr() - SUCHDAUER_MS) }
                 .filter { it.benutzer == benutzer && it.anfrage.stand == AnfrageStand.FERTIG }
@@ -85,6 +100,10 @@ class Abgleich(
     }
 
     private suspend fun durchgang() {
+        // Nach 24 h ohne ABS-Treffer aufgeben (z. B. erneut angefordertes, längst fertiges Release).
+        for (z in io { db.fertigeVor(uhr() - SUCHDAUER_MS) }) {
+            io { db.aktualisieren(z.anfrage.id, AnfrageStand.FEHLGESCHLAGEN, null, "Nicht in der Bibliothek gefunden", null, uhr()) }
+        }
         val offene = io { db.offene(uhr() - SUCHDAUER_MS) }
         if (offene.isEmpty()) return
         val laufend = offene.filter { it.anfrage.stand == AnfrageStand.WARTET || it.anfrage.stand == AnfrageStand.LAEDT }
@@ -100,7 +119,14 @@ class Abgleich(
         }
         if (aufgaben != null) {
             for (z in laufend) {
-                val aufgabe = z.shelfmarkId?.let { aufgaben[it] } ?: continue
+                val aufgabe = z.shelfmarkId?.let { aufgaben[it] }
+                if (aufgabe == null) {
+                    // Nur bei gelesener Aktivität: aus der Ansicht entfernt oder aus der Historie gefallen.
+                    if (uhr() - z.aktualisiert > VERSCHWUNDEN_MS) {
+                        io { db.aktualisieren(z.anfrage.id, AnfrageStand.FEHLGESCHLAGEN, null, "In Shelfmark nicht mehr gefunden", null, uhr()) }
+                    }
+                    continue
+                }
                 val (stand, fortschritt, meldung) = abbilden(aufgabe)
                 val a = z.anfrage
                 if (stand != a.stand || fortschritt != a.fortschritt || meldung != a.meldung) {

@@ -121,6 +121,11 @@ class AnfrageDb(pfad: Path) : Closeable {
             seit,
         )
 
+    /** Fertige Anfragen ohne ABS-Treffer, die vor [grenze] fertig wurden (Suche aufgeben). */
+    @Synchronized
+    fun fertigeVor(grenze: Long): List<AnfrageZeile> =
+        abfragen("SELECT * FROM anfrage WHERE stand = 'FERTIG' AND aktualisiert < ? ORDER BY id", grenze)
+
     @Synchronized
     fun aktualisieren(
         id: Long,

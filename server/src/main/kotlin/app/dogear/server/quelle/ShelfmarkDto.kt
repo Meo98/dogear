@@ -44,7 +44,11 @@ data class SmRelease(
     val title: String = "",
     val format: String? = null,
     val size_bytes: Long? = null,
-    /** "book" oder "audiobook" (aus der Suche übernommen). */
+    /**
+     * Im Release so, wie die Quelle es liefert: live (1.7.2, Prowlarr) "book" oder "audiobook".
+     * Shelfmark selbst normalisiert auf "ebook"/"audiobook" (request_policy.normalize_content_type);
+     * Dogear wertet nur "audiobook" aus und schickt beim Download immer "ebook"/"audiobook".
+     */
     val content_type: String? = null,
     val extra: SmReleaseExtra = SmReleaseExtra(),
 )
