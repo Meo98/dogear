@@ -73,11 +73,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private enum class Ziel(val titel: String, val icon: ImageVector, val platzhalter: String) {
-    START("Start", Icons.Default.Home, "Start"),
-    BIBLIOTHEK("Bibliothek", Icons.AutoMirrored.Filled.List, "Bibliothek"),
-    SUCHEN("Suchen", Icons.Default.Search, "Suchen"),
-    VERLAUF("Verlauf", Icons.Default.DateRange, "Verlauf"),
+private enum class Ziel(val titel: String, val icon: ImageVector) {
+    START("Start", Icons.Default.Home),
+    BIBLIOTHEK("Bibliothek", Icons.AutoMirrored.Filled.List),
+    SUCHEN("Suchen", Icons.Default.Search),
+    VERLAUF("Verlauf", Icons.Default.DateRange),
 }
 
 /** Ohne Sitzung Anmeldung, sonst die untere Leiste mit den vier Zielen. */

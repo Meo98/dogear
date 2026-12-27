@@ -54,6 +54,26 @@ class ServerApiTest {
     }
 
     @Test
+    fun `suche und angebote reichen Sonderzeichen unveraendert durch`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val urls = mutableListOf<io.ktor.http.Url>()
+        val engine = MockEngine { req ->
+            urls += req.url
+            val body = if (req.url.encodedPath.endsWith("/suche")) """{"bibliothek":[],"quellen":[],"quellenHinweis":null}""" else "[]"
+            respond(body, HttpStatusCode.OK, json)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        api.suche("Käse & ?+x")
+        api.angebote("hardcover:1", app.dogear.shared.Art.BUCH)
+
+        assertEquals("Käse & ?+x", urls[0].parameters["q"])
+        assertEquals("hardcover:1", urls[1].parameters["quelleId"])
+        assertEquals("BUCH", urls[1].parameters["art"])
+    }
+
+    @Test
     fun `buchdatei laden 401 meldet ab`() = runBlocking {
         val s = sitzung()
         s.speichern("https://x.test", "TOKEN", "leser")
