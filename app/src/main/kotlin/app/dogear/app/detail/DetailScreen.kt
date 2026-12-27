@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dogear.app.daten.ServerApi
+import app.dogear.app.hoeren.WiedergabeZustand
+import app.dogear.app.hoeren.restzeitText
 import app.dogear.app.ui.Cover
 import app.dogear.app.ui.FehlerAnzeige
 import app.dogear.app.ui.LadeAnzeige
@@ -51,7 +53,14 @@ fun lesbar(format: BuchFormat): Boolean = when (format) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DetailScreen(vm: DetailViewModel, api: ServerApi, onZurueck: () -> Unit, onLesen: (BuchDetail) -> Unit) {
+fun DetailScreen(
+    vm: DetailViewModel,
+    api: ServerApi,
+    onZurueck: () -> Unit,
+    onLesen: (BuchDetail) -> Unit,
+    onHoeren: (BuchDetail) -> Unit,
+    hoerZustand: WiedergabeZustand,
+) {
     // Zurück vom Leser: Fortschritt und Beschriftung «Weiterlesen» aktualisieren.
     LifecycleResumeEffect(Unit) { vm.aktualisieren(); onPauseOrDispose {} }
     val z by vm.zustand.collectAsStateWithLifecycle()
@@ -69,13 +78,20 @@ fun DetailScreen(vm: DetailViewModel, api: ServerApi, onZurueck: () -> Unit, onL
         when (val s = z) {
             Laden.Laeuft -> LadeAnzeige(m)
             is Laden.Fehler -> FehlerAnzeige(s.text, vm::nochmals, m)
-            is Laden.Fertig -> DetailInhalt(s.wert, api, onLesen, m)
+            is Laden.Fertig -> DetailInhalt(s.wert, api, onLesen, onHoeren, hoerZustand, m)
         }
     }
 }
 
 @Composable
-private fun DetailInhalt(d: BuchDetail, api: ServerApi, onLesen: (BuchDetail) -> Unit, modifier: Modifier) {
+private fun DetailInhalt(
+    d: BuchDetail,
+    api: ServerApi,
+    onLesen: (BuchDetail) -> Unit,
+    onHoeren: (BuchDetail) -> Unit,
+    hoerZustand: WiedergabeZustand,
+    modifier: Modifier,
+) {
     val k = d.kurz
     val hoerbuch = k.format == BuchFormat.HOERBUCH
     val gelesen = (k.fortschritt ?: 0.0) > 0.0
@@ -96,8 +112,17 @@ private fun DetailInhalt(d: BuchDetail, api: ServerApi, onLesen: (BuchDetail) ->
         ).joinToString(" · ")
         if (umfang.isNotEmpty()) Text(umfang, style = MaterialTheme.typography.bodyMedium)
         if (hoerbuch) {
-            Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) { Text("Anhören") }
-            Text("kommt in Teil 2", style = MaterialTheme.typography.bodySmall)
+            // Läuft genau dieses Buch, zählt die Live-Position; sonst der Stand vom Server.
+            val live = hoerZustand.buchId == k.id && hoerZustand.dauer > 0
+            val restSek = when {
+                live -> hoerZustand.dauer - hoerZustand.sekunden
+                gelesen && d.dauerSekunden != null -> d.dauerSekunden!! * (1 - (k.fortschritt ?: 0.0))
+                else -> null
+            }
+            restSek?.let { Text(restzeitText(it), style = MaterialTheme.typography.bodyMedium) }
+            Button(onClick = { onHoeren(d) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (gelesen || live) "Weiterhören" else "Anhören")
+            }
         } else if (lesbar(k.format)) {
             Button(onClick = { onLesen(d) }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (gelesen) "Weiterlesen" else "Lesen")

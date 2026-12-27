@@ -22,23 +22,49 @@ end for completeness.
 | TwelveMonkeys ImageIO (imageio-webp, imageio-core, imageio-metadata, common-lang, common-io, common-image) | 3.12.0 | BSD-3-Clause | https://github.com/haraldk/TwelveMonkeys |
 | Typesafe Config | 1.4.3 | Apache-2.0 | https://github.com/lightbend/config |
 | Jansi | 2.4.1 | Apache-2.0 | https://github.com/fusesource/jansi |
+| SQLite JDBC (org.xerial:sqlite-jdbc, with bundled native SQLite) | 3.55.0.0 | Apache-2.0; parts from Zentus under BSD-2-Clause (see below); SQLite itself is public domain | https://github.com/xerial/sqlite-jdbc |
 | Jetty ALPN API | 1.1.3.v20160715 | Apache-2.0 or EPL-1.0 (dual) | https://github.com/jetty-project/jetty-alpn-api |
 | JetBrains Java Annotations | 23.0.0 | Apache-2.0 | https://github.com/JetBrains/java-annotations |
 
 Logback is used unmodified as a separate library; we use it under the EPL-1.0. Its
 source is available at https://github.com/qos-ch/logback.
 
+SQLite JDBC ships `META-INF/maven/org.xerial/sqlite-jdbc/LICENSE.zentus` for the code it
+took over from the Zentus SQLite JDBC driver; its BSD terms ask binary redistributions to
+reproduce this notice:
+
+> Copyright (c) 2006, David Crawshaw. All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without modification, are
+> permitted provided that the following conditions are met:
+>
+> 1. Redistributions of source code must retain the above copyright notice, this list of
+>    conditions and the following disclaimer.
+> 2. Redistributions in binary form must reproduce the above copyright notice, this list of
+>    conditions and the following disclaimer in the documentation and/or other materials
+>    provided with the distribution.
+>
+> THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND ANY EXPRESS OR
+> IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+> MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+> REGENTS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY,
+> OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+> THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+> OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+> POSSIBILITY OF SUCH DAMAGE.
+
 ## Shipped in the Android app (`:app:assembleRelease`)
 
 | Library | Version | License | Link |
 | --- | --- | --- | --- |
-| AndroidX Core, Activity (Compose), Lifecycle (ViewModel/Runtime Compose, LiveData), Navigation Compose, DataStore Preferences, Fragment (incl. Fragment Compose), AppCompat, ConstraintLayout, RecyclerView, ViewPager, WebKit, Browser, Media, Media3 (ExoPlayer, Session), Legacy Support, ViewBinding and their small support modules, SavedState, Startup, Tracing, ProfileInstaller, Annotation, Collection, Emoji2, Autofill, CustomView, Interpolator, VersionedParcelable, Arch Core, Concurrent Futures, Graphics | see `gradle/libs.versions.toml` (Core 1.16.0, Activity 1.9.3, Lifecycle 2.9.0, Navigation 2.8.5, Fragment 1.8.7, Media3 1.7.1, DataStore 1.1.1) | Apache-2.0 | https://developer.android.com/jetpack/androidx |
+| AndroidX Core, Activity (Compose), Lifecycle (ViewModel/Runtime Compose, LiveData), Navigation Compose, DataStore Preferences, Fragment (incl. Fragment Compose), AppCompat, ConstraintLayout, RecyclerView, ViewPager, WebKit, Browser, Media, Media3 (ExoPlayer, Session, DataSource OkHttp, Common, Container, Database, DataSource, Decoder, Extractor), Legacy Support, ViewBinding and their small support modules, SavedState, Startup, Tracing, ProfileInstaller, Annotation, Collection, Emoji2, Autofill, CustomView, Interpolator, VersionedParcelable, Arch Core, Concurrent Futures, Graphics | see `gradle/libs.versions.toml` (Core 1.16.0, Activity 1.9.3, Lifecycle 2.9.0, Navigation 2.8.5, Fragment 1.8.7, Media3 1.9.5, DataStore 1.1.1) | Apache-2.0 | https://developer.android.com/jetpack/androidx |
 | Jetpack Compose (runtime, UI, foundation, animation, Material 3, Material Icons Core, ripple) via Compose BOM 2025.06.01 | UI 1.8.3, Material 3 1.3.2 | Apache-2.0 | https://developer.android.com/jetpack/compose |
 | Ktor client (core, OkHttp engine, content negotiation, kotlinx.serialization JSON) | 3.0.3 | Apache-2.0 | https://github.com/ktorio/ktor |
 | OkHttp (incl. okhttp-sse) | 4.12.0 | Apache-2.0 | https://square.github.io/okhttp/ |
 | Okio | 3.9.1 | Apache-2.0 | https://square.github.io/okio/ |
 | Kotlin standard library | 2.1.21 | Apache-2.0 | https://github.com/JetBrains/kotlin |
-| kotlinx.coroutines (core, android) | 1.10.2 | Apache-2.0 | https://github.com/Kotlin/kotlinx.coroutines |
+| kotlinx.coroutines (core, android, guava) | 1.10.2 | Apache-2.0 | https://github.com/Kotlin/kotlinx.coroutines |
 | kotlinx.serialization (core, JSON) | 1.8.1 | Apache-2.0 | https://github.com/Kotlin/kotlinx.serialization |
 | kotlinx-io (core, bytestring) | 0.5.4 | Apache-2.0 | https://github.com/Kotlin/kotlinx-io |
 | Guava ListenableFuture | 1.0 | Apache-2.0 | https://github.com/google/guava |

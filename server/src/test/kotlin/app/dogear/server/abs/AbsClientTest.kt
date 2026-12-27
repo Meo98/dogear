@@ -186,7 +186,7 @@ class AbsClientTest {
         val obj = Json.parseToJsonElement(body).jsonObject
         assertEquals(0.37, obj["ebookProgress"]!!.jsonPrimitive.content.toDouble())
         assertEquals(locator, obj["ebookLocation"]!!.jsonPrimitive.content)
-        assertEquals("false", obj["isFinished"]!!.jsonPrimitive.content)
+        assertFalse("isFinished" in obj, "fertig=false darf nicht als isFinished:false an ABS gehen: $body")
 
         abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(0.5, null))
         assertEquals(JsonNull, Json.parseToJsonElement(body).jsonObject["ebookLocation"])
@@ -204,8 +204,94 @@ class AbsClientTest {
         val obj = Json.parseToJsonElement(body).jsonObject
         assertFalse("isFinished" in obj, "isFinished darf nicht mitgehen: $body")
 
+        abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(0.5, null, fertig = false))
+        assertFalse("isFinished" in Json.parseToJsonElement(body).jsonObject, body)
+
         abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(1.0, null, fertig = true))
         assertEquals("true", Json.parseToJsonElement(body).jsonObject["isFinished"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun hoerbuchAusFixture() = runTest {
+        val abs = client { req ->
+            assertEquals("/api/items/li_hoerbuch", req.url.encodedPath)
+            assertEquals("1", req.url.parameters["expanded"])
+            antwort("item-hoerbuch-expanded.json")
+        }
+        val h = abs.hoerbuch("TEST-TOKEN", "li_hoerbuch")
+        assertEquals("li_hoerbuch", h.buchId)
+        assertEquals(3600.5, h.dauer)
+        assertEquals(3, h.spuren.size)
+        assertEquals(1200.0, h.spuren[1].start)
+        assertEquals(1200.0, h.spuren[1].dauer)
+        assertEquals("audio/mpeg", h.spuren[2].mime)
+        assertEquals(listOf(0, 1, 2), h.spuren.map { it.index })
+        assertEquals(4, h.kapitel.size)
+        assertEquals("Erstes Kapitel", h.kapitel[1].titel)
+        assertEquals(900.0, h.kapitel[1].start)
+        assertEquals(1800.0, h.kapitel[1].ende)
+    }
+
+    @Test
+    fun hoerbuchOhneKapitelErzeugtSpurKapitel() = runTest {
+        val abs = client { antwort("item-hoerbuch-ohne-kapitel.json") }
+        val h = abs.hoerbuch("TEST-TOKEN", "li_hoerbuch")
+        assertEquals(listOf("Kapitel 01", "Kapitel 02", "Kapitel 03"), h.kapitel.map { it.titel })
+        assertEquals(1200.0, h.kapitel[1].start)
+        assertEquals(2400.0, h.kapitel[1].ende)
+        assertEquals(3600.5, h.kapitel[2].ende)
+    }
+
+    @Test
+    fun spurStreamtDateiDerSpurUndReichtRangeDurch() = runTest {
+        var pfad = ""
+        var range: String? = null
+        val abs = client { req ->
+            if (req.url.encodedPath == "/api/items/li_hoerbuch") antwort("item-hoerbuch-expanded.json")
+            else {
+                pfad = req.url.encodedPath
+                range = req.headers[HttpHeaders.Range]
+                respond("audio", HttpStatusCode.PartialContent)
+            }
+        }
+        val status = abs.spur("TEST-TOKEN", "li_hoerbuch", 1, "bytes=0-9") { it.status }
+        assertEquals(HttpStatusCode.PartialContent, status)
+        assertEquals("/api/items/li_hoerbuch/file/2002", pfad)
+        assertEquals("bytes=0-9", range)
+        assertEquals(404, assertFailsWith<AbsFehler> {
+            abs.spur("TEST-TOKEN", "li_hoerbuch", 3, null) { }
+        }.status)
+    }
+
+    @Test
+    fun audioFortschrittSchicktCurrentTime() = runTest {
+        var body = ""
+        val abs = client { req ->
+            body = String(req.body.toByteArray())
+            respond("", HttpStatusCode.OK)
+        }
+        abs.fortschrittSetzen("TEST-TOKEN", "li_hoerbuch", FortschrittSetzen(0.5, null, sekunden = 1800.0, dauer = 3600.0))
+        val obj = Json.parseToJsonElement(body).jsonObject
+        assertEquals(1800.0, obj["currentTime"]!!.jsonPrimitive.content.toDouble())
+        assertEquals(3600.0, obj["duration"]!!.jsonPrimitive.content.toDouble())
+        assertEquals(0.5, obj["progress"]!!.jsonPrimitive.content.toDouble())
+        assertFalse("ebookLocation" in obj, body)
+        assertFalse("ebookProgress" in obj, body)
+        assertFalse("isFinished" in obj, body)
+
+        abs.fortschrittSetzen("TEST-TOKEN", "li_hoerbuch", FortschrittSetzen(1.0, null, fertig = true, sekunden = 3600.0, dauer = 3600.0))
+        assertEquals("true", Json.parseToJsonElement(body).jsonObject["isFinished"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun fortschrittLiestSekunden() = runTest {
+        val abs = client {
+            respond(
+                """{"libraryItemId":"li_hoerbuch","progress":0.5,"currentTime":1800.25,"isFinished":false,"lastUpdate":1}""",
+                HttpStatusCode.OK, json,
+            )
+        }
+        assertEquals(1800.25, abs.fortschritt("TEST-TOKEN", "li_hoerbuch")!!.sekunden)
     }
 
     @Test

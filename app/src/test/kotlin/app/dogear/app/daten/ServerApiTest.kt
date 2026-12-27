@@ -54,6 +54,26 @@ class ServerApiTest {
     }
 
     @Test
+    fun `suche und angebote reichen Sonderzeichen unveraendert durch`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val urls = mutableListOf<io.ktor.http.Url>()
+        val engine = MockEngine { req ->
+            urls += req.url
+            val body = if (req.url.encodedPath.endsWith("/suche")) """{"bibliothek":[],"quellen":[],"quellenHinweis":null}""" else "[]"
+            respond(body, HttpStatusCode.OK, json)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        api.suche("Käse & ?+x")
+        api.angebote("hardcover:1", app.dogear.shared.Art.BUCH)
+
+        assertEquals("Käse & ?+x", urls[0].parameters["q"])
+        assertEquals("hardcover:1", urls[1].parameters["quelleId"])
+        assertEquals("BUCH", urls[1].parameters["art"])
+    }
+
+    @Test
     fun `buchdatei laden 401 meldet ab`() = runBlocking {
         val s = sitzung()
         s.speichern("https://x.test", "TOKEN", "leser")
@@ -139,5 +159,53 @@ class ServerApiTest {
 
         assertEquals(ApiFehler.Server("Adresse ungültig"), assertFailsWith<ApiFehler.Server> { api.weiter() })
         assertEquals(ApiFehler.Server("Adresse ungültig"), assertFailsWith<ApiFehler.Server> { api.anmelden("meo", "a", "b") })
+    }
+
+    @Test
+    fun `hoerbuch und spurUrl`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test/", "TOKEN", "leser")
+        var url: String? = null
+        val engine = MockEngine { req ->
+            url = req.url.toString()
+            respond(
+                """{"buchId":"b1","dauer":200.0,"kapitel":[{"index":0,"titel":"A","start":0.0,"ende":200.0}],""" +
+                    """"spuren":[{"index":0,"start":0.0,"dauer":200.0,"mime":"audio/mpeg"}]}""",
+                HttpStatusCode.OK, json,
+            )
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        val inhalt = api.hoerbuch("b1")
+        assertEquals("https://x.test/api/buch/b1/hoerbuch", url)
+        assertEquals(200.0, inhalt.dauer)
+        assertEquals("audio/mpeg", inhalt.spuren.single().mime)
+        assertEquals("https://x.test/api/buch/b1/spur/3", api.spurUrl("b1", 3))
+    }
+
+    @Test
+    fun `angebote und anfordern warten laenger als andere aufrufe`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val limits = mutableMapOf<String, Pair<Long?, Long?>>()
+        val engine = MockEngine { req ->
+            val t = req.getCapabilityOrNull(io.ktor.client.plugins.HttpTimeoutCapability)
+            limits[req.url.encodedPath] = t?.requestTimeoutMillis to t?.socketTimeoutMillis
+            val body = if (req.url.encodedPath == "/api/anfragen")
+                """{"id":1,"quelleId":"q:1","titel":"A","autoren":[],"art":"BUCH","stand":"WARTET","fortschritt":null,"meldung":null,"buchId":null,"erstellt":1}"""
+            else "[]"
+            respond(body, HttpStatusCode.OK, json)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        api.angebote("hardcover:1", app.dogear.shared.Art.BUCH)
+        api.anfordern(app.dogear.shared.AnfordernAnfrage("hardcover:1", app.dogear.shared.Art.BUCH))
+        api.weiter()
+
+        // Release-Suchen dauern teils über eine Minute (OkHttp bricht sonst nach 10 s ab).
+        assertEquals(150_000L to 150_000L, limits["/api/quelle/angebote"])
+        assertEquals(150_000L to 150_000L, limits["/api/anfragen"])
+        // Alles andere bleibt bei den Vorgaben.
+        assertEquals(null to null, limits["/api/weiter"])
     }
 }

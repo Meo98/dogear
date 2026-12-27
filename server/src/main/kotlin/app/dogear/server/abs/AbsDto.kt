@@ -17,7 +17,14 @@ data class AbsBenutzer(
 )
 
 @Serializable
-data class AbsMe(val mediaProgress: List<AbsFortschritt> = emptyList())
+data class AbsMe(
+    val id: String = "",
+    val username: String = "",
+    val mediaProgress: List<AbsFortschritt> = emptyList(),
+)
+
+/** Wer hinter einem Token steht; `id` ist der Schlüssel für eigene Anfragen. */
+data class AbsIch(val id: String, val benutzer: String)
 
 @Serializable
 data class AbsBibliotheken(val libraries: List<AbsBibliothek>)
@@ -48,6 +55,22 @@ data class AbsMedia(
     val size: Long? = null,
     val ebookFormat: String? = null,
     val ebookFile: AbsEbookDatei? = null,
+    val chapters: List<AbsKapitel> = emptyList(),
+    val tracks: List<AbsSpur> = emptyList(),
+)
+
+@Serializable
+data class AbsKapitel(val id: Int = 0, val start: Double, val end: Double, val title: String = "")
+
+/** AudioTrack.toJSON: `contentUrl` ist `/api/items/{id}/file/{ino}`. */
+@Serializable
+data class AbsSpur(
+    val index: Int = 0,
+    val startOffset: Double = 0.0,
+    val duration: Double = 0.0,
+    val title: String = "",
+    val contentUrl: String,
+    val mimeType: String = "",
 )
 
 @Serializable
@@ -71,6 +94,7 @@ data class AbsFortschritt(
     val progress: Double = 0.0,
     val ebookProgress: Double? = null,
     val ebookLocation: String? = null,
+    val currentTime: Double? = null,
     val isFinished: Boolean = false,
     val lastUpdate: Long = 0,
 )

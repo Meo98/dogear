@@ -2,6 +2,9 @@ package app.dogear.server.comic
 
 import app.dogear.server.Einstellungen
 import app.dogear.server.abs.AbsClient
+import app.dogear.server.anfrage.Abgleich
+import app.dogear.server.anfrage.AnfrageDb
+import app.dogear.server.quelle.ShelfmarkClient
 import app.dogear.server.dogear
 import app.dogear.shared.DogearJson
 import app.dogear.shared.ComicInhalt
@@ -198,7 +201,11 @@ class ComicTest {
             val abs = AbsClient("http://abs.test", AbsClient.httpClient(MockEngine {
                 respond(item, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
             }))
-            application { dogear(abs, Einstellungen(0, "http://abs.test", medien, medien.resolve("cache"))) }
+            val sm = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine { respond("", HttpStatusCode.NotFound) }))
+            val db = AnfrageDb(Files.createTempDirectory("dogear-comic").resolve("dogear.db"))
+            application {
+                dogear(abs, Einstellungen(0, "http://abs.test", medien, medien.resolve("cache")), sm, db, Abgleich(db, sm, abs, adminToken = null))
+            }
             test()
         }
 }

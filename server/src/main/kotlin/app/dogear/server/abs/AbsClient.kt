@@ -7,6 +7,9 @@ import app.dogear.shared.BuchKurz
 import app.dogear.shared.DogearJson
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
+import app.dogear.shared.HoerbuchInhalt
+import app.dogear.shared.Kapitel
+import app.dogear.shared.Spur
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
@@ -71,6 +74,21 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
         return AnmeldeAntwort(token = token, benutzer = user.username)
     }
 
+    /** `GET /api/me`: Benutzer-ID und Name zum Token. */
+    suspend fun ich(token: String): AbsIch {
+        val me = api(token, "/api/me").body<AbsMe>()
+        if (me.id.isBlank()) throw AbsFehler(502, "ABS lieferte keine Benutzer-ID")
+        return AbsIch(me.id, me.username)
+    }
+
+    /** Stösst in allen Buch-Bibliotheken einen Scan an (`POST /api/libraries/{id}/scan`, nur Admin). */
+    suspend fun scan(adminToken: String) {
+        val bibliotheken = api(adminToken, "/api/libraries").body<AbsBibliotheken>().libraries
+        for (bib in bibliotheken.filter { it.mediaType == "book" }) {
+            http.post("$basis/api/libraries/${bib.id}/scan") { bearerAuth(adminToken) }.geprueft()
+        }
+    }
+
     suspend fun buecher(token: String): List<BuchKurz> {
         val bibliotheken = api(token, "/api/libraries").body<AbsBibliotheken>().libraries
         val anteile = fortschrittProItem(token)
@@ -131,6 +149,7 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             locator = f.ebookLocation,
             fertig = f.isFinished,
             aktualisiert = f.lastUpdate,
+            sekunden = f.currentTime,
         )
     }
 
@@ -139,12 +158,54 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(buildJsonObject {
-                put("ebookProgress", JsonPrimitive(f.anteil))
-                put("ebookLocation", f.locator?.let { JsonPrimitive(it) } ?: JsonNull)
-                // Nur mitschicken, wenn gesetzt: isFinished:false würde in ABS einen fertigen Eintrag zurücksetzen.
-                f.fertig?.let { put("isFinished", JsonPrimitive(it)) }
+                val sekunden = f.sekunden
+                val dauer = f.dauer
+                if (sekunden != null) {
+                    // Hörbuch: Zeitposition statt E-Book-Felder.
+                    put("currentTime", JsonPrimitive(sekunden))
+                    dauer?.let { put("duration", JsonPrimitive(it)) }
+                    val progress = if (dauer != null && dauer > 0) sekunden / dauer else f.anteil
+                    put("progress", JsonPrimitive(progress))
+                } else {
+                    put("ebookProgress", JsonPrimitive(f.anteil))
+                    put("ebookLocation", f.locator?.let { JsonPrimitive(it) } ?: JsonNull)
+                }
+                // Nur true mitschicken: isFinished:false würde in ABS einen fertigen Eintrag zurücksetzen.
+                // Alte App-Versionen schicken fertig=false: nie weiterreichen, nur true.
+                f.fertig?.takeIf { it }?.let { put("isFinished", JsonPrimitive(true)) }
             })
         }.geprueft()
+    }
+
+    /** Spuren und Kapitel eines Hörbuchs (`media.tracks`, `media.chapters`). */
+    suspend fun hoerbuch(token: String, id: String): HoerbuchInhalt {
+        val media = api(token, "/api/items/$id?expanded=1").body<AbsItem>().media
+        val spuren = media.tracks.mapIndexed { i, t ->
+            Spur(index = i, start = t.startOffset, dauer = t.duration, mime = t.mimeType)
+        }
+        val kapitel = if (media.chapters.isNotEmpty()) {
+            media.chapters.mapIndexed { i, c -> Kapitel(i, c.title, c.start, c.end) }
+        } else {
+            // Ohne Kapitel: eine Spur = ein Kapitel, Titel = Dateiname ohne Endung.
+            media.tracks.mapIndexed { i, t ->
+                Kapitel(i, t.title.substringBeforeLast('.'), t.startOffset, t.startOffset + t.duration)
+            }
+        }
+        val dauer = media.duration ?: spuren.sumOf { it.dauer }
+        return HoerbuchInhalt(buchId = id, dauer = dauer, kapitel = kapitel, spuren = spuren)
+    }
+
+    /** Streamt die Audiodatei der Spur [index] (Position in der Spurliste); `Range` wird durchgereicht. */
+    suspend fun <T> spur(
+        token: String,
+        id: String,
+        index: Int,
+        range: String?,
+        block: suspend (HttpResponse) -> T,
+    ): T {
+        val tracks = api(token, "/api/items/$id?expanded=1").body<AbsItem>().media.tracks
+        val track = tracks.getOrNull(index) ?: throw AbsFehler(404, "Keine Spur $index für $id")
+        return streamen(token, track.contentUrl, range, block)
     }
 
     /** Streamt das Cover: [block] liest den Body, solange die Verbindung offen ist. */
@@ -199,6 +260,7 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             format = format,
             hinzugefuegt = addedAt,
             fortschritt = fortschritt,
+            dauerSekunden = m.duration?.takeIf { it > 0 && format == BuchFormat.HOERBUCH },
         )
     }
 }

@@ -20,7 +20,7 @@ class MainActivity : FragmentActivity() {
         val app = application as App
         setContent {
             DogearThema {
-                Navigation(sitzung = app.sitzung, api = app.api)
+                Navigation(sitzung = app.sitzung, api = app.api, wiedergabe = app.wiedergabe, schlaftimer = app.schlaftimer)
             }
         }
     }

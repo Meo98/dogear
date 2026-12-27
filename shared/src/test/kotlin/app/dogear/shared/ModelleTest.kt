@@ -16,11 +16,39 @@ class ModelleTest {
     }
 
     @Test
+    fun fortschrittSetzenAltKompatibel() {
+        val f = DogearJson.decodeFromString(
+            FortschrittSetzen.serializer(), """{"anteil":0.4,"locator":null}""",
+        )
+        assertNull(f.sekunden)
+        assertNull(f.dauer)
+        assertNull(f.fertig)
+    }
+
+    @Test
     fun buchKurzRundreise() {
         val buch = BuchKurz("b1", "Titel", null, "Reihe", BuchFormat.EPUB, 1700000000000L, null)
         val json = DogearJson.encodeToString(BuchKurz.serializer(), buch)
         val zurueck = DogearJson.decodeFromString(BuchKurz.serializer(), json)
         assertEquals(buch, zurueck)
         assertNull(zurueck.fortschritt)
+    }
+
+    @Test
+    fun anfordernOhneAngebotId() {
+        val a = DogearJson.decodeFromString(
+            AnfordernAnfrage.serializer(), """{"quelleId":"hardcover:1","art":"HOERBUCH"}""",
+        )
+        assertEquals(Art.HOERBUCH, a.art)
+        assertNull(a.angebotId)
+    }
+
+    @Test
+    fun anfrageOhneNochmalsFeldAltKompatibel() {
+        val a = DogearJson.decodeFromString(
+            Anfrage.serializer(),
+            """{"id":1,"quelleId":"q:1","titel":"A","autoren":[],"art":"BUCH","stand":"FEHLGESCHLAGEN","fortschritt":null,"meldung":null,"buchId":null,"erstellt":1}""",
+        )
+        assertEquals(false, a.nochmalsMoeglich)
     }
 }

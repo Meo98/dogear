@@ -1,6 +1,11 @@
 package app.dogear.app.daten
 
+import app.dogear.shared.Anfrage
+import app.dogear.shared.AnfordernAnfrage
+import app.dogear.shared.Angebot
 import app.dogear.shared.AnmeldeAnfrage
+import app.dogear.shared.Art
+import app.dogear.shared.Suchergebnis
 import app.dogear.shared.AnmeldeAntwort
 import app.dogear.shared.BuchDetail
 import app.dogear.shared.BuchKurz
@@ -9,11 +14,14 @@ import app.dogear.shared.ComicInhalt
 import app.dogear.shared.Fehler
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
+import app.dogear.shared.HoerbuchInhalt
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.header
@@ -27,6 +35,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLParameter
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.jvm.javaio.copyTo
 import kotlinx.coroutines.flow.first
@@ -43,6 +52,8 @@ sealed class ApiFehler(meldung: String) : Exception(meldung) {
 fun neuerHttpClient(engine: HttpClientEngine? = null): HttpClient {
     val konfig: io.ktor.client.HttpClientConfig<*>.() -> Unit = {
         install(ContentNegotiation) { json(DogearJson) }
+        // Ohne Vorgaben: nur Aufrufe mit eigenem `timeout { }` ändern die Engine-Limits.
+        install(HttpTimeout)
         expectSuccess = false
     }
     return if (engine == null) HttpClient(OkHttp, konfig) else HttpClient(engine, konfig)
@@ -86,6 +97,11 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
 
     suspend fun comicInhalt(id: String): ComicInhalt = lesen(angemeldet("/api/buch/$id/comic"))
 
+    suspend fun hoerbuch(id: String): HoerbuchInhalt = lesen(angemeldet("/api/buch/$id/hoerbuch"))
+
+    /** Adresse der Audiodatei Nr. [index]; der Player holt sie selbst (mit [authHeader]). */
+    suspend fun spurUrl(id: String, index: Int): String = "${serverUrl()}/api/buch/$id/spur/$index"
+
     suspend fun seitenUrl(id: String, index: Int, groesse: String = "gross"): String =
         "${serverUrl()}/api/buch/$id/comic/seite/$index?groesse=$groesse"
 
@@ -106,6 +122,30 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
         }
     }
 
+    suspend fun suche(text: String): Suchergebnis =
+        lesen(angemeldet("/api/suche?q=${text.encodeURLParameter()}"))
+
+    /** Release-Suche über Indexer: dauert teils über eine Minute, daher [LANGE_SUCHE]. */
+    suspend fun angebote(quelleId: String, art: Art): List<Angebot> =
+        lesen(angemeldet("/api/quelle/angebote?quelleId=${quelleId.encodeURLParameter()}&art=${art.name}") {
+            langeWarten()
+        })
+
+    /** Ohne `angebotId` sucht der Server die Releases ggf. neu, daher ebenfalls [LANGE_SUCHE]. */
+    suspend fun anfordern(a: AnfordernAnfrage): Anfrage =
+        lesen(angemeldet("/api/anfragen", methode = "POST") {
+            langeWarten()
+            contentType(ContentType.Application.Json)
+            setBody(a)
+        })
+
+    suspend fun anfragen(): List<Anfrage> = lesen(angemeldet("/api/anfragen"))
+
+    suspend fun nochmals(id: Long): Anfrage = lesen(angemeldet("/api/anfragen/$id/nochmals", methode = "POST"))
+
+    /** Cover eines Suchfunds: [pfad] ist der serverrelative `Fund.coverUrl`; Ladung mit [authHeader]. */
+    suspend fun quelleCoverUrl(pfad: String): String = serverUrl() + pfad
+
     suspend fun coverUrl(id: String): String = "${serverUrl()}/api/buch/$id/cover"
 
     /** Header für Bild- und Datei-Ladevorgänge ausserhalb dieses Clients. */
@@ -125,6 +165,14 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
 
     private companion object {
         val ADRESSE = Regex("^https?://[^/\\s]+(/\\S*)?$", RegexOption.IGNORE_CASE)
+
+        /** Zeitlimit für Release-Suchen (OkHttp-Vorgabe wären 10 s). */
+        const val LANGE_SUCHE = 150_000L
+    }
+
+    private fun HttpRequestBuilder.langeWarten() = timeout {
+        requestTimeoutMillis = LANGE_SUCHE
+        socketTimeoutMillis = LANGE_SUCHE
     }
 
     private suspend fun angemeldet(
@@ -139,7 +187,11 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
                 header(HttpHeaders.Authorization, "Bearer ${z.token}")
                 block()
             }
-            if (methode == "PUT") http.put(url, b) else http.get(url, b)
+            when (methode) {
+                "PUT" -> http.put(url, b)
+                "POST" -> http.post(url, b)
+                else -> http.get(url, b)
+            }
         }
         abgelaufenPruefen(antwort)
         return pruefen(antwort)

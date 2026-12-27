@@ -75,7 +75,7 @@ private fun StartInhalt(
             }
         }
         if (d.weiter.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { Reihe("Weiterlesen", d.weiter, api, onBuch) }
+            item(span = { GridItemSpan(maxLineSpan) }) { Reihe("Weiterlesen & Weiterhören", d.weiter, api, onBuch) }
         }
         if (d.neu.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) { Reihe("Neu hinzugefügt", d.neu, api, onBuch) }

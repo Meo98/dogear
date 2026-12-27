@@ -10,6 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.dogear.app.daten.ServerApi
+import app.dogear.app.hoeren.restzeitText
+import app.dogear.shared.BuchFormat
 import app.dogear.shared.BuchKurz
 
 /** Cover mit Titel darunter; Grundbaustein von Reihe und Raster. */
@@ -24,5 +26,10 @@ fun BuchKachel(buch: BuchKurz, api: ServerApi, onClick: () -> Unit, modifier: Mo
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),
         )
+        val dauer = buch.dauerSekunden
+        val anteil = buch.fortschritt
+        if (buch.format == BuchFormat.HOERBUCH && dauer != null && anteil != null && anteil > 0.0 && anteil < 1.0) {
+            Text(restzeitText(dauer * (1 - anteil)), style = MaterialTheme.typography.bodySmall)
+        }
     }
 }

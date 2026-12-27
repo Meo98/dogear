@@ -2,6 +2,18 @@ package app.dogear.server
 
 import app.dogear.server.abs.AbsClient
 import app.dogear.server.abs.AbsFehler
+import app.dogear.server.abs.AbsIch
+import app.dogear.server.anfrage.Abgleich
+import app.dogear.server.anfrage.AnfrageDb
+import app.dogear.server.anfrage.normalisiert
+import app.dogear.server.quelle.COVER_ID
+import app.dogear.server.quelle.ShelfmarkClient
+import app.dogear.server.quelle.ShelfmarkFehler
+import app.dogear.server.quelle.gueltigeQuelleId
+import app.dogear.shared.AnfordernAnfrage
+import app.dogear.shared.AnfrageStand
+import app.dogear.shared.Art
+import app.dogear.shared.Suchergebnis
 import app.dogear.shared.AnmeldeAnfrage
 import app.dogear.shared.BuchFormat
 import app.dogear.shared.DogearJson
@@ -36,11 +48,14 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.copyTo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.concurrent.ConcurrentHashMap
 
 /** Erlaubte Buch-IDs (ABS vergibt UUIDs bzw. li_…); alles andere geht nicht an ABS weiter. */
 private val BUCH_ID = Regex("[A-Za-z0-9_-]+")
@@ -55,9 +70,38 @@ private val BuchIdPruefen = createRouteScopedPlugin("BuchIdPruefen") {
     }
 }
 
+/** Version aus dem Gradle-Projekt (Ressource aus `versionsRessource` in server/build.gradle.kts). */
+internal val SERVER_VERSION: String =
+    Einstellungen::class.java.getResource("version.txt")?.readText()?.trim() ?: "unbekannt"
+
+private const val QUELLEN_WEG = "Quellen gerade nicht erreichbar"
+private const val ANFRAGEN_WEG = "Anfragen gerade nicht verfügbar"
+
+/** ABS-Benutzer je Token, kurz gecacht (ein `/api/me` statt eines pro Aufruf). */
+private class IchCache(private val abs: AbsClient, private val dauerMs: Long = 5 * 60_000) {
+    private val eintraege = ConcurrentHashMap<String, Pair<AbsIch, Long>>()
+
+    suspend fun von(token: String): AbsIch {
+        val jetzt = System.currentTimeMillis()
+        eintraege[token]?.let { (ich, bis) -> if (bis > jetzt) return ich }
+        val ich = abs.ich(token)
+        if (eintraege.size > 1000) eintraege.entries.removeIf { it.value.second <= jetzt }
+        eintraege[token] = ich to (jetzt + dauerMs)
+        return ich
+    }
+}
+
 /** Hängt alle API-Routen an; ABS bleibt Quelle der Wahrheit. */
-fun Application.dogear(abs: AbsClient, einst: Einstellungen) {
+fun Application.dogear(
+    abs: AbsClient,
+    einst: Einstellungen,
+    shelfmark: ShelfmarkClient,
+    /** null = Datenbank liess sich nicht öffnen: Lesen und Hören laufen, Anfragen antworten 503. */
+    anfragenDb: AnfrageDb?,
+    abgleich: Abgleich?,
+) {
     val comics = ComicDienst(einst.cacheDir)
+    val ichCache = IchCache(abs)
     install(ContentNegotiation) { json(DogearJson) }
     install(StatusPages) {
         exception<AbsFehler> { call, e ->
@@ -76,6 +120,10 @@ fun Application.dogear(abs: AbsClient, einst: Einstellungen) {
         exception<UngueltigeBuchId> { call, _ ->
             call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige Buch-ID"))
         }
+        exception<ShelfmarkFehler> { call, e ->
+            if (e.status == 404) call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
+            else call.respond(HttpStatusCode.BadGateway, Fehler(QUELLEN_WEG))
+        }
         exception<PfadVerboten> { call, _ ->
             call.respond(HttpStatusCode.Forbidden, Fehler("Zugriff verweigert"))
         }
@@ -88,7 +136,7 @@ fun Application.dogear(abs: AbsClient, einst: Einstellungen) {
     routing {
         route("/api") {
             get("/status") {
-                call.respond(mapOf("app" to "dogear", "version" to "0.1.0"))
+                call.respond(mapOf("app" to "dogear", "version" to SERVER_VERSION))
             }
             post("/anmelden") {
                 val a = call.receive<AnmeldeAnfrage>()
@@ -113,6 +161,107 @@ fun Application.dogear(abs: AbsClient, einst: Einstellungen) {
             get("/weiter") {
                 val token = call.token() ?: return@get call.nichtAngemeldet()
                 call.respond(abs.inArbeit(token))
+            }
+            get("/suche") {
+                val token = call.token() ?: return@get call.nichtAngemeldet()
+                val q = call.request.queryParameters["q"]?.trim().orEmpty()
+                if (q.isEmpty()) return@get call.respond(HttpStatusCode.BadRequest, Fehler("Suchtext fehlt"))
+                val ergebnis = coroutineScope {
+                    // Shelfmark parallel; fällt es aus, gibt es trotzdem die Bibliothekstreffer.
+                    val quellen = async {
+                        try {
+                            shelfmark.suche(q)
+                        } catch (e: ShelfmarkFehler) {
+                            null
+                        }
+                    }
+                    // Jedes Wort muss vorkommen, Reihenfolge egal («kafka process» findet «Der Process»).
+                    val woerter = normalisiert(q).split(' ').filter { it.isNotEmpty() }
+                    val bibliothek = if (woerter.isEmpty()) emptyList() else abs.buecher(token).filter { b ->
+                        val text = normalisiert(listOfNotNull(b.titel, b.autor, b.reihe).joinToString(" "))
+                        woerter.all { text.contains(it) }
+                    }
+                    val funde = quellen.await()
+                    Suchergebnis(bibliothek, funde.orEmpty(), if (funde == null) QUELLEN_WEG else null)
+                }
+                call.respond(ergebnis)
+            }
+            get("/quelle/angebote") {
+                val token = call.token() ?: return@get call.nichtAngemeldet()
+                val quelleId = call.request.queryParameters["quelleId"]?.takeIf(::gueltigeQuelleId)
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige quelleId"))
+                val art = artAus(call.request.queryParameters["art"])
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Unbekannte Art"))
+                ichCache.von(token) // nur angemeldete ABS-Konten
+                call.respond(shelfmark.angebote(quelleId, art))
+            }
+            get("/quelle/cover/{coverId}") {
+                val token = call.token() ?: return@get call.nichtAngemeldet()
+                // Nur IDs aus der Suche; Pfade oder URLs nimmt Dogear vom Client nie an.
+                val coverId = call.parameters["coverId"]?.takeIf { COVER_ID.matches(it) }
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige Cover-ID"))
+                if (shelfmark.coverPfad(coverId) == null) {
+                    return@get call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
+                }
+                ichCache.von(token)
+                shelfmark.cover(coverId) { antwort ->
+                    call.response.header(HttpHeaders.CacheControl, "max-age=86400")
+                    call.durchreichen(antwort)
+                }
+            }
+            route("/anfragen") {
+                post {
+                    val token = call.token() ?: return@post call.nichtAngemeldet()
+                    val anfragen = anfragenDb ?: return@post call.anfragenWeg()
+                    val a = call.receive<AnfordernAnfrage>()
+                    if (!gueltigeQuelleId(a.quelleId)) {
+                        return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige quelleId"))
+                    }
+                    val ich = ichCache.von(token)
+                    val auswahl = shelfmark.waehlen(a.quelleId, a.art, a.angebotId)
+                        ?: return@post call.respond(HttpStatusCode.NotFound, Fehler("Kein passendes Angebot gefunden"))
+                    // Schon offen angefordert (Doppeltipp, Wiederholung nach Zeitüberschreitung): dieselbe Anfrage.
+                    withContext(Dispatchers.IO) { anfragen.offeneMitAufgabe(ich.id, auswahl.aufgabeId) }
+                        ?.let { return@post call.respond(it) }
+                    val b = shelfmark.bestellen(auswahl)
+                    val anfrage = withContext(Dispatchers.IO) {
+                        anfragen.anlegenFallsNeu(ich.id, a.quelleId, b.titel, b.autoren, a.art, b.aufgabeId)
+                    }
+                    call.respond(anfrage)
+                }
+                get {
+                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val anfragen = anfragenDb ?: return@get call.anfragenWeg()
+                    val ich = ichCache.von(token)
+                    abgleich?.zuordnenFuer(ich.id, token)
+                    call.respond(withContext(Dispatchers.IO) { anfragen.fuerBenutzer(ich.id) })
+                }
+                post("/{id}/nochmals") {
+                    val token = call.token() ?: return@post call.nichtAngemeldet()
+                    val anfragen = anfragenDb ?: return@post call.anfragenWeg()
+                    val id = call.parameters["id"]?.toLongOrNull()
+                        ?: return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige Anfrage-ID"))
+                    val ich = ichCache.von(token)
+                    // Nur eigene Anfragen; fremde sehen aus wie nicht vorhandene.
+                    val zeile = withContext(Dispatchers.IO) { anfragen.eigeneZeile(ich.id, id) }
+                        ?: return@post call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
+                    val aufgabe = zeile.shelfmarkId
+                    if (!zeile.anfrage.nochmalsMoeglich || aufgabe == null) {
+                        return@post call.respond(HttpStatusCode.Conflict, Fehler(NICHT_WIEDERHOLBAR))
+                    }
+                    try {
+                        shelfmark.nochmals(aufgabe)
+                    } catch (e: ShelfmarkFehler) {
+                        // Shelfmark lehnt ab (nicht wiederholbar, nicht mehr vorhanden): kein Ausfall, sondern ein Zustand.
+                        if (e.status !in setOf(403, 404, 409)) throw e
+                        return@post call.respond(HttpStatusCode.Conflict, Fehler(NICHT_WIEDERHOLBAR))
+                    }
+                    val neu = withContext(Dispatchers.IO) {
+                        anfragen.aktualisieren(id, AnfrageStand.WARTET, null, null, null)
+                        anfragen.eigene(ich.id, id)
+                    } ?: return@post call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
+                    call.respond(neu)
+                }
             }
             route("/buch/{id}") {
                 install(BuchIdPruefen)
@@ -153,6 +302,19 @@ fun Application.dogear(abs: AbsClient, einst: Einstellungen) {
                     call.response.header(HttpHeaders.CacheControl, "max-age=31536000, immutable")
                     call.respondBytes(bytes, ContentType.Image.JPEG)
                 }
+                get("/hoerbuch") {
+                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    call.respond(abs.hoerbuch(token, call.parameters["id"]!!))
+                }
+                get("/spur/{index}") {
+                    val index = call.parameters["index"]?.toIntOrNull()?.takeIf { it >= 0 }
+                        ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültiger Spur-Index"))
+                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val range = call.request.header(HttpHeaders.Range)
+                    abs.spur(token, call.parameters["id"]!!, index, range) { antwort ->
+                        call.durchreichen(antwort)
+                    }
+                }
                 get("/fortschritt") {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
                     val f = abs.fortschritt(token, call.parameters["id"]!!)
@@ -186,10 +348,17 @@ private suspend fun comicPfad(abs: AbsClient, einst: Einstellungen, token: Strin
     }
 }
 
+private fun artAus(text: String?): Art? = Art.entries.firstOrNull { it.name.equals(text, ignoreCase = true) }
+
 private fun ApplicationCall.token(): String? =
     request.header(HttpHeaders.Authorization)
         ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
         ?.substring(7)?.trim()?.takeIf { it.isNotEmpty() }
+
+private const val NICHT_WIEDERHOLBAR = "Dieser Download lässt sich nicht wiederholen"
+
+private suspend fun ApplicationCall.anfragenWeg() =
+    respond(HttpStatusCode.ServiceUnavailable, Fehler(ANFRAGEN_WEG))
 
 private suspend fun ApplicationCall.nichtAngemeldet() =
     respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))

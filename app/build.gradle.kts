@@ -32,8 +32,8 @@ android {
         applicationId = "app.dogear"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 4
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Vorgabe-Server der Anmeldemaske; kommt aus ~/.gradle/gradle.properties, nicht aus dem Repo.
         buildConfigField("String", "STANDARD_SERVER", "\"${providers.gradleProperty("dogear.server").getOrElse("")}\"")
@@ -52,6 +52,11 @@ android {
     }
 
     buildTypes {
+        // Debug läuft neben der installierten Release-App (eigene ID, eigene Sitzung);
+        // der Name «Dogear Debug» kommt aus src/debug/res.
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = false
             if (hatReleaseSignatur) {
@@ -116,6 +121,10 @@ dependencies {
     implementation(libs.readium.navigator)
     implementation(libs.readium.adapter.pdfium)
     implementation(libs.androidx.fragment.compose)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.session)
+    implementation(libs.media3.datasource.okhttp)
+    implementation(libs.kotlinx.coroutines.guava)
 
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)

@@ -1,0 +1,270 @@
+package app.dogear.server.quelle
+
+import app.dogear.shared.Angebot
+import app.dogear.shared.Art
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+
+class ShelfmarkClientTest {
+
+    private fun fixture(name: String): String =
+        checkNotNull(javaClass.getResource("/shelfmark/$name")) { "Fixture fehlt: $name" }.readText()
+
+    private val json = headersOf(HttpHeaders.ContentType, "application/json")
+
+    private fun MockRequestHandleScope.antwort(name: String): HttpResponseData =
+        respond(fixture(name), HttpStatusCode.OK, json)
+
+    private fun client(
+        uhr: () -> Long = System::currentTimeMillis,
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+    ) = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(handler)), uhr)
+
+    @Test
+    fun sucheAusFixture() = runTest {
+        val sm = client { req ->
+            assertEquals("/api/metadata/search", req.url.encodedPath)
+            assertEquals("Kafka", req.url.parameters["query"])
+            antwort("suche.json")
+        }
+        val funde = sm.suche("Kafka")
+        assertEquals(2, funde.size)
+        val f = funde[0]
+        assertEquals("hardcover:1001", f.quelleId)
+        assertEquals("Die Verwandlung", f.titel)
+        assertEquals(listOf("Franz Kafka"), f.autoren)
+        // Kein Shelfmark-Pfad nach aussen: nur eine undurchsichtige Dogear-Cover-ID.
+        val coverUrl = checkNotNull(f.coverUrl)
+        assertTrue(coverUrl.startsWith("/api/quelle/cover/"), coverUrl)
+        assertFalse(coverUrl.contains("url=") || coverUrl.contains("/api/covers/"), coverUrl)
+        assertEquals(
+            "/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3QvY292ZXIuanBn",
+            sm.coverPfad(coverUrl.removePrefix("/api/quelle/cover/")),
+        )
+        assertEquals(1915, f.jahr)
+        assertNull(funde[1].coverUrl)
+        assertNull(funde[1].jahr)
+    }
+
+    @Test
+    fun angeboteAusFixture() = runTest {
+        val sm = client { req ->
+            assertEquals("/api/releases", req.url.encodedPath)
+            assertEquals("hardcover", req.url.parameters["provider"])
+            assertEquals("1001", req.url.parameters["book_id"])
+            when (req.url.parameters["content_type"]) {
+                "ebook" -> antwort("angebote-buch.json")
+                "audiobook" -> antwort("angebote-hoerbuch.json")
+                else -> error("content_type fehlt")
+            }
+        }
+        val buch = sm.angebote("hardcover:1001", Art.BUCH)
+        assertEquals(4, buch.size)
+        val epub = buch[2]
+        // Undurchsichtige ID: keine Indexer-URL nach aussen.
+        assertTrue(COVER_ID.matches(epub.angebotId), epub.angebotId)
+        assertFalse(epub.angebotId.contains("indexer"), epub.angebotId)
+        assertEquals("epub", epub.format) // aus dem Titel erkannt
+        assertEquals(3286000L, epub.groesse)
+        assertEquals("prowlarr", epub.quelle)
+        assertEquals(Art.BUCH, epub.art)
+        assertNull(buch[0].format)
+        assertEquals("pdf", buch[1].format)
+        assertEquals("cbz", buch[3].format) // aus extra.formats
+        val hb = sm.angebote("hardcover:1001", Art.HOERBUCH)
+        assertEquals(listOf(Art.HOERBUCH, Art.HOERBUCH), hb.map { it.art })
+    }
+
+    @Test
+    fun ungueltigeQuelleIdWirdAbgelehnt() = runTest {
+        val sm = client { error("darf nicht aufgerufen werden") }
+        assertFailsWith<IllegalArgumentException> { sm.angebote("ohne-doppelpunkt", Art.BUCH) }
+    }
+
+    private fun angebot(id: String, format: String?, art: Art = Art.BUCH) =
+        Angebot(id, format, null, "prowlarr", art, "Titel $id")
+
+    @Test
+    fun bestesAngebotBevorzugtEpub() {
+        val liste = listOf(angebot("1", null), angebot("2", "cbz"), angebot("3", "pdf"), angebot("4", "epub"))
+        assertEquals("4", bestesAngebot(liste, Art.BUCH)?.angebotId)
+        assertEquals("3", bestesAngebot(liste.filter { it.format != "epub" }, Art.BUCH)?.angebotId)
+        assertEquals("2", bestesAngebot(listOf(angebot("1", null), angebot("2", "cbr")), Art.BUCH)?.angebotId)
+        assertEquals("1", bestesAngebot(listOf(angebot("1", null), angebot("2", "mobi")), Art.BUCH)?.angebotId)
+        // Hörbuch-Angebote zählen für ein Buch nicht.
+        assertEquals("5", bestesAngebot(listOf(angebot("9", "epub", Art.HOERBUCH), angebot("5", null)), Art.BUCH)?.angebotId)
+        assertNull(bestesAngebot(emptyList(), Art.BUCH))
+    }
+
+    @Test
+    fun hoerbuchAngebotGewaehlt() {
+        val liste = listOf(angebot("1", "epub"), angebot("2", "m4b", Art.HOERBUCH), angebot("3", null, Art.HOERBUCH))
+        assertEquals("2", bestesAngebot(liste, Art.HOERBUCH)?.angebotId)
+        assertNull(bestesAngebot(listOf(angebot("1", "epub")), Art.HOERBUCH))
+    }
+
+    @Test
+    fun herunterladenSchicktVollesRelease() = runTest {
+        var body = ""
+        var methode: HttpMethod? = null
+        val sm = client { req ->
+            when (req.url.encodedPath) {
+                "/api/releases" -> antwort("angebote-buch.json")
+                "/api/releases/download" -> {
+                    methode = req.method
+                    body = String(req.body.toByteArray())
+                    antwort("download.json")
+                }
+                else -> error("unerwartet: ${req.url}")
+            }
+        }
+        val b = checkNotNull(sm.herunterladen("hardcover:1001", Art.BUCH, null))
+        assertEquals("1:https://indexer.test/details/a3", b.aufgabeId)
+        assertEquals("Die Verwandlung", b.titel)
+        assertEquals(listOf("Franz Kafka"), b.autoren)
+        assertEquals(HttpMethod.Post, methode)
+        val o = Json.parseToJsonElement(body).jsonObject
+        assertEquals("prowlarr", o["source"]!!.jsonPrimitive.content)
+        assertEquals("1:https://indexer.test/details/a3", o["source_id"]!!.jsonPrimitive.content)
+        assertEquals("ebook", o["content_type"]!!.jsonPrimitive.content)
+        assertEquals("Die Verwandlung", o["title"]!!.jsonPrimitive.content)
+        assertEquals("Franz Kafka", o["author"]!!.jsonPrimitive.content)
+        assertEquals("nzb", o["protocol"]!!.jsonPrimitive.content)
+        // extra geht unverändert mit (Shelfmark braucht es für den Download).
+        assertEquals(1, o["extra"]!!.jsonObject["indexer_id"]!!.jsonPrimitive.content.toInt())
+    }
+
+    @Test
+    fun herunterladenMitAngebotId() = runTest {
+        var sourceId = ""
+        var releasesAufrufe = 0
+        val sm = client { req ->
+            if (req.url.encodedPath == "/api/releases") { releasesAufrufe++; antwort("angebote-buch.json") }
+            else {
+                sourceId = Json.parseToJsonElement(String(req.body.toByteArray())).jsonObject["source_id"]!!.jsonPrimitive.content
+                antwort("download.json")
+            }
+        }
+        val pdf = sm.angebote("hardcover:1001", Art.BUCH)[1]
+        assertEquals("1:https://indexer.test/details/a2", sm.herunterladen("hardcover:1001", Art.BUCH, pdf.angebotId)?.aufgabeId)
+        assertEquals("1:https://indexer.test/details/a2", sourceId)
+        // Das gewählte Angebot kommt aus dem Speicher: kein zweiter Release-Abruf.
+        assertEquals(1, releasesAufrufe)
+        // Rohe Indexer-IDs nimmt der Server nicht an.
+        assertNull(sm.herunterladen("hardcover:1001", Art.BUCH, "1:https://indexer.test/details/a2"))
+        assertNull(sm.herunterladen("hardcover:1001", Art.BUCH, "gibt-es-nicht"))
+    }
+
+    @Test
+    fun angeboteNachZehnMinutenNeuGesucht() = runTest {
+        var jetzt = 0L
+        var releasesAufrufe = 0
+        val sm = client(uhr = { jetzt }) { req ->
+            if (req.url.encodedPath == "/api/releases") {
+                releasesAufrufe++
+                antwort(if (req.url.parameters["content_type"] == "audiobook") "angebote-hoerbuch.json" else "angebote-buch.json")
+            } else antwort("download.json")
+        }
+        val id = sm.angebote("hardcover:1001", Art.BUCH)[2].angebotId
+        jetzt = 9 * 60_000L
+        assertEquals("1:https://indexer.test/details/a3", sm.herunterladen("hardcover:1001", Art.BUCH, id)?.aufgabeId)
+        assertEquals(1, releasesAufrufe)
+        // Art gehört zum Schlüssel: Hörbuch-Angebote kommen nicht aus dem Buch-Speicher.
+        assertNull(sm.herunterladen("hardcover:1001", Art.HOERBUCH, id))
+        assertEquals(2, releasesAufrufe)
+        // Abgelaufen: neu suchen, dieselbe ID findet dasselbe Angebot.
+        jetzt = 21 * 60_000L
+        assertEquals("1:https://indexer.test/details/a3", sm.herunterladen("hardcover:1001", Art.BUCH, id)?.aufgabeId)
+        assertEquals(3, releasesAufrufe)
+    }
+
+    @Test
+    fun doppelteFundeUndAngeboteEinmal() = runTest {
+        val sm = client { req ->
+            if (req.url.encodedPath == "/api/metadata/search") {
+                respond(
+                    """{"books":[{"provider":"hardcover","provider_id":"1","title":"A"},{"provider":"hardcover","provider_id":"1","title":"A"},{"provider":"hardcover","provider_id":"2","title":"B"}]}""",
+                    HttpStatusCode.OK, json,
+                )
+            } else {
+                respond(
+                    """{"releases":[{"source":"prowlarr","source_id":"x"},{"source":"prowlarr","source_id":"x"},{"source":"prowlarr","source_id":"y"}]}""",
+                    HttpStatusCode.OK, json,
+                )
+            }
+        }
+        assertEquals(listOf("hardcover:1", "hardcover:2"), sm.suche("a").map { it.quelleId })
+        assertEquals(2, sm.angebote("hardcover:1", Art.BUCH).map { it.angebotId }.distinct().size)
+        assertEquals(2, sm.angebote("hardcover:2", Art.BUCH).size)
+    }
+
+    @Test
+    fun aktivitaetAusFixture() = runTest {
+        val sm = client { req ->
+            assertEquals("/api/activity/snapshot", req.url.encodedPath)
+            antwort("aktivitaet.json")
+        }
+        val a = sm.aktivitaet().associateBy { it.id }
+        assertEquals(4, a.size)
+        assertEquals("downloading", a["1:https://indexer.test/details/a3"]!!.status)
+        assertEquals(42.0, a["1:https://indexer.test/details/a3"]!!.fortschritt)
+        assertEquals("No book files found in download", a["1:https://indexer.test/details/a2"]!!.meldung)
+        assertEquals("complete", a["1:https://indexer.test/details/h1"]!!.status)
+    }
+
+    @Test
+    fun nochmalsKodiertAufgabeId() = runTest {
+        var segmente = emptyList<String>()
+        var methode: HttpMethod? = null
+        val sm = client { req ->
+            segmente = req.url.segments
+            methode = req.method
+            respond("""{"status":"queued"}""", HttpStatusCode.OK, json)
+        }
+        sm.nochmals("1:https://indexer.test/details/a2")
+        assertEquals(HttpMethod.Post, methode)
+        // Die ID enthält «/»: sie muss ein einziges Pfadsegment bleiben.
+        assertEquals(listOf("api", "download", "1:https://indexer.test/details/a2", "retry"), segmente)
+    }
+
+    @Test
+    fun fehlerWirdShelfmarkFehler() = runTest {
+        val sm = client { respond("""{"error":"No metadata provider configured"}""", HttpStatusCode.ServiceUnavailable, json) }
+        val e = assertFailsWith<ShelfmarkFehler> { sm.suche("x") }
+        assertEquals(503, e.status)
+        val weg = client { throw java.io.IOException("Connection refused") }
+        assertFailsWith<ShelfmarkFehler> { weg.suche("x") }
+    }
+
+    @Test
+    fun coverRegisterBegrenztUndStabil() {
+        val r = CoverRegister(groesse = 2)
+        val a = checkNotNull(r.merken("/api/covers/a?url=QQ=="))
+        assertEquals(a, r.merken("/api/covers/a?url=QQ=="))
+        val b = checkNotNull(r.merken("/api/covers/b?url=Qg=="))
+        r.merken("/api/covers/c?url=Qw==")
+        assertNull(r.pfad(a)) // ältester Eintrag verdrängt
+        assertEquals("/api/covers/b?url=Qg==", r.pfad(b))
+        assertNull(r.pfad("unbekannt"))
+        // Fremde URLs (Shelfmark-Cover-Cache aus) bekommen keine ID.
+        assertNull(r.merken("https://evil.test/x.jpg"))
+    }
+}
