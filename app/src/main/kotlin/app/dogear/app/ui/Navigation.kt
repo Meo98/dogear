@@ -1,6 +1,19 @@
 package app.dogear.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.ContextCompat
+import app.dogear.app.hoeren.MiniPlayer
+import app.dogear.app.hoeren.PlayerScreen
+import app.dogear.app.hoeren.PlayerViewModel
+import app.dogear.app.hoeren.Schlaftimer
+import app.dogear.app.hoeren.WiedergabeVerbindung
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -65,7 +78,7 @@ private enum class Ziel(val titel: String, val icon: ImageVector, val platzhalte
 
 /** Ohne Sitzung Anmeldung, sonst die untere Leiste mit den vier Zielen. */
 @Composable
-fun Navigation(sitzung: Sitzung, api: ServerApi) {
+fun Navigation(sitzung: Sitzung, api: ServerApi, wiedergabe: WiedergabeVerbindung, schlaftimer: Schlaftimer) {
     // Erst nach dem ersten DataStore-Lesen entscheiden, sonst blitzt kurz die Anmeldung auf.
     val fluss = remember(sitzung) { sitzung.zustand.map { Geladen(it) } }
     val geladen by fluss.collectAsStateWithLifecycle(initialValue = null)
@@ -77,7 +90,7 @@ fun Navigation(sitzung: Sitzung, api: ServerApi) {
             AnmeldenScreen(vm)
         }
     } else {
-        Hauptansicht(api, sitzung)
+        Hauptansicht(api, sitzung, wiedergabe, schlaftimer)
     }
 }
 
@@ -87,7 +100,7 @@ private data class Geladen(val zustand: SitzungZustand?)
 fun sitzungsSchluessel(art: String, sitzungId: String) = "$art-$sitzungId"
 
 @Composable
-private fun Hauptansicht(api: ServerApi, sitzung: Sitzung) {
+private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: WiedergabeVerbindung, schlaftimer: Schlaftimer) {
     var aktuell by rememberSaveable { mutableStateOf(Ziel.START) }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     // Neue Kennung je Anmeldung: rememberSaveable überlebt Drehen, aber nicht das Verlassen der Hauptansicht.
@@ -97,6 +110,33 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung) {
     val kontext = LocalContext.current
     val publikationen = remember(api) { Publikationen(kontext, api) }
     val leseEinstellungen = remember { LeseEinstellungenSpeicher(kontext) }
+    var playerOffen by rememberSaveable { mutableStateOf(false) }
+    val hoerZustand by wiedergabe.zustand.collectAsStateWithLifecycle()
+    // Eine laufende Wiedergabe (z. B. nach dem Wegwischen der App) sofort anzeigen.
+    LaunchedEffect(Unit) { wiedergabe.verbinden() }
+    // Beim ersten Abspielen ab Android 13 nach Benachrichtigungen fragen; eine Ablehnung stoppt nichts.
+    var benachrichtigungGefragt by rememberSaveable { mutableStateOf(false) }
+    val benachrichtigungFrage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun hoeren(id: String) {
+        if (hoerZustand.buchId != id) {
+            if (Build.VERSION.SDK_INT >= 33 && !benachrichtigungGefragt &&
+                ContextCompat.checkSelfPermission(kontext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                benachrichtigungGefragt = true
+                benachrichtigungFrage.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            wiedergabe.starten(id)
+        }
+        playerOffen = true
+    }
+    if (playerOffen) {
+        BackHandler { playerOffen = false }
+        EigeneViewModels {
+            val pvm: PlayerViewModel = viewModel(factory = PlayerViewModel.Fabrik(wiedergabe, schlaftimer))
+            PlayerScreen(pvm, api, onZurueck = { playerOffen = false })
+        }
+        return
+    }
     val buch = detailId
     if (buch != null) {
         val lesen = leser
@@ -124,7 +164,7 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung) {
                 val vm: DetailViewModel = viewModel(factory = DetailViewModel.Fabrik(api, buch))
                 DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
                     if (lesbar(d.kurz.format)) leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
-                })
+                }, onHoeren = { d -> hoeren(d.kurz.id) }, hoerZustand = hoerZustand)
             }
         }
         return
@@ -133,14 +173,17 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung) {
     val bibVm: BibliothekViewModel = viewModel(key = sitzungsSchluessel("bibliothek", sitzungId), factory = BibliothekViewModel.Fabrik(api))
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                Ziel.entries.forEach { z ->
-                    NavigationBarItem(
-                        selected = aktuell == z,
-                        onClick = { aktuell = z },
-                        icon = { Icon(z.icon, contentDescription = null) },
-                        label = { Text(z.titel) },
-                    )
+            Column {
+                MiniPlayer(hoerZustand, api, onOeffnen = { playerOffen = true }, onAbspielenPause = wiedergabe::abspielenPause)
+                NavigationBar {
+                    Ziel.entries.forEach { z ->
+                        NavigationBarItem(
+                            selected = aktuell == z,
+                            onClick = { aktuell = z },
+                            icon = { Icon(z.icon, contentDescription = null) },
+                            label = { Text(z.titel) },
+                        )
+                    }
                 }
             }
         },

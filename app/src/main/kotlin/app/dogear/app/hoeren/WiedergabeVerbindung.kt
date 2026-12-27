@@ -95,6 +95,9 @@ class WiedergabeVerbindung(context: Context) {
         springenMit(c, k.start)
     }
 
+    /** Pausiert (anders als [abspielenPause] nie ein Start), z. B. für den Schlaftimer. */
+    fun pausieren() = mit { c -> c.pause() }
+
     fun lautstaerke(f: Float) = mit { c -> c.volume = f.coerceIn(0f, 1f) }
 
     /** Hält an und leert die Playlist; der Dienst speichert die Position beim Anhalten. */

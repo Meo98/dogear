@@ -245,6 +245,7 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             format = format,
             hinzugefuegt = addedAt,
             fortschritt = fortschritt,
+            dauerSekunden = m.duration?.takeIf { it > 0 && format == BuchFormat.HOERBUCH },
         )
     }
 }

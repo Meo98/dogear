@@ -34,6 +34,8 @@ data class BuchKurz(
     val format: BuchFormat,
     val hinzugefuegt: Long,
     val fortschritt: Double?,
+    /** Gesamtdauer eines Hörbuchs in Sekunden; für die Restzeit auf der Kachel. */
+    val dauerSekunden: Double? = null,
 )
 
 @Serializable
