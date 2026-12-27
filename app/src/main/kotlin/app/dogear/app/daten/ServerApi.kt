@@ -1,6 +1,11 @@
 package app.dogear.app.daten
 
+import app.dogear.shared.Anfrage
+import app.dogear.shared.AnfordernAnfrage
+import app.dogear.shared.Angebot
 import app.dogear.shared.AnmeldeAnfrage
+import app.dogear.shared.Art
+import app.dogear.shared.Suchergebnis
 import app.dogear.shared.AnmeldeAntwort
 import app.dogear.shared.BuchDetail
 import app.dogear.shared.BuchKurz
@@ -28,6 +33,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLParameter
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.jvm.javaio.copyTo
 import kotlinx.coroutines.flow.first
@@ -112,6 +118,25 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
         }
     }
 
+    suspend fun suche(text: String): Suchergebnis =
+        lesen(angemeldet("/api/suche?q=${text.encodeURLParameter()}"))
+
+    suspend fun angebote(quelleId: String, art: Art): List<Angebot> =
+        lesen(angemeldet("/api/quelle/angebote?quelleId=${quelleId.encodeURLParameter()}&art=${art.name}"))
+
+    suspend fun anfordern(a: AnfordernAnfrage): Anfrage =
+        lesen(angemeldet("/api/anfragen", methode = "POST") {
+            contentType(ContentType.Application.Json)
+            setBody(a)
+        })
+
+    suspend fun anfragen(): List<Anfrage> = lesen(angemeldet("/api/anfragen"))
+
+    suspend fun nochmals(id: Long): Anfrage = lesen(angemeldet("/api/anfragen/$id/nochmals", methode = "POST"))
+
+    /** Cover eines Suchfunds: [pfad] ist der serverrelative `Fund.coverUrl`; Ladung mit [authHeader]. */
+    suspend fun quelleCoverUrl(pfad: String): String = serverUrl() + pfad
+
     suspend fun coverUrl(id: String): String = "${serverUrl()}/api/buch/$id/cover"
 
     /** Header für Bild- und Datei-Ladevorgänge ausserhalb dieses Clients. */
@@ -145,7 +170,11 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
                 header(HttpHeaders.Authorization, "Bearer ${z.token}")
                 block()
             }
-            if (methode == "PUT") http.put(url, b) else http.get(url, b)
+            when (methode) {
+                "PUT" -> http.put(url, b)
+                "POST" -> http.post(url, b)
+                else -> http.get(url, b)
+            }
         }
         abgelaufenPruefen(antwort)
         return pruefen(antwort)

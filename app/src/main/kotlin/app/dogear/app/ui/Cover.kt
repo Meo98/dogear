@@ -87,3 +87,41 @@ fun Cover(buch: BuchKurz, api: ServerApi, modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** Cover eines Suchfunds (2:3): lädt `coverUrl` vom Server mit Anmelde-Header; ohne Bild Initialen. */
+@Composable
+fun FundCover(coverUrl: String?, titel: String, api: ServerApi, modifier: Modifier = Modifier) {
+    val quelle by produceState<CoverQuelle?>(null, coverUrl) {
+        value = if (coverUrl == null) null else try {
+            CoverQuelle(api.quelleCoverUrl(coverUrl), api.authHeader())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiFehler) {
+            null
+        }
+    }
+    Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp))) {
+        val ersatz: @Composable () -> Unit = {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                Text(initialen(titel), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+        }
+        val q = quelle
+        if (q == null) {
+            ersatz()
+        } else {
+            val anfrage = ImageRequest.Builder(LocalContext.current)
+                .data(q.url)
+                .httpHeaders(NetworkHeaders.Builder().add(q.header.first, q.header.second).build())
+                .build()
+            SubcomposeAsyncImage(
+                model = anfrage,
+                contentDescription = titel,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                loading = { ersatz() },
+                error = { ersatz() },
+            )
+        }
+    }
+}

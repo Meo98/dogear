@@ -61,6 +61,10 @@ import androidx.compose.ui.platform.LocalContext
 import app.dogear.shared.BuchFormat
 import java.util.UUID
 import app.dogear.app.start.StartScreen
+import app.dogear.app.anfragen.AnfragenScreen
+import app.dogear.app.anfragen.AnfragenViewModel
+import app.dogear.app.suche.SucheScreen
+import app.dogear.app.suche.SucheViewModel
 import app.dogear.app.start.StartViewModel
 import app.dogear.app.daten.ServerApi
 import app.dogear.app.daten.Sitzung
@@ -72,8 +76,8 @@ import kotlinx.coroutines.launch
 private enum class Ziel(val titel: String, val icon: ImageVector, val platzhalter: String) {
     START("Start", Icons.Default.Home, "Start"),
     BIBLIOTHEK("Bibliothek", Icons.AutoMirrored.Filled.List, "Bibliothek"),
-    SUCHEN("Suchen", Icons.Default.Search, "Suchen kommt in Teil 3"),
-    VERLAUF("Verlauf", Icons.Default.DateRange, "kommt in Teil 3"),
+    SUCHEN("Suchen", Icons.Default.Search, "Suchen"),
+    VERLAUF("Verlauf", Icons.Default.DateRange, "Verlauf"),
 }
 
 /** Ohne Sitzung Anmeldung, sonst die untere Leiste mit den vier Zielen. */
@@ -171,6 +175,8 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     }
     val startVm: StartViewModel = viewModel(key = sitzungsSchluessel("start", sitzungId), factory = StartViewModel.Fabrik(api))
     val bibVm: BibliothekViewModel = viewModel(key = sitzungsSchluessel("bibliothek", sitzungId), factory = BibliothekViewModel.Fabrik(api))
+    val sucheVm: SucheViewModel = viewModel(key = sitzungsSchluessel("suche", sitzungId), factory = SucheViewModel.Fabrik(api))
+    val anfragenVm: AnfragenViewModel = viewModel(key = sitzungsSchluessel("anfragen", sitzungId), factory = AnfragenViewModel.Fabrik(api))
     Scaffold(
         bottomBar = {
             Column {
@@ -192,11 +198,12 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
         when (aktuell) {
             Ziel.START -> StartScreen(startVm, api, onSuchen = { aktuell = Ziel.SUCHEN }, onBuch = { detailId = it.id }, modifier = m)
             Ziel.BIBLIOTHEK -> BibliothekScreen(bibVm, api, onBuch = { detailId = it.id }, modifier = m)
+            Ziel.SUCHEN -> SucheScreen(sucheVm, api, onBuch = { detailId = it.id }, modifier = m)
             Ziel.VERLAUF -> Box(m.fillMaxSize()) {
-                Text(aktuell.platzhalter, Modifier.align(Alignment.Center))
+                // «Meine Anfragen» oben; das Konto-Menü (Abmelden) bleibt oben rechts darüber.
+                AnfragenScreen(anfragenVm, onBuch = { detailId = it })
                 KontoMenue(sitzung, Modifier.align(Alignment.TopEnd))
             }
-            else -> Box(m.fillMaxSize(), contentAlignment = Alignment.Center) { Text(aktuell.platzhalter) }
         }
     }
 }
