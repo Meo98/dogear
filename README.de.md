@@ -6,19 +6,23 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.1-blueviolet.svg)](https://kotlinlang.org)
 
 Eine selbst gehostete App, um die Bücher auf dem eigenen
-[Audiobookshelf](https://www.audiobookshelf.org)-Server zu lesen (und später zu
-hören): EPUB, PDF und Comics als CBR und CBZ. Der Aufbau folgt Google Books (Regal,
+[Audiobookshelf](https://www.audiobookshelf.org)-Server zu lesen und zu hören:
+EPUB, PDF, Comics als CBR und CBZ sowie Hörbücher. Der Aufbau folgt Google Books (Regal,
 Detailseite, Leseansicht), mit eigenem Namen, Logo und Farben, ohne Bezug zu Google
 und nur mit dem eigenen Server dahinter.
 
 *[English](README.md)*
 
-> **Stand: Teil 2 fertig: Hörbücher (Player mit Kapiteln, Tempo, Schlaftimer).**
-> Teil 1 (Server + Lesen am Handy: EPUB, PDF, CBR/CBZ) ist ebenfalls fertig. Anmeldung,
-> Bibliothek, Lesefortschritt, die drei Leseansichten und die Hörbuch-Wiedergabe laufen.
-> Suche und Anfragen, Offline-Downloads und eine Web-Oberfläche folgen in späteren
-> Teilen. Der Debug-Build läuft als «Dogear Debug» neben der Release-App. Entwurf: [Spec](docs/superpowers/specs/2026-12-26-buecherei-design.md),
-> Umsetzung: [Plan Teil 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md).
+> **Stand: Teil 2 gebaut: Hörbücher (Player mit Kapiteln, Tempo, Schlaftimer);
+> der Test am echten Handy steht noch aus.** Teil 1 (Server + Lesen am Handy: EPUB,
+> PDF, CBR/CBZ) ist fertig. Anmeldung, Bibliothek, Lesefortschritt und die drei
+> Leseansichten laufen. Suche und Anfragen, Offline-Downloads und eine
+> Web-Oberfläche folgen in späteren Teilen. Der Debug-Build läuft als
+> «Dogear Debug» neben der Release-App.
+> Entwurf: [Spec](docs/superpowers/specs/2026-12-26-buecherei-design.md), Umsetzung:
+> [Teil 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md),
+> [Teil 2](docs/superpowers/plans/2026-12-27-dogear-teil2-hoerbuch.md),
+> [Teil 3](docs/superpowers/plans/2026-12-27-dogear-teil3-suche-anfordern.md).
 
 ## Aufbau
 

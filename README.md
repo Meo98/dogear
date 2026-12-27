@@ -5,21 +5,23 @@
 [![Android 9+](https://img.shields.io/badge/Android-9%2B-brightgreen.svg)](#requirements)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.1-blueviolet.svg)](https://kotlinlang.org)
 
-A self-hosted app for reading (and later listening to) the books on your own
-[Audiobookshelf](https://www.audiobookshelf.org) server: EPUB, PDF and comics in
-CBR and CBZ. The layout follows Google Books (shelf, detail page, reader), with
+A self-hosted app for reading and listening to the books on your own
+[Audiobookshelf](https://www.audiobookshelf.org) server: EPUB, PDF, comics in
+CBR and CBZ, and audiobooks. The layout follows Google Books (shelf, detail page, reader), with
 its own name, logo and colours, no connection to Google and nothing but your own
 server behind it.
 
 *[Deutsch](README.de.md)*
 
-> **Status: Part 2 done: audiobooks (player with chapters, speed, sleep timer).**
-> Part 1 (server + reading on the phone: EPUB, PDF, CBR/CBZ) is done too. Sign-in,
-> library, reading progress, the three readers and audiobook playback work. Search
-> and requests, offline downloads and a web interface come in later parts. The
-> debug build installs as "Dogear Debug" next to the release app.
+> **Status: Part 2 built: audiobooks (player with chapters, speed, sleep timer);
+> the test on a real phone is still pending.** Part 1 (server + reading on the phone:
+> EPUB, PDF, CBR/CBZ) is done. Sign-in, library, reading progress and the three
+> readers work. Search and requests, offline downloads and a web interface come in
+> later parts. The debug build installs as "Dogear Debug" next to the release app.
 > Design: [spec](docs/superpowers/specs/2026-12-26-buecherei-design.md), implementation:
-> [plan for part 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md).
+> [part 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md),
+> [part 2](docs/superpowers/plans/2026-12-27-dogear-teil2-hoerbuch.md),
+> [part 3](docs/superpowers/plans/2026-12-27-dogear-teil3-suche-anfordern.md).
 
 ## How it works
 
