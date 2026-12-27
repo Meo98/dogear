@@ -1,6 +1,7 @@
 package app.dogear.app.start
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
@@ -104,17 +106,17 @@ private fun OfflineStart(
     onBuch: (BuchKurz) -> Unit,
     modifier: Modifier,
 ) {
-    androidx.compose.foundation.layout.Column(
+    Column(
         modifier.fillMaxWidth().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        androidx.compose.foundation.layout.Column(
+        Column(
             Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(text, color = MaterialTheme.colorScheme.error)
-            androidx.compose.material3.Button(onClick = nochmals) { Text("Nochmals") }
+            Button(onClick = nochmals) { Text("Nochmals") }
         }
         Reihe("Heruntergeladen", heruntergeladen, api, onBuch)
     }
@@ -122,7 +124,7 @@ private fun OfflineStart(
 
 @Composable
 private fun Reihe(titel: String, buecher: List<BuchKurz>, api: ServerApi, onBuch: (BuchKurz) -> Unit) {
-    androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(titel, style = MaterialTheme.typography.titleMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(buecher, key = { it.id }) { b -> BuchKachel(b, api, { onBuch(b) }, Modifier.width(110.dp)) }

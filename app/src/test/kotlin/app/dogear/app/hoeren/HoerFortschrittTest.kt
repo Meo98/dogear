@@ -5,6 +5,7 @@ import app.dogear.app.daten.sync.FortschrittWeg
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -359,5 +360,29 @@ class HoerFortschrittTest {
         f.sprung(300.0, 50.0)
         runCurrent()
         assertEquals(listOf(true), ausdruecklich)
+    }
+
+    @Test
+    fun abwartenWartetAufLaufendesSpeichern() = runTest {
+        val frei = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val fertig = mutableListOf<Double>()
+        val f = HoerFortschritt(
+            speichern = { s, _ -> frei.await(); fertig += s.sekunden!! },
+            uhr = { jetzt },
+            scope = this,
+        )
+        jetzt += 10_000
+        f.position(42.0, 1000.0, laeuft = false)
+        f.pause()
+        runCurrent()
+        var abgewartet = false
+        val w = launch { f.abwarten(); abgewartet = true }
+        runCurrent()
+        assertFalse(abgewartet)
+        frei.complete(Unit)
+        runCurrent()
+        assertTrue(abgewartet)
+        assertEquals(listOf(42.0), fertig)
+        w.join()
     }
 }

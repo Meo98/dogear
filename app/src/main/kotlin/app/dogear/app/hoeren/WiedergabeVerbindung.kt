@@ -132,6 +132,21 @@ class WiedergabeVerbindung(context: Context) {
         c.clearMediaItems()
     }
 
+    /**
+     * Wie [stoppen], kehrt aber erst zurück, wenn der Dienst die letzte Position gespeichert hat
+     * (höchstens ~2 s; ohne Verbindung sofort). Vor dem Zurücksetzen des Fortschritts nötig.
+     */
+    suspend fun stoppenUndSichern() {
+        try {
+            val c = verbindung().await()
+            c.sendCustomCommand(SessionCommand(AKTION_STOPPEN_SICHERN, Bundle.EMPTY), Bundle.EMPTY).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Keine Verbindung: es läuft nichts, das noch speichern könnte.
+        }
+    }
+
     private fun springenMit(c: MediaController, sekunden: Double) {
         val a = zeitachse ?: return
         val (spur, ms) = a.zuSpur(sekunden)

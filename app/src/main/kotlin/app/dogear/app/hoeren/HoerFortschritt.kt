@@ -173,10 +173,19 @@ class HoerFortschritt(
      */
     fun beenden(): Job? = jetztSpeichern()
 
+    /** Gestartete Speicher-Jobs, damit [abwarten] auch ein schon laufendes Speichern abdeckt. */
+    private val jobs = java.util.concurrent.ConcurrentLinkedQueue<Job>()
+
+    /** Wartet, bis alle bisher angestossenen Speicherungen durch sind (z. B. vor dem Zurücksetzen). */
+    suspend fun abwarten() {
+        jobs.toList().forEach { it.join() }
+    }
+
     private fun jetztSpeichern(): Job? {
         val jetzt = uhr()
         if (jetzt - start < START_SCHUTZ_MS) return null
         letzterAnlass = jetzt
+        jobs.removeAll { it.isCompleted }
         return scope.launch {
             sperre.withLock {
                 val stand = aktuell ?: return@withLock
@@ -194,7 +203,7 @@ class HoerFortschritt(
                     // Netz weg oder Serverfehler: der nächste Anlass versucht es nochmals.
                 }
             }
-        }
+        }.also { jobs.add(it) }
     }
 
     private fun alsAnfrage(s: Stand): FortschrittSetzen {

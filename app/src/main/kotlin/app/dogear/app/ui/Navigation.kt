@@ -184,7 +184,7 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
                 val vm: DetailViewModel = viewModel(factory = DetailViewModel.Fabrik(api, app.downloads, app.fortschritt, buch))
                 DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
                     if (lesbar(d.kurz.format)) leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
-                }, onHoeren = { d -> hoeren(d.kurz.id) }, hoerZustand = hoerZustand, onWiedergabeStoppen = wiedergabe::stoppen)
+                }, onHoeren = { d -> hoeren(d.kurz.id) }, hoerZustand = hoerZustand, onWiedergabeStoppen = wiedergabe::stoppenUndSichern)
             }
         }
         return

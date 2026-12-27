@@ -79,10 +79,15 @@ class DetailViewModel(
     }
 
     /** Bricht einen laufenden Download ab bzw. löscht den fertigen; der Lesestand bleibt. */
-    fun loeschen(): Job = viewModelScope.launch { downloads.loeschen(id) }
+    fun loeschen(vorher: suspend () -> Unit = {}): Job = viewModelScope.launch {
+        vorher()
+        downloads.loeschen(id)
+    }
 
     /** «Von vorn beginnen»: setzt den Fortschritt ausdrücklich auf Anfang zurück. */
-    fun vonVorn(istHoerbuch: Boolean): Job = viewModelScope.launch {
+    fun vonVorn(istHoerbuch: Boolean, vorher: suspend () -> Unit = {}): Job = viewModelScope.launch {
+        // Läuft das Hörbuch, muss zuerst dessen letztes Speichern durch sein, sonst überschreibt es das Zurücksetzen.
+        vorher()
         try {
             fortschritt.schreiben(
                 id,

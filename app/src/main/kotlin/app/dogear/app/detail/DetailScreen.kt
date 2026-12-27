@@ -67,7 +67,7 @@ fun DetailScreen(
     onHoeren: (BuchDetail) -> Unit,
     hoerZustand: WiedergabeZustand,
     /** Beendet die Wiedergabe; vor dem Löschen bzw. «Von vorn» eines gerade laufenden Hörbuchs. */
-    onWiedergabeStoppen: () -> Unit,
+    onWiedergabeStoppen: suspend () -> Unit,
 ) {
     // Zurück vom Leser: Fortschritt und Beschriftung «Weiterlesen» aktualisieren.
     LifecycleResumeEffect(Unit) { vm.aktualisieren(); onPauseOrDispose {} }
@@ -101,7 +101,7 @@ private fun DetailInhalt(
     onLesen: (BuchDetail) -> Unit,
     onHoeren: (BuchDetail) -> Unit,
     hoerZustand: WiedergabeZustand,
-    onWiedergabeStoppen: () -> Unit,
+    onWiedergabeStoppen: suspend () -> Unit,
     modifier: Modifier,
 ) {
     val k = d.kurz
@@ -150,8 +150,8 @@ private fun DetailInhalt(
         }
         if (gelesen && (hoerbuch || lesbar(k.format))) {
             TextButton(onClick = {
-                if (laeuftDiesesBuch) onWiedergabeStoppen()
-                vm.vonVorn(hoerbuch)
+                // Stoppen und das letzte Speichern abwarten, dann erst zurücksetzen.
+                vm.vonVorn(hoerbuch, vorher = { if (laeuftDiesesBuch) onWiedergabeStoppen() })
             }) { Text("Von vorn beginnen") }
         }
         d.beschreibung?.takeIf { it.isNotBlank() }?.let { text ->
@@ -169,8 +169,7 @@ private fun DetailInhalt(
             titel = k.titel,
             onBestaetigt = {
                 loeschenFrage = false
-                if (laeuftDiesesBuch) onWiedergabeStoppen()
-                vm.loeschen()
+                vm.loeschen(vorher = { if (laeuftDiesesBuch) onWiedergabeStoppen() })
             },
             onAbbrechen = { loeschenFrage = false },
         )
@@ -187,7 +186,10 @@ private fun DownloadBereich(download: Download?, onHerunterladen: () -> Unit, on
             }
             download?.fehler?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
         }
-        DownloadZustand.WARTET -> Text("Wartet auf Verbindung …", style = MaterialTheme.typography.bodyMedium)
+        DownloadZustand.WARTET -> {
+            Text("Wartet auf Verbindung …", style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onAbbrechen) { Text("Abbrechen") }
+        }
         DownloadZustand.LAEDT -> {
             Text("Wird heruntergeladen … ${(download.anteil * 100).toInt()} %", style = MaterialTheme.typography.bodyMedium)
             LinearProgressIndicator(progress = { download.anteil.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())

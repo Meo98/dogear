@@ -163,4 +163,30 @@ class DetailViewModelTest {
         assertEquals(true, f.vonVorn)
         assertEquals(true, ausdruecklich)
     }
+
+    @Test
+    fun vonVornWartetErstAufVorher() = runBlocking<Unit> {
+        val vm = neu(onlineApi(hoerbuch), ablage, weg, "h1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        val frei = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val job = vm.vonVorn(istHoerbuch = true) { frei.await() }
+        // Solange der Dienst sein letztes Speichern nicht beendet hat, darf der Reset nicht gehen.
+        kotlinx.coroutines.delay(200)
+        assertEquals(0, gesendet.size)
+        frei.complete(Unit)
+        job.join()
+        assertEquals(1, gesendet.size)
+    }
+
+    @Test
+    fun loeschenBehaeltDenLokalenStand() = runBlocking<Unit> {
+        db.downloads().speichern(zeile(epub, DownloadZustand.FERTIG))
+        val stand = app.dogear.app.daten.lokal.LokalerStand("K1", "b1", "{}", 1, false, false, null)
+        db.staende().speichern(stand)
+        val vm = neu(onlineApi(epub), ablage, weg, "b1")
+        withTimeout(5000) { vm.download.first { it != null } }
+        vm.loeschen().join()
+        assertNull(db.downloads().holen("b1"))
+        assertEquals(stand, db.staende().holen("K1", "b1"))
+    }
 }

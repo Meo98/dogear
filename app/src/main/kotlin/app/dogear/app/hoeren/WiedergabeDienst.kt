@@ -34,6 +34,7 @@ import app.dogear.shared.Fortschritt
 import app.dogear.shared.HoerbuchInhalt
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +54,9 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /** Eigener Befehl der App an den Dienst: Hörbuch laden und abspielen. */
 internal const val AKTION_STARTEN = "app.dogear.hoeren.STARTEN"
+
+/** Eigener Befehl: anhalten, Playlist leeren und erst antworten, wenn das letzte Speichern durch ist. */
+internal const val AKTION_STOPPEN_SICHERN = "app.dogear.hoeren.STOPPEN_SICHERN"
 
 // Schlüssel im Befehl und in den Session-Extras (Dienst → WiedergabeVerbindung).
 internal const val EXTRA_BUCH = "buchId"
@@ -112,7 +116,8 @@ internal fun verbindungsBefehle(z: Zugang): VerbindungsBefehle? = when (z) {
     Zugang.ABGELEHNT -> null
     Zugang.EIGEN -> VerbindungsBefehle(
         sitzung = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-            .add(SessionCommand(AKTION_STARTEN, Bundle.EMPTY)).build(),
+            .add(SessionCommand(AKTION_STARTEN, Bundle.EMPTY))
+            .add(SessionCommand(AKTION_STOPPEN_SICHERN, Bundle.EMPTY)).build(),
         spieler = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
         extrasErlaubt = true,
     )
@@ -264,6 +269,26 @@ class WiedergabeDienst : MediaSessionService() {
         if (player.mediaItemCount == 0) return
         val sekunden = b.zeitachse.zuGesamt(player.currentMediaItemIndex, player.currentPosition)
         b.fortschritt.position(sekunden, b.zeitachse.dauer, player.isPlaying)
+    }
+
+    /** Hält an, leert die Playlist und meldet erst zurück, wenn das letzte Speichern durch ist (höchstens 2 s). */
+    private fun stoppenSichern(): ListenableFuture<SessionResult> {
+        val antwort = SettableFuture.create<SessionResult>()
+        dienstScope.launch {
+            val b = buch
+            positionMelden()
+            player.pause()
+            player.stop()
+            player.clearMediaItems()
+            if (b != null) {
+                withTimeoutOrNull(ENDE_SPEICHERN_MS) {
+                    b.fortschritt.beenden()?.join()
+                    b.fortschritt.abwarten()
+                }
+            }
+            antwort.set(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+        return antwort
     }
 
     private fun starten(buchId: String) {
@@ -488,12 +513,14 @@ class WiedergabeDienst : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction != AKTION_STARTEN) {
+            val bekannt = customCommand.customAction == AKTION_STARTEN || customCommand.customAction == AKTION_STOPPEN_SICHERN
+            if (!bekannt) {
                 return super.onCustomCommand(session, controller, customCommand, args)
             }
             if (controller.uid != android.os.Process.myUid()) {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
             }
+            if (customCommand.customAction == AKTION_STOPPEN_SICHERN) return stoppenSichern()
             val id = args.getString(EXTRA_BUCH)
                 ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
             starten(id)
