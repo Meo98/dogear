@@ -11,6 +11,7 @@ import app.dogear.server.quelle.COVER_ID
 import app.dogear.server.quelle.ShelfmarkClient
 import app.dogear.server.quelle.ShelfmarkFehler
 import app.dogear.server.quelle.gueltigeQuelleId
+import app.dogear.server.vorschlag.verlauf
 import app.dogear.shared.AnfordernAnfrage
 import app.dogear.shared.AnfrageStand
 import app.dogear.shared.Art
@@ -163,6 +164,11 @@ fun Application.dogear(
             get("/weiter") {
                 val token = call.token() ?: return@get call.nichtAngemeldet()
                 call.respond(abs.inArbeit(token))
+            }
+            get("/verlauf") {
+                val token = call.token() ?: return@get call.nichtAngemeldet()
+                // Nur mit dem eigenen Token: ABS liefert genau den Fortschritt dieses Benutzers.
+                call.respond(verlauf(abs.itemsRoh(token), abs.meFortschritt(token)))
             }
             get("/suche") {
                 val token = call.token() ?: return@get call.nichtAngemeldet()

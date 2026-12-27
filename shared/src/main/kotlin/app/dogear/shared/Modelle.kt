@@ -38,6 +38,10 @@ data class BuchKurz(
     val dauerSekunden: Double? = null,
 )
 
+/** Ein Buch im Leseverlauf: wann zuletzt gelesen, wann fertig (nur bei fertigen Büchern). */
+@Serializable
+data class VerlaufEintrag(val buch: BuchKurz, val zuletzt: Long, val fertigAm: Long?)
+
 @Serializable
 data class BuchDetail(
     val kurz: BuchKurz,

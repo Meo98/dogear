@@ -78,6 +78,7 @@ data class AbsMetadaten(
     val title: String,
     val authorName: String? = null,
     val seriesName: String? = null,
+    val genres: List<String> = emptyList(),
     val description: String? = null,
     val descriptionPlain: String? = null,
 )
@@ -97,4 +98,6 @@ data class AbsFortschritt(
     val currentTime: Double? = null,
     val isFinished: Boolean = false,
     val lastUpdate: Long = 0,
+    val startedAt: Long = 0,
+    val finishedAt: Long? = null,
 )

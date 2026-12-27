@@ -90,13 +90,23 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
         }
     }
 
-    suspend fun buecher(token: String): List<BuchKurz> {
+    /** Alle Items der Buch-Bibliotheken, roh (Grundlage für [buecher] und die Vorschläge). */
+    suspend fun itemsRoh(token: String): List<AbsItem> {
         val bibliotheken = api(token, "/api/libraries").body<AbsBibliotheken>().libraries
-        val anteile = fortschrittProItem(token)
         return bibliotheken.filter { it.mediaType == "book" }.flatMap { bib ->
             api(token, "/api/libraries/${bib.id}/items?sort=addedAt&desc=1&limit=0")
-                .body<AbsItemListe>().results.map { it.zuKurz(anteile[it.id]) }
+                .body<AbsItemListe>().results
         }
+    }
+
+    /** `GET /api/me`: der ganze Fortschritt des Benutzers (nur mit dessen eigenem Token). */
+    suspend fun meFortschritt(token: String): List<AbsFortschritt> =
+        api(token, "/api/me").body<AbsMe>().mediaProgress
+
+    suspend fun buecher(token: String): List<BuchKurz> {
+        val items = itemsRoh(token)
+        val anteile = fortschrittProItem(token)
+        return items.map { it.zuKurz(anteile[it.id]) }
     }
 
     suspend fun inArbeit(token: String): List<BuchKurz> {
@@ -107,7 +117,7 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
 
     /** Ein Aufruf `GET /api/me`: Fortschritt je libraryItemId (ebookProgress, wenn > 0, sonst progress). */
     private suspend fun fortschrittProItem(token: String): Map<String, Double> =
-        api(token, "/api/me").body<AbsMe>().mediaProgress
+        meFortschritt(token)
             .mapNotNull { mp ->
                 val id = mp.libraryItemId ?: return@mapNotNull null
                 id to mp.anteil()
@@ -271,30 +281,30 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             extra()
         }.geprueft()
 
-    /** Regel: ebookProgress, wenn > 0, sonst progress. */
-    private fun AbsFortschritt.anteil(): Double = ebookProgress?.takeIf { it > 0 } ?: progress
-
     private suspend fun HttpResponse.geprueft(): HttpResponse {
         if (!status.isSuccess()) throw AbsFehler(status.value, "ABS antwortete ${status.value}: ${bodyAsText().take(200)}")
         return this
     }
+}
 
-    private fun AbsItem.zuKurz(fortschritt: Double?): BuchKurz {
-        val m = media
-        val format = when {
-            m.ebookFormat != null -> BuchFormat.ausEndung(m.ebookFormat)
-            m.numAudioFiles > 0 || m.numTracks > 0 -> BuchFormat.HOERBUCH
-            else -> BuchFormat.ANDERES
-        }
-        return BuchKurz(
-            id = id,
-            titel = m.metadata.title,
-            autor = m.metadata.authorName?.takeIf { it.isNotBlank() },
-            reihe = m.metadata.seriesName?.takeIf { it.isNotBlank() },
-            format = format,
-            hinzugefuegt = addedAt,
-            fortschritt = fortschritt,
-            dauerSekunden = m.duration?.takeIf { it > 0 && format == BuchFormat.HOERBUCH },
-        )
+/** Regel: ebookProgress, wenn > 0, sonst progress. */
+internal fun AbsFortschritt.anteil(): Double = ebookProgress?.takeIf { it > 0 } ?: progress
+
+internal fun AbsItem.zuKurz(fortschritt: Double?): BuchKurz {
+    val m = media
+    val format = when {
+        m.ebookFormat != null -> BuchFormat.ausEndung(m.ebookFormat)
+        m.numAudioFiles > 0 || m.numTracks > 0 -> BuchFormat.HOERBUCH
+        else -> BuchFormat.ANDERES
     }
+    return BuchKurz(
+        id = id,
+        titel = m.metadata.title,
+        autor = m.metadata.authorName?.takeIf { it.isNotBlank() },
+        reihe = m.metadata.seriesName?.takeIf { it.isNotBlank() },
+        format = format,
+        hinzugefuegt = addedAt,
+        fortschritt = fortschritt,
+        dauerSekunden = m.duration?.takeIf { it > 0 && format == BuchFormat.HOERBUCH },
+    )
 }

@@ -13,6 +13,7 @@ import app.dogear.shared.Suchergebnis
 import app.dogear.shared.BuchFormat
 import app.dogear.shared.BuchKurz
 import app.dogear.shared.DogearJson
+import app.dogear.shared.VerlaufEintrag
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
@@ -113,6 +114,28 @@ class RoutenTest {
         assertTrue(buecher.none { it.format == BuchFormat.HOERBUCH })
         assertTrue(liste("hoerbuecher").all { it.format == BuchFormat.HOERBUCH })
         assertEquals(2, liste("alle").size)
+    }
+
+    @Test
+    fun verlaufOhneToken401() = mitAbs(standardAbs) {
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/verlauf").status)
+    }
+
+    @Test
+    fun verlaufAusAbs() = mitAbs({ req ->
+        when (req.url.encodedPath) {
+            "/api/me" -> antwort("me-verlauf.json")
+            else -> standardAbs(req)
+        }
+    }) {
+        val r = client.get("/api/verlauf") { bearerAuth("TEST-TOKEN") }
+        assertEquals(HttpStatusCode.OK, r.status)
+        val v = DogearJson.decodeFromString(ListSerializer(VerlaufEintrag.serializer()), r.bodyAsText())
+        assertEquals(listOf("li_cbr", "li_hoerbuch"), v.map { it.buch.id })
+        assertEquals(1766800000000, v[0].zuletzt)
+        assertEquals(1766800000000, v[0].fertigAm)
+        assertEquals(null, v[1].fertigAm)
+        assertEquals(1.0, v[0].buch.fortschritt)
     }
 
     @Test
