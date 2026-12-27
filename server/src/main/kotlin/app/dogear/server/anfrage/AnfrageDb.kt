@@ -50,7 +50,8 @@ data class AnfrageZeile(
 class AnfrageDb(pfad: Path) : Closeable {
 
     private val autorenListe = ListSerializer(String.serializer())
-    private val verbindung: Connection
+    /** Auch für `VorschlagSpeicher`; Zugriffe nur unter `synchronized(this)`. */
+    internal val verbindung: Connection
 
     init {
         pfad.toAbsolutePath().parent?.let { Files.createDirectories(it) }
@@ -79,6 +80,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             st.execute("CREATE INDEX IF NOT EXISTS anfrage_benutzer ON anfrage(benutzer)")
             val version = st.executeQuery("PRAGMA user_version").use { rs -> rs.getInt(1) }
             if (version < 2) migrierenAuf2(st)
+            if (version < 3) migrierenAuf3(st)
         }
     }
 
@@ -103,6 +105,35 @@ class AnfrageDb(pfad: Path) : Closeable {
             )
             st.execute("UPDATE anfrage SET ursache = 'SHELFMARK_FEHLER' WHERE stand = 'FEHLGESCHLAGEN' AND ursache IS NULL")
             st.execute("PRAGMA user_version = 2")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 3: Lieblingsgenres, Vorschlags-Cache je Benutzer und gemerkte Auflösungen
+     * (`fund_json` NULL = kein Treffer). Anfragen bleiben unverändert.
+     */
+    private fun migrierenAuf3(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS lieblingsgenre (
+                    benutzer TEXT NOT NULL,
+                    schluessel TEXT NOT NULL,
+                    rang INTEGER NOT NULL,
+                    PRIMARY KEY (benutzer, schluessel)
+                )
+                """.trimIndent(),
+            )
+            st.execute("CREATE TABLE IF NOT EXISTS vorschlag_cache (benutzer TEXT PRIMARY KEY, json TEXT NOT NULL, erstellt INTEGER NOT NULL)")
+            st.execute("CREATE TABLE IF NOT EXISTS aufloesung (schluessel TEXT PRIMARY KEY, fund_json TEXT, erstellt INTEGER NOT NULL)")
+            st.execute("PRAGMA user_version = 3")
             verbindung.commit()
         } catch (e: Exception) {
             verbindung.rollback()

@@ -194,3 +194,19 @@ data class AnfordernAnfrage(
     /** Der Client kann die 409-Warnung behandeln; alte Apps senden das nicht und bestellen direkt. */
     val warnungOk: Boolean = false,
 )
+
+/** Eine Zeile der Startseite; [genre] ist der Katalog-Schlüssel, null bei «Für dich». */
+@Serializable
+data class VorschlagReihe(val titel: String, val genre: String?, val funde: List<Fund>)
+
+/** Vorschläge der Startseite; [erstellt] in ms, [hinweis] wenn Quellen fehlen oder noch keine Genres gewählt sind. */
+@Serializable
+data class Vorschlaege(val reihen: List<VorschlagReihe>, val erstellt: Long, val hinweis: String?)
+
+/** Ein Genre aus dem Katalog: vom Benutzer [gewaehlt] und/oder im Leseprofil vorhanden ([ausLesen]). */
+@Serializable
+data class GenreWahl(val schluessel: String, val name: String, val gewaehlt: Boolean, val ausLesen: Boolean)
+
+/** Lieblingsgenres setzen (Katalog-Schlüssel in Rangfolge, höchstens 8). */
+@Serializable
+data class GenreAuswahl(val schluessel: List<String>)

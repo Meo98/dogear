@@ -120,4 +120,19 @@ class AufloeserTest {
         assertEquals("mort", kernTitel("Mort – A Novel"))
         assertEquals("a b", kernTitel("A-B"))
     }
+
+    @Test
+    fun ohneAutorNichtAufgeloest() = runTest {
+        val a = aufloeser(antwort = buch("1", "Mort", "Terry Pratchett"))
+        assertNull(a.fund(Kandidat("Mort", emptyList(), null, "openlibrary")))
+        assertEquals(0, anfragen)
+    }
+
+    @Test
+    fun leererKernTitelNull() = runTest {
+        val a = aufloeser(antwort = buch("1", "(Roman)", "Terry Pratchett"))
+        assertNull(a.fund(Kandidat("(Roman)", listOf("Terry Pratchett"), null, "openlibrary")))
+        assertNull(a.fund(Kandidat(" – ", listOf("Terry Pratchett"), null, "openlibrary")))
+        assertEquals(0, anfragen)
+    }
 }

@@ -11,7 +11,10 @@ import app.dogear.server.quelle.COVER_ID
 import app.dogear.server.quelle.ShelfmarkClient
 import app.dogear.server.quelle.ShelfmarkFehler
 import app.dogear.server.quelle.gueltigeQuelleId
+import app.dogear.server.vorschlag.GENRES
+import app.dogear.server.vorschlag.VorschlagDienst
 import app.dogear.server.vorschlag.verlauf
+import app.dogear.shared.GenreAuswahl
 import app.dogear.shared.AnfordernAnfrage
 import app.dogear.shared.AnfrageStand
 import app.dogear.shared.Art
@@ -79,6 +82,8 @@ internal val SERVER_VERSION: String =
 
 private const val QUELLEN_WEG = "Quellen gerade nicht erreichbar"
 private const val ANFRAGEN_WEG = "Anfragen gerade nicht verfügbar"
+private const val GENRES_WEG = "Genres gerade nicht verfügbar"
+private const val MAX_LIEBLINGSGENRES = 8
 
 /** ABS-Benutzer je Token, kurz gecacht (ein `/api/me` statt eines pro Aufruf). */
 private class IchCache(private val abs: AbsClient, private val dauerMs: Long = 5 * 60_000) {
@@ -102,6 +107,8 @@ fun Application.dogear(
     /** null = Datenbank liess sich nicht öffnen: Lesen und Hören laufen, Anfragen antworten 503. */
     anfragenDb: AnfrageDb?,
     abgleich: Abgleich?,
+    /** null = keine Vorschläge (nur Tests ohne Dienst): `/api/vorschlaege` antwortet 503. */
+    vorschlaege: VorschlagDienst? = null,
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val ichCache = IchCache(abs)
@@ -169,6 +176,34 @@ fun Application.dogear(
                 val token = call.token() ?: return@get call.nichtAngemeldet()
                 // Nur mit dem eigenen Token: ABS liefert genau den Fortschritt dieses Benutzers.
                 call.respond(verlauf(abs.itemsRoh(token), abs.meFortschritt(token)))
+            }
+            get("/vorschlaege") {
+                val token = call.token() ?: return@get call.nichtAngemeldet()
+                val dienst = vorschlaege
+                    ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(QUELLEN_WEG))
+                val ich = ichCache.von(token)
+                call.respond(dienst.fuer(ich.id, token))
+            }
+            route("/genres") {
+                get {
+                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    if (anfragenDb == null) return@get call.genresWeg()
+                    val ich = ichCache.von(token)
+                    val wahl = vorschlaege?.genreWahl(ich.id, token) ?: return@get call.genresWeg()
+                    call.respond(wahl)
+                }
+                put {
+                    val token = call.token() ?: return@put call.nichtAngemeldet()
+                    if (anfragenDb == null) return@put call.genresWeg()
+                    val auswahl = call.receive<GenreAuswahl>()
+                    val bekannt = GENRES.map { it.schluessel }.toSet()
+                    if (auswahl.schluessel.size > MAX_LIEBLINGSGENRES || auswahl.schluessel.any { it !in bekannt }) {
+                        return@put call.respond(HttpStatusCode.BadRequest, Fehler("Unbekanntes Genre oder mehr als $MAX_LIEBLINGSGENRES"))
+                    }
+                    val ich = ichCache.von(token)
+                    if (vorschlaege?.genresSetzen(ich.id, token, auswahl.schluessel) != true) return@put call.genresWeg()
+                    call.respond(HttpStatusCode.NoContent)
+                }
             }
             get("/suche") {
                 val token = call.token() ?: return@get call.nichtAngemeldet()
@@ -381,6 +416,9 @@ private const val NICHT_WIEDERHOLBAR = "Dieser Download lässt sich nicht wieder
 
 private suspend fun ApplicationCall.anfragenWeg() =
     respond(HttpStatusCode.ServiceUnavailable, Fehler(ANFRAGEN_WEG))
+
+private suspend fun ApplicationCall.genresWeg() =
+    respond(HttpStatusCode.ServiceUnavailable, Fehler(GENRES_WEG))
 
 private suspend fun ApplicationCall.nichtAngemeldet() =
     respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))

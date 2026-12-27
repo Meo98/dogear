@@ -55,7 +55,7 @@ class AnfrageDbTest {
         AnfrageDb(pfad).close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
             c.createStatement().use { st ->
-                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(2, rs.getInt(1)) }
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(3, rs.getInt(1)) }
                 val spalten = st.executeQuery("PRAGMA table_info(anfrage)").use { rs ->
                     buildList { while (rs.next()) add(rs.getString("name")) }
                 }
@@ -144,7 +144,33 @@ class AnfrageDbTest {
         assertEquals(NICHT_ZUGEORDNET_MELDUNG, zeilen[2].anfrage.meldung)
         db.close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
-            c.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(2, rs.getInt(1)) } }
+            c.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(3, rs.getInt(1)) } }
+        }
+    }
+
+    @Test
+    fun migrationAuf3BehaeltAnfragen() {
+        // Datenbank im Stand von Teil 5 (user_version 2), mit einer Anfrage.
+        val alt = AnfrageDb(pfad)
+        val a = alt.anlegen("usr_a", "hardcover:1", "Mort", listOf("Terry Pratchett"), Art.BUCH, "t1", jetzt = 1000)
+        alt.close()
+        DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
+            c.createStatement().use { st ->
+                for (t in listOf("lieblingsgenre", "vorschlag_cache", "aufloesung")) st.execute("DROP TABLE IF EXISTS $t")
+                st.execute("PRAGMA user_version = 2")
+            }
+        }
+        val db = AnfrageDb(pfad)
+        assertEquals(listOf(a), db.fuerBenutzer("usr_a"))
+        db.close()
+        DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(3, rs.getInt(1)) }
+                val tabellen = st.executeQuery("SELECT name FROM sqlite_master WHERE type = 'table'").use { rs ->
+                    buildSet { while (rs.next()) add(rs.getString(1)) }
+                }
+                assertTrue(tabellen.containsAll(setOf("anfrage", "lieblingsgenre", "vorschlag_cache", "aufloesung")))
+            }
         }
     }
 

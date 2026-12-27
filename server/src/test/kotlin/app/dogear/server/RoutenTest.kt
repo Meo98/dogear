@@ -5,6 +5,14 @@ import app.dogear.server.anfrage.Abgleich
 import app.dogear.server.anfrage.AnfrageDb
 import app.dogear.server.anfrage.Ursache
 import app.dogear.server.quelle.ShelfmarkClient
+import app.dogear.server.vorschlag.Aufloeser
+import app.dogear.server.vorschlag.FluechtigerAufloesungsCache
+import app.dogear.server.vorschlag.ShelfmarkQuelle
+import app.dogear.server.vorschlag.VorschlagDienst
+import app.dogear.server.vorschlag.VorschlagSpeicher
+import app.dogear.shared.GenreAuswahl
+import app.dogear.shared.GenreWahl
+import app.dogear.shared.Vorschlaege
 import app.dogear.shared.Anfrage
 import app.dogear.shared.Angebot
 import app.dogear.shared.AnfrageStand
@@ -73,7 +81,11 @@ class RoutenTest {
     ) = testApplication {
         val abs = AbsClient("http://abs.test", AbsClient.httpClient(MockEngine(handler)))
         val sm = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(shelfmark)))
-        application { dogear(abs, einst, sm, db, db?.let { Abgleich(it, sm, abs, adminToken = null) }) }
+        val speicher = db?.let { VorschlagSpeicher(it) }
+        val vorschlaege = VorschlagDienst(
+            sm, listOf(ShelfmarkQuelle(sm)), Aufloeser(sm, speicher ?: FluechtigerAufloesungsCache()), abs, speicher, db,
+        )
+        application { dogear(abs, einst, sm, db, db?.let { Abgleich(it, sm, abs, adminToken = null) }, vorschlaege) }
         test()
     }
 
@@ -672,5 +684,97 @@ class RoutenTest {
         val gut = anfragenOeffnen(Files.createTempDirectory("dogear-gut").resolve("dogear.db"))
         assertTrue(gut != null)
         gut.close()
+    }
+
+    // --- Vorschläge und Genres ---
+
+    private fun genreBody(vararg schluessel: String) =
+        DogearJson.encodeToString(GenreAuswahl.serializer(), GenreAuswahl(schluessel.toList()))
+
+    @Test
+    fun vorschlaegeOhneToken401() = mitAbs(standardAbs) {
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/vorschlaege").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/genres").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.put("/api/genres") {
+            contentType(ContentType.Application.Json)
+            setBody(genreBody("krimi"))
+        }.status)
+    }
+
+    @Test
+    fun putUnbekanntesGenre400() = mitAbs(standardAbs) {
+        suspend fun put(vararg s: String) = client.put("/api/genres") {
+            bearerAuth("TEST-TOKEN")
+            contentType(ContentType.Application.Json)
+            setBody(genreBody(*s))
+        }.status
+        assertEquals(HttpStatusCode.BadRequest, put("krimi", "gibtsnicht"))
+        assertEquals(HttpStatusCode.BadRequest, put("fantasy", "science-fiction", "krimi", "thriller", "horror", "liebesroman", "historisch", "jugendbuch", "klassiker"))
+        assertEquals(HttpStatusCode.NoContent, put("fantasy", "science-fiction", "krimi", "thriller", "horror", "liebesroman", "historisch", "jugendbuch"))
+    }
+
+    @Test
+    fun putGenresDannGetZeigtGewaehlt() = mitAbs({ req ->
+        when (req.url.encodedPath) {
+            // Profil mit Genre «Epic Fantasy» aus dem Lesen.
+            "/api/libraries/lib_buecher/items" -> respond(
+                fixture("items.json").replaceFirst("\"genres\":[]", "\"genres\":[\"Epic Fantasy\"]"),
+                HttpStatusCode.OK, json,
+            )
+            else -> standardAbs(req)
+        }
+    }) {
+        val r = client.put("/api/genres") {
+            bearerAuth("TEST-TOKEN")
+            contentType(ContentType.Application.Json)
+            setBody(genreBody("krimi", "horror"))
+        }
+        assertEquals(HttpStatusCode.NoContent, r.status)
+        val g = client.get("/api/genres") { bearerAuth("TEST-TOKEN") }
+        assertEquals(HttpStatusCode.OK, g.status)
+        val wahl = DogearJson.decodeFromString(ListSerializer(GenreWahl.serializer()), g.bodyAsText())
+        assertEquals(app.dogear.server.vorschlag.GENRES.map { it.schluessel }, wahl.map { it.schluessel })
+        assertEquals(setOf("krimi", "horror"), wahl.filter { it.gewaehlt }.map { it.schluessel }.toSet())
+        assertEquals(listOf("fantasy"), wahl.filter { it.ausLesen }.map { it.schluessel })
+        assertEquals("Krimi", wahl.first { it.schluessel == "krimi" }.name)
+    }
+
+    @Test
+    fun genresOhneDb503() = mitAbs(standardAbs, db = null) {
+        assertEquals(HttpStatusCode.ServiceUnavailable, client.get("/api/genres") { bearerAuth("TEST-TOKEN") }.status)
+        assertEquals(HttpStatusCode.ServiceUnavailable, client.put("/api/genres") {
+            bearerAuth("TEST-TOKEN")
+            contentType(ContentType.Application.Json)
+            setBody(genreBody("krimi"))
+        }.status)
+        // Vorschläge gehen trotzdem (ohne Cache, ohne Lieblingsgenres); Shelfmark ist hier weg.
+        val v = client.get("/api/vorschlaege") { bearerAuth("TEST-TOKEN") }
+        assertEquals(HttpStatusCode.OK, v.status)
+        assertEquals("Quellen gerade nicht erreichbar", DogearJson.decodeFromString(Vorschlaege.serializer(), v.bodyAsText()).hinweis)
+    }
+
+    @Test
+    fun vorschlaegeRufenNieReleases() {
+        val gesehen = java.util.Collections.synchronizedList(mutableListOf<HttpRequestData>())
+        val buch = """{"provider":"hardcover","provider_id":"77","title":"Rumo","authors":["Walter Moers"],""" +
+            """"series_name":"Die Stadt der Träumenden Bücher","series_position":2}"""
+        mitAbs(standardAbs, shelfmark = { req ->
+            gesehen += req
+            respond("""{"books":[$buch]}""", HttpStatusCode.OK, json)
+        }) {
+            val p = client.put("/api/genres") {
+                bearerAuth("TEST-TOKEN")
+                contentType(ContentType.Application.Json)
+                setBody(genreBody("fantasy"))
+            }
+            assertEquals(HttpStatusCode.NoContent, p.status)
+            val r = client.get("/api/vorschlaege") { bearerAuth("TEST-TOKEN") }
+            assertEquals(HttpStatusCode.OK, r.status)
+            val v = DogearJson.decodeFromString(Vorschlaege.serializer(), r.bodyAsText())
+            assertTrue(v.reihen.isNotEmpty())
+            assertTrue(gesehen.isNotEmpty())
+            // Nur lesende Metadatensuche: nie Releases, nie Downloads, nie etwas anderes als GET.
+            assertTrue(gesehen.all { it.method == HttpMethod.Get && it.url.encodedPath == "/api/metadata/search" }, gesehen.map { "${it.method.value} ${it.url}" }.toString())
+        }
     }
 }

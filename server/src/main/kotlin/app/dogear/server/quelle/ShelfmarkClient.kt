@@ -47,6 +47,9 @@ const val ANGEBOTE_MS = 10L * 60 * 1000
 /** Shelfmark meldet so, dass dasselbe Release schon in der Warteschlange steht (queue_release). */
 private const val SCHON_IN_WARTESCHLANGE = "already in the download queue"
 
+/** Obergrenze für `limit` der Metadatensuche (beliebt, vonAutor, finden, reihe). */
+private const val MAX_LIMIT = 50
+
 /** Formate, die wir aus Release-Titeln wie «Autor.Titel.2022.Retail.EPUB» lesen. */
 private val FORMAT_IM_TITEL = Regex("(?i)(?<![a-z0-9])(epub|pdf|cbz|cbr|mobi|azw3|fb2|m4b|mp3)(?![a-z0-9])")
 
@@ -122,7 +125,7 @@ class ShelfmarkClient(
     suspend fun beliebt(suchwort: String, limit: Int = 30): List<Fund> = metadatenSuche {
         parameter("query", suchwort)
         parameter("sort", "popularity")
-        parameter("limit", limit)
+        parameter("limit", gekappt(limit))
     }
 
     /** Beliebteste Bücher eines Autors (Shelfmark verlangt dafür ein leeres `query`). */
@@ -130,7 +133,7 @@ class ShelfmarkClient(
         parameter("query", "")
         parameter("author", autor)
         parameter("sort", "popularity")
-        parameter("limit", limit)
+        parameter("limit", gekappt(limit))
     }
 
     /** Treffer zu Titel (und Autor), für das Auflösen fremder Vorschläge. */
@@ -138,7 +141,7 @@ class ShelfmarkClient(
         parameter("query", "")
         parameter("title", titel)
         if (autor != null) parameter("author", autor)
-        parameter("limit", limit)
+        parameter("limit", gekappt(limit))
     }
 
     /** Bücher einer Reihe in Reihenfolge. */
@@ -146,12 +149,15 @@ class ShelfmarkClient(
         parameter("query", "")
         parameter("series", name)
         parameter("sort", "series_order")
-        parameter("limit", limit)
+        parameter("limit", gekappt(limit))
     }
 
+    /** Shelfmark/Hardcover nie mit beliebig grossen Seiten belasten. */
+    private fun gekappt(limit: Int) = limit.coerceIn(1, MAX_LIMIT)
+
     /** Gemeinsame Metadatensuche (nur lesend, nie Release-Endpunkte). */
-    private suspend fun metadatenSuche(parameter: HttpRequestBuilder.() -> Unit): List<Fund> = shelfmark {
-        http.get("$basis/api/metadata/search") { parameter() }
+    private suspend fun metadatenSuche(abfrage: HttpRequestBuilder.() -> Unit): List<Fund> = shelfmark {
+        http.get("$basis/api/metadata/search") { abfrage() }
             .geprueft().body<SmSuche>().books.distinctBy { "${it.provider}:${it.provider_id}" }.map { b ->
                 Fund(
                     quelleId = "${b.provider}:${b.provider_id}",

@@ -40,6 +40,7 @@ class OpenLibraryQuelle(
     basisUrl: String,
     private val http: HttpClient,
     private val takt: Long = 1_000,
+    private val uhr: () -> Long = System::currentTimeMillis,
 ) : VorschlagQuelle {
     override val name = "openlibrary"
 
@@ -56,7 +57,7 @@ class OpenLibraryQuelle(
 
     private val basis = basisUrl.trimEnd('/')
     private val taktSperre = Mutex()
-    private var letzte = 0L
+    private var letzte: Long? = null
 
     override suspend fun beliebtIn(genre: Genre, sprache: String?, limit: Int): List<Kandidat> {
         var erfolge = 0
@@ -119,9 +120,9 @@ class OpenLibraryQuelle(
     private suspend fun warten() {
         if (takt <= 0) return
         taktSperre.withLock {
-            val rest = letzte + takt - System.currentTimeMillis()
+            val rest = letzte?.let { it + takt - uhr() } ?: 0
             if (rest > 0) delay(rest)
-            letzte = System.currentTimeMillis()
+            letzte = uhr()
         }
     }
 }

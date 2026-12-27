@@ -4,6 +4,13 @@ import app.dogear.server.abs.AbsClient
 import app.dogear.server.anfrage.Abgleich
 import app.dogear.server.anfrage.AnfrageDb
 import app.dogear.server.quelle.ShelfmarkClient
+import app.dogear.server.vorschlag.Aufloeser
+import app.dogear.server.vorschlag.FluechtigerAufloesungsCache
+import app.dogear.server.vorschlag.OpenLibraryQuelle
+import app.dogear.server.vorschlag.ShelfmarkQuelle
+import app.dogear.server.vorschlag.VorschlagDienst
+import app.dogear.server.vorschlag.VorschlagQuelle
+import app.dogear.server.vorschlag.VorschlagSpeicher
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import org.slf4j.LoggerFactory
@@ -24,9 +31,19 @@ fun main() {
     }
     val abgleich = anfragen?.let { Abgleich(it, shelfmark, abs, adminToken) }
     abgleich?.starten()
+    val speicher = anfragen?.let { VorschlagSpeicher(it) }
+    val vorschlaege = VorschlagDienst(
+        shelfmark,
+        vorschlagQuellen(einst, shelfmark),
+        Aufloeser(shelfmark, speicher ?: FluechtigerAufloesungsCache()),
+        abs,
+        speicher,
+        anfragen,
+        einst.vorschlagSprache,
+    )
     // Nur lokal erreichbar; Tailscale Serve macht den Rest.
     embeddedServer(Netty, port = einst.port, host = "127.0.0.1") {
-        dogear(abs, einst, shelfmark, anfragen, abgleich)
+        dogear(abs, einst, shelfmark, anfragen, abgleich, vorschlaege)
     }.start(wait = true)
 }
 
@@ -38,3 +55,19 @@ internal fun anfragenOeffnen(pfad: Path): AnfrageDb? =
         LoggerFactory.getLogger("app.dogear.server.Main").error("Anfrage-Datenbank nicht nutzbar ({}): {}", pfad, e.message)
         null
     }
+
+/** Quellen für «Beliebt in <Genre>» aus `VORSCHLAG_QUELLEN`, in dieser Rangfolge; Unbekanntes wird geloggt und übersprungen. */
+internal fun vorschlagQuellen(einst: Einstellungen, shelfmark: ShelfmarkClient): List<VorschlagQuelle> {
+    val log = LoggerFactory.getLogger("app.dogear.server.Main")
+    val olHttp by lazy { OpenLibraryQuelle.httpClient() }
+    return einst.vorschlagQuellen.mapNotNull { name ->
+        when (name.lowercase()) {
+            "openlibrary" -> OpenLibraryQuelle(einst.openLibraryUrl, olHttp)
+            "shelfmark" -> ShelfmarkQuelle(shelfmark)
+            else -> {
+                log.warn("Unbekannte Vorschlagsquelle «{}» in VORSCHLAG_QUELLEN übersprungen", name)
+                null
+            }
+        }
+    }.distinctBy { it.name }
+}

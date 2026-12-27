@@ -112,4 +112,21 @@ class OpenLibraryQuelleTest {
         val q = quelle { respond(docs("A", "B"), HttpStatusCode.OK, json) }
         assertEquals(listOf("A", "B"), q.beliebtIn(fantasy, "ger", 5).map { it.titel })
     }
+
+    @Test
+    fun hoechstensEineAnfrageProSekunde() = runTest {
+        val zeiten = mutableListOf<Long>()
+        val q = OpenLibraryQuelle(
+            "https://ol.test",
+            OpenLibraryQuelle.httpClient(MockEngine { _ ->
+                zeiten += testScheduler.currentTime
+                respond(docs("A"), HttpStatusCode.OK, json)
+            }),
+            uhr = { testScheduler.currentTime },
+        )
+        // Krimi hat 2 Themen: deutsch 2 Anfragen, dann (zu wenig) ohne Sprache nochmals 2.
+        q.beliebtIn(krimi, "ger", 10)
+        assertEquals(4, zeiten.size)
+        assertEquals(listOf(1_000L, 1_000L, 1_000L), zeiten.zipWithNext { a, b -> b - a })
+    }
 }
