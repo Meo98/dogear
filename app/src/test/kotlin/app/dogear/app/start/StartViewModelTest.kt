@@ -114,7 +114,8 @@ class StartViewModelTest {
     fun `berechnungWirdErkanntUndNachgeladen`() = runBlocking {
         var runde = 0
         val api = testApi { req ->
-            val v = if (runde++ == 0) """{"reihen":[],"erstellt":1,"hinweis":"Vorschläge werden berechnet"}"""
+            // Nur Vorschlags-Aufrufe zählen; /api/weiter läuft parallel und darf die Runde nicht verschieben.
+            val v = if (req.url.encodedPath != "/api/vorschlaege" || runde++ == 0) """{"reihen":[],"erstellt":1,"hinweis":"Vorschläge werden berechnet"}"""
             else """{"reihen":[{"titel":"Für dich","genre":null,"funde":[]}],"erstellt":2,"hinweis":null}"""
             respond(antwort(req.url.encodedPath, vorschlaege = v), HttpStatusCode.OK, json)
         }
@@ -125,6 +126,55 @@ class StartViewModelTest {
         vm.vorschlaegeNachladen()
 
         assertEquals(false, vm.vorschlaege.value!!.wirdBerechnet())
+    }
+
+    @Test
+    fun `berechnungWirdNachDemLetztenVersuchAufgegeben`() = runBlocking {
+        val kalt = """{"reihen":[],"erstellt":1,"hinweis":"Vorschläge werden berechnet"}"""
+        var anfragen = 0
+        val api = testApi { req ->
+            if (req.url.encodedPath == "/api/vorschlaege") anfragen++
+            respond(antwort(req.url.encodedPath, vorschlaege = kalt), HttpStatusCode.OK, json)
+        }
+        val vm = StartViewModel(api)
+        withTimeout(5000) { vm.vorschlaege.first { it != null } }
+        assertEquals(false, vm.berechnungAufgegeben.value)
+
+        vm.nachfragenBisFertig(max = 3, abstandMs = 0)
+
+        assertEquals(true, vm.berechnungAufgegeben.value)
+        assertEquals(4, anfragen)
+    }
+
+    @Test
+    fun `nachfragenEndetSobaldVorschlaegeDaSind`() = runBlocking {
+        var runde = 0
+        val api = testApi { req ->
+            val v = if (req.url.encodedPath != "/api/vorschlaege" || runde++ < 2) """{"reihen":[],"erstellt":1,"hinweis":"Vorschläge werden berechnet"}"""
+            else """{"reihen":[{"titel":"Für dich","genre":null,"funde":[]}],"erstellt":2,"hinweis":null}"""
+            respond(antwort(req.url.encodedPath, vorschlaege = v), HttpStatusCode.OK, json)
+        }
+        val vm = StartViewModel(api)
+        withTimeout(5000) { vm.vorschlaege.first { it != null } }
+
+        vm.nachfragenBisFertig(max = 5, abstandMs = 0)
+
+        assertEquals(false, vm.berechnungAufgegeben.value)
+        assertEquals(false, vm.vorschlaege.value!!.wirdBerechnet())
+    }
+
+    @Test
+    fun `nochmalsSetztAufgegebenZurueck`() = runBlocking {
+        val kalt = """{"reihen":[],"erstellt":1,"hinweis":"Vorschläge werden berechnet"}"""
+        val api = testApi { req -> respond(antwort(req.url.encodedPath, vorschlaege = kalt), HttpStatusCode.OK, json) }
+        val vm = StartViewModel(api)
+        withTimeout(5000) { vm.vorschlaege.first { it != null } }
+        vm.nachfragenBisFertig(max = 1, abstandMs = 0)
+        assertEquals(true, vm.berechnungAufgegeben.value)
+
+        vm.vorschlaegeNochmals()
+
+        assertEquals(false, vm.berechnungAufgegeben.value)
     }
 
     @Test

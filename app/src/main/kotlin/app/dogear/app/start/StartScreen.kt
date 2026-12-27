@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -44,7 +44,6 @@ import app.dogear.shared.BuchKurz
 import app.dogear.shared.Fund
 import app.dogear.shared.VorschlagReihe
 import app.dogear.shared.Vorschlaege
-import kotlinx.coroutines.delay
 
 @Composable
 fun StartScreen(
@@ -64,14 +63,12 @@ fun StartScreen(
     val vorschlaege by vm.vorschlaege.collectAsStateWithLifecycle()
     // Kalter Server-Cache: solange der Start sichtbar ist, alle 5 s nachfragen, höchstens fünfmal.
     val berechnet = vorschlaege?.wirdBerechnet() == true
+    val aufgegeben by vm.berechnungAufgegeben.collectAsStateWithLifecycle()
     val lebenszyklus = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(berechnet) {
-        if (!berechnet) return@LaunchedEffect
+    LaunchedEffect(berechnet, aufgegeben) {
+        if (!berechnet || aufgegeben) return@LaunchedEffect
         lebenszyklus.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            repeat(MAX_NACHFRAGEN) {
-                delay(NACHFRAGE_ABSTAND_MS)
-                vm.vorschlaegeNachladen()
-            }
+            vm.nachfragenBisFertig(MAX_NACHFRAGEN, NACHFRAGE_ABSTAND_MS)
         }
     }
     when (val s = z) {
@@ -82,7 +79,7 @@ fun StartScreen(
             } else {
                 FehlerAnzeige(s.text, vm::nochmals, modifier)
             }
-        is Laden.Fertig -> StartInhalt(s.wert, vorschlaege, api, onSuchen, onBuch, onFund, onGenres, modifier)
+        is Laden.Fertig -> StartInhalt(s.wert, vorschlaege, aufgegeben, vm::vorschlaegeNochmals, api, onSuchen, onBuch, onFund, onGenres, modifier)
     }
 }
 
@@ -93,6 +90,8 @@ private const val NACHFRAGE_ABSTAND_MS = 5_000L
 private fun StartInhalt(
     d: StartDaten,
     vorschlaege: Vorschlaege?,
+    aufgegeben: Boolean,
+    vorschlaegeNochmals: () -> Unit,
     api: ServerApi,
     onSuchen: () -> Unit,
     onBuch: (BuchKurz) -> Unit,
@@ -126,9 +125,10 @@ private fun StartInhalt(
         // null = lädt noch, gescheitert oder offline: keine Reihen, keine Meldung.
         if (vorschlaege != null) {
             if (vorschlaege.wirdBerechnet()) {
-                item { Platzhalter() }
+                item { if (aufgegeben) BerechnungAufgegeben(vorschlaegeNochmals) else Platzhalter() }
             } else {
-                items(vorschlaege.reihen, key = { it.titel }) { r -> FundReihe(r, api, onFund) }
+                // Index als Schlüssel: Reihentitel und IDs können sich doppeln (LazyColumn stürzt bei doppelten Schlüsseln ab).
+                itemsIndexed(vorschlaege.reihen, key = { i, _ -> i }) { _, r -> FundReihe(r, api, onFund) }
                 vorschlaege.hinweis?.let { h -> item { HinweisKarte(h, onGenres) } }
             }
             item {
@@ -143,6 +143,15 @@ private fun Platzhalter() {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         Text("Vorschläge werden berechnet …", style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+/** Der Server hat nach mehreren Nachfragen noch nichts geliefert: kein Spinner mehr, dafür «Nochmals». */
+@Composable
+private fun BerechnungAufgegeben(nochmals: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Vorschläge sind noch nicht da.", style = MaterialTheme.typography.bodyMedium)
+        TextButton(onClick = nochmals) { Text("Nochmals") }
     }
 }
 
@@ -163,7 +172,7 @@ private fun FundReihe(r: VorschlagReihe, api: ServerApi, onFund: (Fund) -> Unit)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(r.titel, style = MaterialTheme.typography.titleMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(r.funde, key = { it.quelleId }) { f -> FundKachel(f, api, { onFund(f) }, Modifier.width(110.dp)) }
+            itemsIndexed(r.funde, key = { i, _ -> i }) { _, f -> FundKachel(f, api, { onFund(f) }, Modifier.width(110.dp)) }
         }
     }
 }
@@ -216,7 +225,7 @@ private fun Reihe(titel: String, buecher: List<BuchKurz>, api: ServerApi, onBuch
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(titel, style = MaterialTheme.typography.titleMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(buecher, key = { it.id }) { b -> BuchKachel(b, api, { onBuch(b) }, Modifier.width(110.dp)) }
+            itemsIndexed(buecher, key = { i, _ -> i }) { _, b -> BuchKachel(b, api, { onBuch(b) }, Modifier.width(110.dp)) }
         }
     }
 }

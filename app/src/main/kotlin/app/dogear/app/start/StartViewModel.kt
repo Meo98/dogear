@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 
@@ -48,6 +49,10 @@ class StartViewModel(private val api: ServerApi, downloads: DownloadAblage? = nu
     private val _vorschlaege = MutableStateFlow<Vorschlaege?>(null)
     val vorschlaege: StateFlow<Vorschlaege?> = _vorschlaege.asStateFlow()
 
+    /** Der Server hat nach allen Nachfragen immer noch «wird berechnet» gemeldet: der Start zeigt «Nochmals» statt Spinner. */
+    private val _berechnungAufgegeben = MutableStateFlow(false)
+    val berechnungAufgegeben: StateFlow<Boolean> = _berechnungAufgegeben.asStateFlow()
+
     /** Fertig heruntergeladene Bücher (für den Start ohne Verbindung), neueste zuerst. */
     val heruntergeladen: StateFlow<List<BuchKurz>> = (downloads?.alle() ?: flowOf(emptyList()))
         .map { liste ->
@@ -68,10 +73,31 @@ class StartViewModel(private val api: ServerApi, downloads: DownloadAblage? = nu
         laden()
     }
 
+    /**
+     * Fragt bei kaltem Server-Cache bis zu [max]-mal im Abstand [abstandMs] nach. Ist danach noch
+     * nichts da, ist die Berechnung aufgegeben ([berechnungAufgegeben]); ein Abbruch (Start nicht mehr sichtbar) ändert nichts.
+     */
+    suspend fun nachfragenBisFertig(max: Int, abstandMs: Long) {
+        repeat(max) {
+            delay(abstandMs)
+            vorschlaegeNachladen()
+            if (_vorschlaege.value?.wirdBerechnet() != true) return
+        }
+        if (_vorschlaege.value?.wirdBerechnet() == true) _berechnungAufgegeben.value = true
+    }
+
+    /** «Nochmals» unter den Vorschlägen: Platzhalter wieder zulassen und sofort neu fragen. */
+    fun vorschlaegeNochmals() {
+        _berechnungAufgegeben.value = false
+        viewModelScope.launch { vorschlaegeNachladen() }
+    }
+
     /** Holt die Vorschläge neu; ein Fehler lässt den bisherigen Stand stehen. */
     suspend fun vorschlaegeNachladen() {
         try {
-            _vorschlaege.value = api.vorschlaege()
+            val neu = api.vorschlaege()
+            _vorschlaege.value = neu
+            if (!neu.wirdBerechnet()) _berechnungAufgegeben.value = false
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiFehler) {

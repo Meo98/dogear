@@ -16,6 +16,7 @@ import app.dogear.shared.Fortschritt
 import app.dogear.shared.GenreAuswahl
 import app.dogear.shared.GenreWahl
 import app.dogear.shared.Vorschlaege
+import app.dogear.shared.VerlaufEintrag
 import app.dogear.shared.FortschrittSetzen
 import app.dogear.shared.HoerbuchInhalt
 import app.dogear.app.daten.sync.FortschrittServer
@@ -221,6 +222,9 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
 
     /** Vorschlagsreihen der Startseite; kalt berechnet der Server im Hintergrund und antwortet mit Hinweis. */
     suspend fun vorschlaege(): Vorschlaege = lesen(angemeldet("/api/vorschlaege"))
+
+    /** Leseverlauf: zuletzt gelesene/gehörte und abgeschlossene Bücher. */
+    suspend fun verlauf(): List<VerlaufEintrag> = lesen(angemeldet("/api/verlauf"))
 
     suspend fun genres(): List<GenreWahl> = lesen(angemeldet("/api/genres"))
 

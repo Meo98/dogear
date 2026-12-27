@@ -24,23 +24,28 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,6 +73,8 @@ import java.util.UUID
 import app.dogear.app.start.StartScreen
 import app.dogear.app.anfragen.AnfragenScreen
 import app.dogear.app.anfragen.AnfragenViewModel
+import app.dogear.app.verlauf.VerlaufScreen
+import app.dogear.app.verlauf.VerlaufViewModel
 import app.dogear.app.suche.SucheScreen
 import app.dogear.app.suche.SucheViewModel
 import app.dogear.app.start.GenresScreen
@@ -122,9 +129,11 @@ private data class Geladen(val zustand: SitzungZustand?)
 /** ViewModel-Schlüssel einer Sitzung: nach Abmelden + Anmelden gibt es neue, frisch geladene Instanzen. */
 fun sitzungsSchluessel(art: String, sitzungId: String) = "$art-$sitzungId"
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: WiedergabeVerbindung, schlaftimer: Schlaftimer) {
     var aktuell by rememberSaveable { mutableStateOf(Ziel.START) }
+    var verlaufTab by rememberSaveable { mutableIntStateOf(0) }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     // Neue Kennung je Anmeldung: rememberSaveable überlebt Drehen, aber nicht das Verlassen der Hauptansicht.
     val sitzungId = rememberSaveable { UUID.randomUUID().toString() }
@@ -251,6 +260,7 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     }
     val bibVm: BibliothekViewModel = viewModel(key = sitzungsSchluessel("bibliothek", sitzungId), factory = BibliothekViewModel.Fabrik(api))
     val sucheVm: SucheViewModel = viewModel(key = sitzungsSchluessel("suche", sitzungId), factory = SucheViewModel.Fabrik(api))
+    val verlaufVm: VerlaufViewModel = viewModel(key = sitzungsSchluessel("verlauf", sitzungId), factory = VerlaufViewModel.Fabrik(api))
     val anfragenVm: AnfragenViewModel = viewModel(key = sitzungsSchluessel("anfragen", sitzungId), factory = AnfragenViewModel.Fabrik(api))
     Scaffold(
         bottomBar = {
@@ -282,8 +292,19 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
             Ziel.BIBLIOTHEK -> BibliothekScreen(bibVm, api, onBuch = { detailId = it.id }, modifier = m)
             Ziel.SUCHEN -> SucheScreen(sucheVm, api, onBuch = { detailId = it }, modifier = m)
             Ziel.VERLAUF -> Box(m.fillMaxSize()) {
-                // «Meine Anfragen» oben; das Konto-Menü (Abmelden) bleibt oben rechts darüber.
-                AnfragenScreen(anfragenVm, onBuch = { detailId = it })
+                Column(Modifier.fillMaxSize()) {
+                    PrimaryTabRow(selectedTabIndex = verlaufTab, Modifier.padding(end = 48.dp)) {
+                        listOf("Gelesen & gehört", "Meine Anfragen").forEachIndexed { i, t ->
+                            Tab(selected = verlaufTab == i, onClick = { verlaufTab = i }, text = { Text(t) })
+                        }
+                    }
+                    if (verlaufTab == 0) {
+                        VerlaufScreen(verlaufVm, api, onBuch = { detailId = it })
+                    } else {
+                        AnfragenScreen(anfragenVm, onBuch = { detailId = it })
+                    }
+                }
+                // Das Konto-Menü (Abmelden usw.) bleibt oben rechts darüber.
                 KontoMenue(sitzung, onDownloads = { downloadsOffen = true }, onGenres = { genresOffen = true }, modifier = Modifier.align(Alignment.TopEnd))
             }
         }
