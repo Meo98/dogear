@@ -19,6 +19,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.install
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
@@ -41,6 +42,19 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.Paths
 
+/** Erlaubte Buch-IDs (ABS vergibt UUIDs bzw. li_…); alles andere geht nicht an ABS weiter. */
+private val BUCH_ID = Regex("[A-Za-z0-9_-]+")
+
+private class UngueltigeBuchId : Exception("Ungültige Buch-ID")
+
+/** Prüft `{id}` am Eingang jeder Buch-Route, noch vor der Anmeldung und vor ABS. */
+private val BuchIdPruefen = createRouteScopedPlugin("BuchIdPruefen") {
+    onCall { call ->
+        val id = call.parameters["id"]
+        if (id == null || !BUCH_ID.matches(id)) throw UngueltigeBuchId()
+    }
+}
+
 /** Hängt alle API-Routen an; ABS bleibt Quelle der Wahrheit. */
 fun Application.dogear(abs: AbsClient, einst: Einstellungen) {
     val comics = ComicDienst(einst.cacheDir)
@@ -58,6 +72,9 @@ fun Application.dogear(abs: AbsClient, einst: Einstellungen) {
         }
         exception<SeiteNichtGefunden> { call, _ ->
             call.respond(HttpStatusCode.NotFound, Fehler("Seite nicht gefunden"))
+        }
+        exception<UngueltigeBuchId> { call, _ ->
+            call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige Buch-ID"))
         }
         exception<PfadVerboten> { call, _ ->
             call.respond(HttpStatusCode.Forbidden, Fehler("Zugriff verweigert"))
@@ -98,6 +115,7 @@ fun Application.dogear(abs: AbsClient, einst: Einstellungen) {
                 call.respond(abs.inArbeit(token))
             }
             route("/buch/{id}") {
+                install(BuchIdPruefen)
                 get {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
                     call.respond(abs.buch(token, call.parameters["id"]!!))

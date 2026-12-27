@@ -176,6 +176,19 @@ class RoutenTest {
     }
 
     @Test
+    fun ungueltigeBuchIdGibt400OhneAbsAnfrage() {
+        var absAnfragen = 0
+        mitAbs({ absAnfragen++; respond("", HttpStatusCode.OK) }) {
+            for (pfad in listOf("/api/buch/a.b", "/api/buch/a%20b/cover", "/api/buch/..%2Fetc/fortschritt", "/api/buch/%C3%A4/comic")) {
+                val r = client.get(pfad) { bearerAuth("TEST-TOKEN") }
+                assertEquals(HttpStatusCode.BadRequest, r.status, pfad)
+                assertEquals("Ungültige Buch-ID", Json.parseToJsonElement(r.bodyAsText()).jsonObject["meldung"]!!.jsonPrimitive.content)
+            }
+            assertEquals(0, absAnfragen)
+        }
+    }
+
+    @Test
     fun anmeldenMitFalschenDatenGibt401MitPassendemText() = mitAbs({ respond("Unauthorized", HttpStatusCode.Unauthorized) }) {
         val r = client.post("/api/anmelden") {
             contentType(ContentType.Application.Json)
