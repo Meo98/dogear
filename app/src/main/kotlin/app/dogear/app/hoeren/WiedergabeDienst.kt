@@ -29,6 +29,7 @@ import app.dogear.app.MainActivity
 import app.dogear.app.daten.ApiFehler
 import app.dogear.app.daten.Sitzung
 import app.dogear.shared.DogearJson
+import app.dogear.shared.Fortschritt
 import app.dogear.shared.HoerbuchInhalt
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -293,17 +294,14 @@ class WiedergabeDienst : MediaSessionService() {
         }
         val achse = Zeitachse(inhalt.spuren, inhalt.kapitel)
         // Ohne lesbaren Fortschritt nicht abspielen: sonst begänne es bei 0 und überschriebe ihn.
-        val stand = try {
-            api.fortschritt(buchId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ApiFehler.AnmeldungAbgelaufen) {
-            throw e
-        } catch (e: Exception) {
-            fehlerSetzen("Fortschritt konnte nicht geladen werden")
-            return
+        var stand: Fortschritt? = null
+        val start = when (val s = startStand(achse.dauer) { api.fortschritt(buchId).also { stand = it } }) {
+            is StartStand.Bei -> s.sekunden
+            StartStand.NichtLesbar -> {
+                fehlerSetzen("Fortschritt konnte nicht geladen werden")
+                return
+            }
         }
-        val start = startSekunden(stand, achse.dauer)
         val cover = android.net.Uri.parse(api.coverUrl(buchId))
         val metadaten = MediaMetadata.Builder()
             .setTitle(detail.kurz.titel)
