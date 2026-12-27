@@ -156,11 +156,21 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
 
     suspend fun fortschrittSetzen(token: String, id: String, f: FortschrittSetzen) {
         if (f.vonVorn) {
-            // ABS 2.38 ignoriert `progress`, sobald isFinished im Body steht (MediaProgress.js).
-            // Darum zwei PATCHes: erst isFinished:false (setzt Fertig-Eintrag zurück), dann die
-            // Nullwerte ohne isFinished, damit auch bei unfertigen Einträgen `progress` auf 0 geht.
-            patchFortschritt(token, id, buildJsonObject { put("isFinished", JsonPrimitive(false)) })
-            patchFortschritt(token, id, fortschrittBody(f))
+            // «Von vorn» braucht zwei PATCHes (MediaProgress.applyProgressUpdate in ABS 2.38):
+            // `progress` wirkt nur ohne isFinished und nur wenn es vom berechneten Getter abweicht;
+            // der ist bei E-Books (duration 0) immer 0, also bliebe extraData.progress hängen.
+            // Einziger Weg, der auch bei unfertigen Einträgen extraData.progress auf 0 setzt:
+            //   1. {isFinished:true}  -> Eintrag fertig, extraData.progress = 1
+            //   2. {isFinished:false, Nullwerte} -> Zweig «fertig -> unfertig»: finishedAt null,
+            //      extraData.progress 0, currentTime 0; set() schreibt ebookProgress/-Location.
+            // markAsFinishedTimeRemaining:0 verhindert, dass ABS ein kurzes Hörbuch
+            // (Dauer < 10 s, Standard) im selben Schritt gleich wieder als fertig markiert.
+            patchFortschritt(token, id, buildJsonObject { put("isFinished", JsonPrimitive(true)) })
+            patchFortschritt(token, id, buildJsonObject {
+                fortschrittBody(f).forEach { (k, v) -> put(k, v) }
+                put("isFinished", JsonPrimitive(false))
+                if (f.sekunden != null) put("markAsFinishedTimeRemaining", JsonPrimitive(0))
+            })
         } else {
             patchFortschritt(token, id, buildJsonObject {
                 fortschrittBody(f).forEach { (k, v) -> put(k, v) }

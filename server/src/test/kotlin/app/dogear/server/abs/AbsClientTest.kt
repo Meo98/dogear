@@ -223,15 +223,17 @@ class AbsClientTest {
                 "TEST-TOKEN", "li_cbr",
                 FortschrittSetzen(0.7, """{"typ":"comic","seite":3}""", fertig = fertig, vonVorn = true),
             )
-            assertEquals(2, bodies.size, "$bodies")
+            assertEquals(2, bodies.size, "fertig=$fertig: $bodies")
             val erst = Json.parseToJsonElement(bodies[0]).jsonObject
-            assertEquals("false", erst["isFinished"]!!.jsonPrimitive.content)
+            assertEquals(setOf("isFinished"), erst.keys, bodies[0])
+            assertEquals("true", erst["isFinished"]!!.jsonPrimitive.content)
             val zweit = Json.parseToJsonElement(bodies[1]).jsonObject
-            assertFalse("isFinished" in zweit, bodies[1])
+            assertEquals("false", zweit["isFinished"]!!.jsonPrimitive.content)
             assertEquals(0.0, zweit["progress"]!!.jsonPrimitive.content.toDouble())
             assertEquals(0.0, zweit["ebookProgress"]!!.jsonPrimitive.content.toDouble())
             assertEquals(JsonNull, zweit["ebookLocation"])
             assertFalse("currentTime" in zweit, bodies[1])
+            assertFalse("markAsFinishedTimeRemaining" in zweit, bodies[1])
         }
     }
 
@@ -247,12 +249,15 @@ class AbsClientTest {
                 "TEST-TOKEN", "li_hoerbuch",
                 FortschrittSetzen(0.0, null, fertig = fertig, sekunden = 0.0, dauer = 3600.0, vonVorn = true),
             )
-            assertEquals(2, bodies.size, "$bodies")
-            assertEquals("false", Json.parseToJsonElement(bodies[0]).jsonObject["isFinished"]!!.jsonPrimitive.content)
+            assertEquals(2, bodies.size, "fertig=$fertig: $bodies")
+            val erst = Json.parseToJsonElement(bodies[0]).jsonObject
+            assertEquals(setOf("isFinished"), erst.keys, bodies[0])
+            assertEquals("true", erst["isFinished"]!!.jsonPrimitive.content)
             val zweit = Json.parseToJsonElement(bodies[1]).jsonObject
-            assertFalse("isFinished" in zweit, bodies[1])
+            assertEquals("false", zweit["isFinished"]!!.jsonPrimitive.content)
             assertEquals(0.0, zweit["currentTime"]!!.jsonPrimitive.content.toDouble())
             assertEquals(0.0, zweit["progress"]!!.jsonPrimitive.content.toDouble())
+            assertEquals(0.0, zweit["markAsFinishedTimeRemaining"]!!.jsonPrimitive.content.toDouble())
             assertFalse("ebookProgress" in zweit, bodies[1])
             assertFalse("ebookLocation" in zweit, bodies[1])
         }
