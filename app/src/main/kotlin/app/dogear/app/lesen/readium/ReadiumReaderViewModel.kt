@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import app.dogear.app.daten.ApiFehler
-import app.dogear.app.daten.ServerApi
+import app.dogear.app.daten.sync.FortschrittWeg
 import app.dogear.app.ui.Laden
 import app.dogear.app.ui.ladeAls
 import app.dogear.shared.BuchFormat
@@ -26,15 +26,16 @@ import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
 import kotlin.coroutines.cancellation.CancellationException
 
-/** Wartezeit nach dem letzten Blättern, bevor die Position zum Server geht. */
+/** Wartezeit nach dem letzten Blättern, bevor die Position gespeichert wird. */
 private const val SPEICHER_VERZOEGERUNG_MS = 2000L
 
 /**
- * Öffnet ein EPUB oder PDF und hält die Leseposition. Gespeichert wird wie im Comic-Leser in
+ * Öffnet ein EPUB oder PDF und hält die Leseposition. Gelesen und gespeichert wird über [fortschritt]
+ * (online direkt, offline lokal mit späterem Abgleich). Gespeichert wird wie im Comic-Leser in
  * [speicherScope], damit eine Anfrage beim Schliessen nicht mit dem ViewModel abgebrochen wird.
  */
 class ReadiumReaderViewModel(
-    private val api: ServerApi,
+    private val fortschritt: FortschrittWeg,
     private val buchId: String,
     val format: BuchFormat,
     /** Lädt und öffnet das Buch (`Publikationen::oeffnen`); im Test ersetzbar. */
@@ -55,6 +56,13 @@ class ReadiumReaderViewModel(
     private var gespeichert: String? = null
     private var wartend: Job? = null
 
+    /** Ein Eintrag im Inhaltsverzeichnis wurde gewählt; die nächste neue Stelle entscheidet, ob es zurückging. */
+    @Volatile private var inhaltSprung = false
+
+    /** Zähler der Sprünge zurück über das Inhaltsverzeichnis; liegt er über [gespeicherterSprung], wartet einer aufs Speichern. */
+    @Volatile private var sprungNr = 0
+    @Volatile private var gespeicherterSprung = 0
+
     init { laden() }
 
     fun nochmals() {
@@ -68,7 +76,7 @@ class ReadiumReaderViewModel(
                 val endung = if (format == BuchFormat.PDF) "pdf" else "epub"
                 val publikation = oeffnen(buchId, endung)
                 val gespeicherterLocator = try {
-                    api.fortschritt(buchId)?.locator
+                    fortschritt.lesen(buchId)?.locator
                 } catch (e: ApiFehler) {
                     // Ohne Position lässt sich trotzdem lesen.
                     null
@@ -98,11 +106,25 @@ class ReadiumReaderViewModel(
                 )
         }
 
+    /**
+     * Der Leser hat im Inhaltsverzeichnis einen Eintrag gewählt. Führt die nächste neue Stelle zurück,
+     * gilt das als ausdrückliche Aktion: sie ersetzt auch einen weiteren Stand anderswo.
+     */
+    fun inhaltGewaehlt() {
+        inhaltSprung = true
+    }
+
     /** Der Navigator meldet eine neue Stelle; gespeichert wird nach kurzer Ruhe. */
     fun locatorGewechselt(neu: Locator) {
         if (_zustand.value !is Laden.Fertig) return
         // Ohne Gesamtfortschritt (z. B. erste Meldung des PDF-Navigators) würde der Anteil auf 0 fallen.
-        if (neu.locations.totalProgression == null) return
+        val gesamt = neu.locations.totalProgression ?: return
+        val bisher = _locator.value?.locations?.totalProgression
+        // Dieselbe Stelle nochmals gemeldet: der Sprung aus dem Inhaltsverzeichnis steht noch aus.
+        if (inhaltSprung && gesamt != bisher) {
+            inhaltSprung = false
+            if (bisher != null && gesamt < bisher) sprungNr++
+        }
         _locator.value = neu
         wartend?.cancel()
         wartend = speicherScope.launch {
@@ -125,9 +147,12 @@ class ReadiumReaderViewModel(
 
     private suspend fun speichern(l: Locator) {
         val f = locatorSpeichern(l)
-        if (f.locator == gespeichert) return
+        val nr = sprungNr
+        val ausdruecklich = nr != gespeicherterSprung
+        if (f.locator == gespeichert && !ausdruecklich) return
         try {
-            api.fortschrittSetzen(buchId, f)
+            fortschritt.schreiben(buchId, f, ausdruecklich)
+            gespeicherterSprung = nr
             gespeichert = f.locator
         } catch (e: CancellationException) {
             throw e
@@ -141,7 +166,7 @@ class ReadiumReaderViewModel(
     }
 
     class Fabrik(
-        private val api: ServerApi,
+        private val fortschritt: FortschrittWeg,
         private val buchId: String,
         private val format: BuchFormat,
         private val publikationen: Publikationen,
@@ -149,6 +174,6 @@ class ReadiumReaderViewModel(
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            ReadiumReaderViewModel(api, buchId, format, publikationen::oeffnen, einstellungsSpeicher) as T
+            ReadiumReaderViewModel(fortschritt, buchId, format, publikationen::oeffnen, einstellungsSpeicher) as T
     }
 }

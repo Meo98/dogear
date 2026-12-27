@@ -1,6 +1,7 @@
 package app.dogear.app.hoeren
 
 import app.dogear.app.daten.ApiFehler
+import app.dogear.app.daten.sync.FortschrittWeg
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -17,10 +18,11 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class HoerFortschrittTest {
     private val gespeichert = mutableListOf<FortschrittSetzen>()
+    private val ausdruecklich = mutableListOf<Boolean>()
     private var jetzt = 1_000_000L
 
     private fun TestScope.fortschritt() = HoerFortschritt(
-        speichern = { gespeichert += it },
+        speichern = { f, a -> gespeichert += f; ausdruecklich += a },
         uhr = { jetzt },
         scope = this,
     )
@@ -68,9 +70,10 @@ class HoerFortschrittTest {
         val f = fortschritt()
         abspielen(f, ab = 0.0, sekunden = 7)
         f.position(500.0, 1000.0, laeuft = true)
-        f.sprung()
+        f.sprung(7.0, 500.0)
         runCurrent()
         assertEquals(listOf(500.0), gespeichert.map { it.sekunden })
+        assertEquals(listOf(false), ausdruecklich)
     }
 
     @Test
@@ -90,7 +93,7 @@ class HoerFortschrittTest {
         val f = fortschritt()
         abspielen(f, ab = 100.0, sekunden = 4)
         f.pause()
-        f.sprung()
+        f.sprung(104.0, 100.0)
         assertNull(f.beenden())
         runCurrent()
         assertTrue(gespeichert.isEmpty(), "in den ersten 5 s darf nichts gespeichert werden: $gespeichert")
@@ -117,7 +120,7 @@ class HoerFortschrittTest {
         // Wird danach weitergehört (zurückgespult), geht kein fertig mehr mit.
         jetzt += 1000
         f.position(500.0, 1000.0, laeuft = false)
-        f.sprung()
+        f.sprung(1000.0, 500.0)
         runCurrent()
         assertNull(gespeichert.last().fertig)
     }
@@ -148,7 +151,7 @@ class HoerFortschrittTest {
 
     @Test
     fun merktSekundenDesLetztenErfolgreichenSaves() = runTest {
-        val f = HoerFortschritt(speichern = { gespeichert += it }, uhr = { jetzt }, scope = this, startSekunden = 40.0)
+        val f = HoerFortschritt(speichern = { f, _ -> gespeichert += f }, uhr = { jetzt }, scope = this, startSekunden = 40.0)
         assertEquals(40.0, f.zuletztGespeichertSek)
         jetzt += 6000
         f.position(50.0, 1000.0, laeuft = false)
@@ -162,7 +165,7 @@ class HoerFortschrittTest {
 
     @Test
     fun fehlgeschlagenerSaveAendertMerkwertNicht() = runTest {
-        val f = HoerFortschritt(speichern = { error("Netz weg") }, uhr = { jetzt }, scope = this, startSekunden = 40.0)
+        val f = HoerFortschritt(speichern = { _, _ -> error("Netz weg") }, uhr = { jetzt }, scope = this, startSekunden = 40.0)
         jetzt += 6000
         f.position(500.0, 1000.0, laeuft = false)
         f.pause()
@@ -197,7 +200,7 @@ class HoerFortschrittTest {
         // mit einer Uhr, die vorausgeht («neuer»). Lokal steht es inzwischen bei 900 s.
         var klappt = false
         val f = HoerFortschritt(
-            speichern = { if (klappt) gespeichert += it else error("offline") },
+            speichern = { f, _ -> if (klappt) gespeichert += f else error("offline") },
             uhr = { jetzt }, scope = this, startSekunden = 300.0,
         )
         jetzt += 6000
@@ -216,7 +219,7 @@ class HoerFortschrittTest {
     fun fehlgeschlagenesSpeichernWirdWiederholt() = runTest {
         var versuche = 0
         val f = HoerFortschritt(
-            speichern = { versuche++; if (versuche == 1) error("Netz weg") else gespeichert += it },
+            speichern = { f, _ -> versuche++; if (versuche == 1) error("Netz weg") else gespeichert += f },
             uhr = { jetzt },
             scope = this,
         )
@@ -227,5 +230,106 @@ class HoerFortschrittTest {
         f.pause()
         runCurrent()
         assertEquals(listOf(50.0), gespeichert.map { it.sekunden })
+    }
+
+    @Test
+    fun kapitelZurueckIstAusdruecklich() = runTest {
+        val f = fortschritt()
+        jetzt += 6000
+        f.position(300.0, 1000.0, laeuft = true)
+        f.sprung(600.0, 300.0)
+        runCurrent()
+        assertEquals(listOf(300.0), gespeichert.map { it.sekunden })
+        assertEquals(listOf(true), ausdruecklich)
+        // Der nächste reguläre Save ist wieder gewöhnlich.
+        jetzt += 1000
+        f.position(301.0, 1000.0, laeuft = false)
+        f.pause()
+        runCurrent()
+        assertEquals(listOf(true, false), ausdruecklich)
+        assertTrue(ausdruecklichZurueck(600.0, 300.0))
+    }
+
+    @Test
+    fun minus30NichtAusdruecklich() = runTest {
+        val f = fortschritt()
+        jetzt += 6000
+        f.position(570.0, 1000.0, laeuft = true)
+        f.sprung(600.0, 570.0)
+        runCurrent()
+        assertEquals(listOf(false), ausdruecklich)
+        assertFalse(ausdruecklichZurueck(600.0, 570.0))
+        assertFalse(ausdruecklichZurueck(600.0, 569.0))
+        assertTrue(ausdruecklichZurueck(600.0, 568.9))
+        // Vorwärts nie.
+        assertFalse(ausdruecklichZurueck(300.0, 600.0))
+    }
+
+    @Test
+    fun ausdruecklichBleibtBisZumGelungenenSave() = runTest {
+        var versuche = 0
+        val f = HoerFortschritt(
+            speichern = { s, a -> versuche++; if (versuche == 1) error("Server-Fehler"); gespeichert += s; ausdruecklich += a },
+            uhr = { jetzt }, scope = this,
+        )
+        jetzt += 6000
+        f.position(300.0, 1000.0, laeuft = false)
+        f.sprung(600.0, 300.0)
+        runCurrent()
+        jetzt += 1000
+        f.position(305.0, 1000.0, laeuft = false)
+        f.pause()
+        runCurrent()
+        assertEquals(listOf(true), ausdruecklich)
+    }
+
+    @Test
+    fun sprungInDerSchutzzeitGehtMitDemNaechstenSave() = runTest {
+        val f = fortschritt()
+        jetzt += 2000
+        f.position(100.0, 1000.0, laeuft = true)
+        f.sprung(700.0, 100.0)
+        runCurrent()
+        assertTrue(gespeichert.isEmpty())
+        jetzt += 4000
+        f.position(104.0, 1000.0, laeuft = false)
+        f.pause()
+        runCurrent()
+        assertEquals(listOf(true), ausdruecklich)
+    }
+
+    /** Attrappe mit Sync-Verhalten: ein offener lokaler Stand wird beim Lesen nachgereicht und gewinnt. */
+    private class SyncWeg(var server: Fortschritt?, var offen: FortschrittSetzen?) : FortschrittWeg {
+        override suspend fun lesen(buchId: String): Fortschritt? {
+            val o = offen
+            val s = server
+            if (o != null && (s == null || (o.sekunden ?: 0.0) > (s.sekunden ?: 0.0))) {
+                server = Fortschritt(buchId, o.anteil, null, false, 9L, o.sekunden)
+            }
+            offen = null
+            return server
+        }
+
+        override suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean) {
+            offen = f
+        }
+    }
+
+    @Test
+    fun nachSyncKeinRuecksprungAufAltenServerStand() = runTest {
+        // Offline bis 900 s gehört (lokal offen), der Server kennt noch 300 s. Vor ▶ liest der Dienst
+        // über den Fortschritt-Weg: der gleicht zuerst ab und liefert 900 – kein Sprung zurück auf 300.
+        val weg = SyncWeg(server = Fortschritt("b", 0.3, null, false, 1L, 300.0), offen = null)
+        val f = HoerFortschritt(speichern = { s, a -> weg.schreiben("b", s, a) }, uhr = { jetzt }, scope = this, startSekunden = 300.0)
+        jetzt += 6000
+        f.position(900.0, 1000.0, laeuft = false)
+        f.pause()
+        runCurrent()
+        assertEquals(900.0, weg.offen?.sekunden)
+        val stand = weg.lesen("b")
+        assertEquals(900.0, stand?.sekunden)
+        assertNull(fremdeSekunden(stand, f.zuletztGespeichertSek, lokal = 900.0))
+        // Gegenprobe: der direkte Server-Stand (ohne Abgleich) hätte auf 300 zurückgespult.
+        assertEquals(300.0, fremdeSekunden(Fortschritt("b", 0.3, null, false, 1L, 300.0), zuletztGespeichertSek = 250.0, lokal = 900.0))
     }
 }

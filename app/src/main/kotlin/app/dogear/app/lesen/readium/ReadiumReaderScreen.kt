@@ -201,6 +201,8 @@ private fun Leser(vm: ReadiumReaderViewModel, publikation: Publication, titel: S
             Inhaltsverzeichnis(publikation.tableOfContents) { link ->
                 inhalt = false
                 leiste = false
+                // Ein Sprung zurück im Inhaltsverzeichnis ist ausdrücklich gewollt.
+                vm.inhaltGewaehlt()
                 navigator?.go(link)
             }
         }

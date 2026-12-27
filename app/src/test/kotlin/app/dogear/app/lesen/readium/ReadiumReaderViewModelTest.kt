@@ -1,20 +1,27 @@
 package app.dogear.app.lesen.readium
 
+import androidx.room.Room
+import androidx.work.testing.WorkManagerTestInitHelper
+import app.dogear.app.daten.ApiFehler
+import app.dogear.app.daten.lokal.DogearDb
+import app.dogear.app.daten.lokal.Download
+import app.dogear.app.daten.lokal.DownloadZustand
+import app.dogear.app.daten.sync.FortschrittWeg
+import app.dogear.app.offline.DownloadAblage
 import app.dogear.app.testApi
+import app.dogear.shared.BuchDetail
+import app.dogear.shared.BuchKurz
 import app.dogear.app.ui.Laden
 import app.dogear.shared.BuchFormat
 import app.dogear.shared.DogearJson
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
 import io.ktor.client.engine.mock.respond
-import io.ktor.client.engine.mock.toByteArray
-import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.headersOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
@@ -34,17 +41,21 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import java.io.File
 
 // Locator und Publication brauchen echte Android-Klassen, darum Robolectric.
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ReadiumReaderViewModelTest {
-    private val json = headersOf(HttpHeaders.ContentType, "application/json")
     private val zeit = TestCoroutineScheduler()
     private val dispatcher = StandardTestDispatcher(zeit)
     private val gespeichert = java.util.concurrent.CopyOnWriteArrayList<FortschrittSetzen>()
+    private val ausdruecklich = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
 
     /** Lässt echte Threads (MockEngine, DataStore) [ms] laufen, ohne die virtuelle Uhr zu bewegen. */
     private fun pumpe(ms: Long) {
@@ -70,31 +81,28 @@ class ReadiumReaderViewModelTest {
         locations = Locator.Locations(fragments = listOf("page=$seite"), position = seite, totalProgression = gesamt),
     )
 
-    private fun vm(start: Locator): ReadiumReaderViewModel {
-        val api = testApi { req ->
-            when {
-                req.method == HttpMethod.Put -> {
-                    gespeichert += DogearJson.decodeFromString(FortschrittSetzen.serializer(), String(req.body.toByteArray()))
-                    respond("", HttpStatusCode.NoContent)
-                }
-                req.url.encodedPath.endsWith("/fortschritt") -> {
-                    val f = locatorSpeichern(start)
-                    respond(
-                        DogearJson.encodeToString(Fortschritt.serializer(), Fortschritt("b1", f.anteil, f.locator, false, 1L)),
-                        HttpStatusCode.OK, json,
-                    )
-                }
-                else -> respond("", HttpStatusCode.NotFound)
-            }
+    /** Fortschritt-Attrappe: [stand] liefert lesen, Speicherungen landen in [gespeichert] und [ausdruecklich]. */
+    private inner class FakeWeg(var stand: Fortschritt?) : FortschrittWeg {
+        override suspend fun lesen(buchId: String): Fortschritt? = stand
+        override suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean) {
+            gespeichert += f
+            this@ReadiumReaderViewModelTest.ausdruecklich += ausdruecklich
         }
-        val publikation = Publication(Manifest(metadata = Metadata(localizedTitle = LocalizedString("Test"))))
-        return ReadiumReaderViewModel(
-            api, "b1", BuchFormat.PDF,
-            oeffnen = { _, _ -> publikation },
-            einstellungsSpeicher = LeseEinstellungenSpeicher(RuntimeEnvironment.getApplication()),
-            speicherScope = CoroutineScope(dispatcher),
-        )
     }
+
+    private fun stand(l: Locator): Fortschritt {
+        val f = locatorSpeichern(l)
+        return Fortschritt("b1", f.anteil, f.locator, false, 1L)
+    }
+
+    private val publikation = Publication(Manifest(metadata = Metadata(localizedTitle = LocalizedString("Test"))))
+
+    private fun vm(start: Locator, weg: FortschrittWeg = FakeWeg(stand(start))) = ReadiumReaderViewModel(
+        weg, "b1", BuchFormat.PDF,
+        oeffnen = { _, _ -> publikation },
+        einstellungsSpeicher = LeseEinstellungenSpeicher(RuntimeEnvironment.getApplication()),
+        speicherScope = CoroutineScope(dispatcher),
+    )
 
     @Test
     fun ohneGesamtfortschrittWirdNichtsUeberschrieben() {
@@ -121,5 +129,88 @@ class ReadiumReaderViewModelTest {
         zeit.advanceTimeBy(200); zeit.runCurrent()
         warte { gespeichert.size >= 1 }
         assertEquals(0.85, gespeichert.single().anteil)
+    }
+
+    @Test
+    fun offlineStartetAmLokalenStand() {
+        // Offline liefert der Fortschritt-Weg den lokalen Stand (Seite 50, 0.6); dort beginnt der Leser.
+        val v = vm(pdfLocator(10, 0.1), FakeWeg(stand(pdfLocator(50, 0.6))))
+        warte { v.zustand.value !is Laden.Laeuft }
+        assertIs<Laden.Fertig<*>>(v.zustand.value)
+        assertEquals(0.6, v.locator.value?.locations?.totalProgression)
+        assertEquals(50, v.locator.value?.locations?.position)
+    }
+
+    @Test
+    fun inhaltRueckwaertsIstAusdruecklich() {
+        val v = vm(pdfLocator(34, 0.83))
+        warte { v.zustand.value !is Laden.Laeuft }
+        v.inhaltGewaehlt()
+        // Derselbe Stand nochmals gemeldet: verbraucht den Sprung nicht.
+        v.locatorGewechselt(pdfLocator(34, 0.83))
+        v.locatorGewechselt(pdfLocator(3, 0.05))
+        // Gleich weitergeblättert: die ausdrückliche Aktion geht trotzdem mit.
+        zeit.advanceTimeBy(500)
+        v.locatorGewechselt(pdfLocator(4, 0.06))
+        zeit.advanceTimeBy(2100); zeit.runCurrent()
+        warte { gespeichert.size >= 1 }
+        assertEquals(listOf(0.06), gespeichert.map { it.anteil })
+        assertEquals(listOf(true), ausdruecklich.toList())
+        // Danach normales Blättern: nicht mehr ausdrücklich.
+        v.locatorGewechselt(pdfLocator(5, 0.07))
+        zeit.advanceTimeBy(2100); zeit.runCurrent()
+        warte { gespeichert.size >= 2 }
+        assertEquals(listOf(true, false), ausdruecklich.toList())
+    }
+
+    @Test
+    fun inhaltVorwaertsNichtAusdruecklich() {
+        val v = vm(pdfLocator(34, 0.83))
+        warte { v.zustand.value !is Laden.Laeuft }
+        v.inhaltGewaehlt()
+        v.locatorGewechselt(pdfLocator(40, 0.9))
+        zeit.advanceTimeBy(2100); zeit.runCurrent()
+        warte { gespeichert.size >= 1 }
+        // Der Sprung ist verbraucht: späteres Zurückblättern ist ebenfalls nicht ausdrücklich.
+        v.locatorGewechselt(pdfLocator(39, 0.89))
+        zeit.advanceTimeBy(2100); zeit.runCurrent()
+        warte { gespeichert.size >= 2 }
+        assertEquals(listOf(false, false), ausdruecklich.toList())
+    }
+
+    @Test
+    fun ohneInhaltIstZurueckblaetternNichtAusdruecklich() {
+        val v = vm(pdfLocator(34, 0.83))
+        warte { v.zustand.value !is Laden.Laeuft }
+        v.locatorGewechselt(pdfLocator(33, 0.8))
+        zeit.advanceTimeBy(2100); zeit.runCurrent()
+        warte { gespeichert.size >= 1 }
+        assertEquals(listOf(false), ausdruecklich.toList())
+    }
+
+    @Test
+    fun kaputterDownloadWirdNichtGeloescht() = runBlocking {
+        val kontext = RuntimeEnvironment.getApplication()
+        WorkManagerTestInitHelper.initializeTestWorkManager(kontext)
+        val db = Room.inMemoryDatabaseBuilder(kontext, DogearDb::class.java).allowMainThreadQueries().build()
+        val ordner = File(kontext.filesDir, "downloads/b1").also { it.mkdirs() }
+        val datei = File(ordner, "buch.epub").also { it.writeText("kein EPUB") }
+        var serverGefragt = false
+        val api = testApi { serverGefragt = true; respond("", HttpStatusCode.NotFound) }
+        try {
+            val detail = BuchDetail(BuchKurz("b1", "Titel", null, null, BuchFormat.EPUB, 1, null), null, null, null, 10)
+            db.downloads().speichern(
+                Download("b1", "Titel", BuchFormat.EPUB, DogearJson.encodeToString(BuchDetail.serializer(), detail), DownloadZustand.FERTIG, 1f, 9, null, 1),
+            )
+            val publikationen = Publikationen(kontext, api, DownloadAblage(kontext, db.downloads()))
+            val fehler = assertFailsWith<ApiFehler.Server> { publikationen.oeffnen("b1", "epub") }
+            assertEquals("Download beschädigt – bitte löschen und neu laden", fehler.message)
+            // Die heruntergeladene Datei bleibt (der Nutzer löscht sie selbst), der Server wurde nicht gefragt.
+            assertTrue(datei.isFile)
+            assertFalse(serverGefragt)
+        } finally {
+            db.close()
+            File(kontext.filesDir, "downloads").deleteRecursively()
+        }
     }
 }

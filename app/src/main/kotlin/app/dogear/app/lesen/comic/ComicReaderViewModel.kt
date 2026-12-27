@@ -4,7 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import app.dogear.app.daten.ApiFehler
-import app.dogear.app.daten.ServerApi
+import app.dogear.app.daten.sync.FortschrittWeg
+import app.dogear.shared.ComicInhalt
 import app.dogear.app.ui.Laden
 import app.dogear.app.ui.ladeAls
 import app.dogear.shared.FortschrittSetzen
@@ -23,7 +24,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.coroutines.cancellation.CancellationException
 
-/** Wartezeit nach dem letzten Blättern, bevor die Position zum Server geht. */
+/** Wartezeit nach dem letzten Blättern, bevor die Position gespeichert wird. */
 private const val SPEICHER_VERZOEGERUNG_MS = 2000L
 
 /** Seite aus dem Locator; kaputt, fremd oder ausserhalb von 0 until anzahl → 0. */
@@ -41,11 +42,13 @@ internal fun seiteAusLocator(locator: String?, anzahl: Int): Int {
 
 /**
  * Zustand `Fertig` trägt die Seitenzahl. [seite] ist die zuletzt sichtbare Seite (0-basiert).
- * Gespeichert wird in [speicherScope], damit eine Anfrage beim Schliessen des Lesers nicht
+ * Den Inhalt liefert [inhaltLaden] (`ComicQuelle::inhalt`, lokal zuerst); die Position geht über
+ * [fortschritt] (online direkt, offline lokal mit späterem Abgleich). Gespeichert wird in [speicherScope], damit eine Anfrage beim Schliessen des Lesers nicht
  * mit dem ViewModel abgebrochen wird.
  */
 class ComicReaderViewModel(
-    private val api: ServerApi,
+    private val fortschritt: FortschrittWeg,
+    private val inhaltLaden: suspend (String) -> ComicInhalt,
     private val buchId: String,
     private val speicherScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : ViewModel() {
@@ -69,10 +72,10 @@ class ComicReaderViewModel(
     private fun laden() {
         viewModelScope.launch {
             _zustand.value = ladeAls {
-                val inhalt = api.comicInhalt(buchId)
+                val inhalt = inhaltLaden(buchId)
                 anzahl = inhalt.seiten.size
                 val locator = try {
-                    api.fortschritt(buchId)?.locator
+                    fortschritt.lesen(buchId)?.locator
                 } catch (e: ApiFehler) {
                     // Ohne Position lässt sich trotzdem lesen.
                     null
@@ -107,7 +110,7 @@ class ComicReaderViewModel(
     private suspend fun speichern(s: Int) {
         if (s == gespeicherteSeite) return
         try {
-            api.fortschrittSetzen(
+            fortschritt.schreiben(
                 buchId,
                 // Letzte Seite → fertig; sonst null statt false, damit ABS ein fertiges Buch nicht zurücksetzt.
                 FortschrittSetzen(comicAnteil(s, anzahl), comicLocator(s), fertig = if (s == anzahl - 1) true else null),
@@ -120,8 +123,13 @@ class ComicReaderViewModel(
         }
     }
 
-    class Fabrik(private val api: ServerApi, private val buchId: String) : ViewModelProvider.Factory {
+    class Fabrik(
+        private val fortschritt: FortschrittWeg,
+        private val quelle: ComicQuelle,
+        private val buchId: String,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = ComicReaderViewModel(api, buchId) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            ComicReaderViewModel(fortschritt, quelle::inhalt, buchId) as T
     }
 }

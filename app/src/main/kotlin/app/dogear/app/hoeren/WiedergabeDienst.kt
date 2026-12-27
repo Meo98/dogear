@@ -13,6 +13,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -192,7 +193,8 @@ class WiedergabeDienst : MediaSessionService() {
         super.onCreate()
         app = application as App
         val http = OkHttpClient.Builder().addInterceptor(EigenerServerAuth(app.sitzung)).build()
-        val quelle = OkHttpDataSource.Factory(http)
+        // Heruntergeladene Spuren und Cover als Datei (ohne Header), alles andere über OkHttp mit EigenerServerAuth.
+        val quelle = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(http))
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(quelle).setLoadErrorHandlingPolicy(SpurLadeFehlerPolitik()))
             .setAudioAttributes(
@@ -284,24 +286,27 @@ class WiedergabeDienst : MediaSessionService() {
         }
     }
 
+    /** Lädt das Hörbuch: aus einem fertigen Download ohne Netz, sonst vom Server. */
     private suspend fun laden(buchId: String) {
         val api = app.api
-        val inhalt = api.hoerbuch(buchId)
-        val detail = api.buch(buchId)
+        val downloads = app.downloads
+        val inhalt = downloads.hoerbuch(buchId) ?: api.hoerbuch(buchId)
+        val detail = downloads.detail(buchId) ?: api.buch(buchId)
         if (inhalt.spuren.isEmpty()) {
             fehlerSetzen("Keine Audiodateien")
             return
         }
         val achse = Zeitachse(inhalt.spuren, inhalt.kapitel)
         // Ohne lesbaren Fortschritt nicht abspielen: sonst begänne es bei 0 und überschriebe ihn.
-        val start = when (val s = startStand(achse.dauer) { api.fortschritt(buchId) }) {
+        // Offline liefert der Fortschritt-Speicher den lokalen Stand.
+        val start = when (val s = startStand(achse.dauer) { app.fortschritt.lesen(buchId) }) {
             is StartStand.Bei -> s.sekunden
             StartStand.NichtLesbar -> {
                 fehlerSetzen("Fortschritt konnte nicht geladen werden")
                 return
             }
         }
-        val cover = android.net.Uri.parse(api.coverUrl(buchId))
+        val cover = downloads.cover(buchId)?.let { android.net.Uri.fromFile(it) } ?: android.net.Uri.parse(api.coverUrl(buchId))
         val metadaten = MediaMetadata.Builder()
             .setTitle(detail.kurz.titel)
             .setArtist(detail.kurz.autor)
@@ -310,9 +315,10 @@ class WiedergabeDienst : MediaSessionService() {
             .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER)
             .build()
         val eintraege = inhalt.spuren.map { spur ->
+            val lokal = downloads.spur(buchId, spur.index)
             MediaItem.Builder()
                 .setMediaId("$buchId/${spur.index}")
-                .setUri(api.spurUrl(buchId, spur.index))
+                .setUri(lokal?.let { android.net.Uri.fromFile(it) } ?: android.net.Uri.parse(api.spurUrl(buchId, spur.index)))
                 .setMimeType(spur.mime)
                 .setMediaMetadata(metadaten)
                 .build()
@@ -328,7 +334,7 @@ class WiedergabeDienst : MediaSessionService() {
             inhalt = inhalt,
             zeitachse = achse,
             fortschritt = HoerFortschritt(
-                speichern = { api.fortschrittSetzen(buchId, it) },
+                speichern = { f, ausdruecklich -> app.fortschritt.schreiben(buchId, f, ausdruecklich) },
                 uhr = SystemClock::elapsedRealtime,
                 scope = speicherScope,
                 startSekunden = start,
@@ -345,7 +351,8 @@ class WiedergabeDienst : MediaSessionService() {
     }
 
     /**
-     * Vor ▶: War das Buch über eine Minute pausiert, zuerst den Server-Stand holen; wurde
+     * Vor ▶: War das Buch über eine Minute pausiert, zuerst den Stand über den Fortschritt-Speicher holen
+     * (offene Offline-Stände werden dabei zuerst nachgereicht, sonst spränge es auf den alten Server-Stand); wurde
      * anderswo weitergehört (mehr als 5 s anders als eigener Stand und Position), dorthin springen. Schlägt die
      * Abfrage fehl, geht es an der eigenen Position weiter.
      */
@@ -359,7 +366,7 @@ class WiedergabeDienst : MediaSessionService() {
         if (pruefJob?.isActive == true) return
         pruefJob = dienstScope.launch {
             val server = try {
-                withTimeoutOrNull(STAND_PRUEFEN_MS) { app.api.fortschritt(b.id) }
+                withTimeoutOrNull(STAND_PRUEFEN_MS) { app.fortschritt.lesen(b.id) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -419,7 +426,11 @@ class WiedergabeDienst : MediaSessionService() {
         ) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 positionMelden()
-                buch?.fortschritt?.sprung()
+                val b = buch ?: return
+                // Alte und neue Gesamtzeit: ein weiter Sprung zurück (Kapitel) gilt als ausdrücklich.
+                val von = b.zeitachse.zuGesamt(oldPosition.mediaItemIndex, oldPosition.positionMs)
+                val nach = b.zeitachse.zuGesamt(newPosition.mediaItemIndex, newPosition.positionMs)
+                b.fortschritt.sprung(von, nach)
             }
         }
 

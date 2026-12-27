@@ -51,6 +51,8 @@ import app.dogear.app.bibliothek.BibliothekViewModel
 import app.dogear.app.detail.DetailScreen
 import app.dogear.app.detail.DetailViewModel
 import app.dogear.app.detail.lesbar
+import app.dogear.app.App
+import app.dogear.app.lesen.comic.ComicQuelle
 import app.dogear.app.lesen.comic.ComicReaderScreen
 import app.dogear.app.lesen.comic.ComicReaderViewModel
 import app.dogear.app.lesen.readium.LeseEinstellungenSpeicher
@@ -112,7 +114,10 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     // Offener Leser: Buch-ID, Titel und Format; solange gesetzt, liegt der Leser über dem Detail.
     var leser by rememberSaveable { mutableStateOf<Triple<String, String, BuchFormat>?>(null) }
     val kontext = LocalContext.current
-    val publikationen = remember(api) { Publikationen(kontext, api) }
+    val app = kontext.applicationContext as App
+    // Leser öffnen fertige Downloads ohne Netz; Fortschritt geht über den lokalen Speicher.
+    val publikationen = remember(api) { Publikationen(kontext, api, app.downloads) }
+    val comicQuelle = remember(api) { ComicQuelle(api, app.downloads) }
     val leseEinstellungen = remember { LeseEinstellungenSpeicher(kontext) }
     var playerOffen by rememberSaveable { mutableStateOf(false) }
     val hoerZustand by wiedergabe.zustand.collectAsStateWithLifecycle()
@@ -151,12 +156,12 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
                 EigeneViewModels {
                     if (format == BuchFormat.EPUB || format == BuchFormat.PDF) {
                         val rvm: ReadiumReaderViewModel = viewModel(
-                            factory = ReadiumReaderViewModel.Fabrik(api, id, format, publikationen, leseEinstellungen),
+                            factory = ReadiumReaderViewModel.Fabrik(app.fortschritt, id, format, publikationen, leseEinstellungen),
                         )
                         ReadiumReaderScreen(rvm, titel, onZurueck = { leser = null })
                     } else {
-                        val rvm: ComicReaderViewModel = viewModel(factory = ComicReaderViewModel.Fabrik(api, id))
-                        ComicReaderScreen(rvm, api, id, titel, onZurueck = { leser = null })
+                        val rvm: ComicReaderViewModel = viewModel(factory = ComicReaderViewModel.Fabrik(app.fortschritt, comicQuelle, id))
+                        ComicReaderScreen(rvm, comicQuelle, id, titel, onZurueck = { leser = null })
                     }
                 }
             }

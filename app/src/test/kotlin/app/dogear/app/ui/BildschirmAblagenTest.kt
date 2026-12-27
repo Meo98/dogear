@@ -3,10 +3,10 @@ package app.dogear.app.ui
 import androidx.lifecycle.ViewModelProvider
 import app.dogear.app.lesen.readium.LeseEinstellungenSpeicher
 import app.dogear.app.lesen.readium.ReadiumReaderViewModel
-import app.dogear.app.testApi
+import app.dogear.app.daten.sync.FortschrittWeg
 import app.dogear.shared.BuchFormat
-import io.ktor.client.engine.mock.respond
-import io.ktor.http.HttpStatusCode
+import app.dogear.shared.Fortschritt
+import app.dogear.shared.FortschrittSetzen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -46,9 +46,13 @@ class BildschirmAblagenTest {
     fun `schliessenRaeumtAbUndWiederoeffnenLaedtNeu`() = runBlocking {
         val geoeffnet = AtomicInteger()
         val fortschrittAbrufe = AtomicInteger()
-        val api = testApi { req ->
-            if (req.url.encodedPath.endsWith("/fortschritt")) fortschrittAbrufe.incrementAndGet()
-            respond("", HttpStatusCode.NoContent)
+        val weg = object : FortschrittWeg {
+            override suspend fun lesen(buchId: String): Fortschritt? {
+                fortschrittAbrufe.incrementAndGet()
+                return null
+            }
+
+            override suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean) = Unit
         }
         val einstellungen = LeseEinstellungenSpeicher(RuntimeEnvironment.getApplication())
         val ablagen = BildschirmAblagen()
@@ -58,7 +62,7 @@ class BildschirmAblagenTest {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
                     ReadiumReaderViewModel(
-                        api, "b1", BuchFormat.EPUB,
+                        weg, "b1", BuchFormat.EPUB,
                         oeffnen = { _, _ ->
                             geoeffnet.incrementAndGet()
                             Publication(Manifest(metadata = Metadata(localizedTitle = LocalizedString("Test"))))
@@ -88,6 +92,6 @@ class BildschirmAblagenTest {
         val zweite = leser("oeffnung-2") // wieder öffnen
         assertNotSame(erste, zweite)
         assertEquals(2, geoeffnet.get())
-        assertEquals(2, fortschrittAbrufe.get(), "Wiederöffnen muss den Server-Stand neu laden")
+        assertEquals(2, fortschrittAbrufe.get(), "Wiederöffnen muss den Stand neu laden")
     }
 }

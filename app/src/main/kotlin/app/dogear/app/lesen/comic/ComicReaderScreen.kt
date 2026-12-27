@@ -49,12 +49,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.dogear.app.daten.ServerApi
 import app.dogear.app.ui.FehlerAnzeige
 import app.dogear.app.ui.LadeAnzeige
 import app.dogear.app.ui.Laden
-import coil3.network.NetworkHeaders
-import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import kotlin.coroutines.cancellation.CancellationException
@@ -63,7 +60,7 @@ import kotlin.coroutines.cancellation.CancellationException
 private fun istMitte(tipp: Offset, breite: Int): Boolean = tipp.x in breite * 0.3f..breite * 0.7f
 
 @Composable
-fun ComicReaderScreen(vm: ComicReaderViewModel, api: ServerApi, buchId: String, titel: String, onZurueck: () -> Unit) {
+fun ComicReaderScreen(vm: ComicReaderViewModel, quelle: ComicQuelle, buchId: String, titel: String, onZurueck: () -> Unit) {
     val z by vm.zustand.collectAsStateWithLifecycle()
     // Position sichern, sobald die App in den Hintergrund geht oder der Leser schliesst.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.speichernJetzt() }
@@ -73,13 +70,13 @@ fun ComicReaderScreen(vm: ComicReaderViewModel, api: ServerApi, buchId: String, 
         when (val s = z) {
             Laden.Laeuft -> LadeAnzeige(Modifier.fillMaxSize())
             is Laden.Fehler -> FehlerAnzeige(s.text, vm::nochmals, Modifier.fillMaxSize())
-            is Laden.Fertig -> Leser(vm, api, buchId, titel, s.wert, schliessen)
+            is Laden.Fertig -> Leser(vm, quelle, buchId, titel, s.wert, schliessen)
         }
     }
 }
 
 @Composable
-private fun Leser(vm: ComicReaderViewModel, api: ServerApi, buchId: String, titel: String, anzahl: Int, schliessen: () -> Unit) {
+private fun Leser(vm: ComicReaderViewModel, quelle: ComicQuelle, buchId: String, titel: String, anzahl: Int, schliessen: () -> Unit) {
     val quer = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val gruppen = remember(anzahl, quer) {
         if (quer) doppelseiten(anzahl) else (0 until anzahl).map { listOf(it) }
@@ -104,7 +101,7 @@ private fun Leser(vm: ComicReaderViewModel, api: ServerApi, buchId: String, tite
                         i == 0 -> Alignment.CenterEnd
                         else -> Alignment.CenterStart
                     }
-                    SeitenBild(api, buchId, index, ausrichtung, { leiste = !leiste }, Modifier.weight(1f).fillMaxSize())
+                    SeitenBild(quelle, buchId, index, ausrichtung, { leiste = !leiste }, Modifier.weight(1f).fillMaxSize())
                 }
             }
         }
@@ -147,19 +144,16 @@ private fun Seitenregler(aktuell: Int, seite: Int, gruppen: List<List<Int>>, anz
     }
 }
 
-/** Eine zoombare Comic-Seite; Adresse und Anmelde-Header kommen aus der Sitzung. */
+/** Eine zoombare Comic-Seite; aus dem Download oder vom Server (Adresse und Header aus der Sitzung). */
 @Composable
-private fun SeitenBild(api: ServerApi, buchId: String, index: Int, ausrichtung: Alignment, onMitte: () -> Unit, modifier: Modifier) {
+private fun SeitenBild(quelle: ComicQuelle, buchId: String, index: Int, ausrichtung: Alignment, onMitte: () -> Unit, modifier: Modifier) {
     val kontext = LocalContext.current
     // Jeder «Nochmals»-Tipp baut eine neue Anfrage; das setzt auch den Fehler zurück.
     var versuch by remember { mutableIntStateOf(0) }
     var fehler by remember(buchId, index, versuch) { mutableStateOf(false) }
     val anfrage by produceState<ImageRequest?>(null, buchId, index, versuch) {
         value = try {
-            val kopf = api.authHeader()
-            ImageRequest.Builder(kontext)
-                .data(api.seitenUrl(buchId, index, "gross"))
-                .httpHeaders(NetworkHeaders.Builder().add(kopf.first, kopf.second).build())
+            quelle.seite(buchId, index, kontext).newBuilder()
                 .listener(onError = { _, _ -> fehler = true })
                 .build()
         } catch (e: CancellationException) {

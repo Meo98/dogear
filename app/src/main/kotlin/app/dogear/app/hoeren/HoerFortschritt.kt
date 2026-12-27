@@ -74,6 +74,12 @@ internal fun fremdeSekunden(server: Fortschritt?, zuletztGespeichertSek: Double?
     return s
 }
 
+/** Mehr als so weit zurück gilt ein Sprung als ausdrückliche Aktion (−30 s nicht, Kapitel zurück schon). */
+internal const val AUSDRUECKLICH_ZURUECK_S = 31.0
+
+/** true, wenn der Sprung von [von] nach [nach] so weit zurückgeht, dass er den Server-Stand ersetzen soll. */
+internal fun ausdruecklichZurueck(von: Double, nach: Double): Boolean = von - nach > AUSDRUECKLICH_ZURUECK_S
+
 /**
  * Entscheidet, wann die Hörposition zum Server geht: alle 15 s während der Wiedergabe,
  * sofort bei Pause, Sprung und Beenden – aber nie in den ersten 5 s nach dem Start
@@ -88,7 +94,8 @@ internal fun fremdeSekunden(server: Fortschritt?, zuletztGespeichertSek: Double?
  * der letzten erfolgreichen eigenen Speicherung ([zuletztGespeichertSek]).
  */
 class HoerFortschritt(
-    private val speichern: suspend (FortschrittSetzen) -> Unit,
+    /** Speichert über den Fortschritt-Weg; [ausdruecklich] markiert einen weiten Sprung zurück. */
+    private val speichern: suspend (FortschrittSetzen, ausdruecklich: Boolean) -> Unit,
     private val uhr: () -> Long,
     private val scope: CoroutineScope,
     startSekunden: Double? = null,
@@ -105,6 +112,13 @@ class HoerFortschritt(
     private val sperre = Mutex()
 
     @Volatile private var aktuell: Stand? = null
+
+    /**
+     * Zähler der weiten Sprünge zurück; solange er über [gespeicherterSprung] liegt, wartet einer auf
+     * eine gelungene Speicherung (auch über die Schutzzeit hinweg). [gespeicherterSprung] nur unter [sperre].
+     */
+    @Volatile private var sprungNr = 0
+    private var gespeicherterSprung = 0
 
     /** Zuletzt erfolgreich gespeicherter Stand; nur unter [sperre] gelesen und geschrieben. */
     private var gespeichert: Stand? = null
@@ -133,8 +147,9 @@ class HoerFortschritt(
         zuletztGespeichertSek = sekunden
     }
 
-    /** Gesprungen (Kapitel, ±30 s, Regler). */
-    fun sprung() {
+    /** Gesprungen (Kapitel, ±30 s, Regler) von [vonSekunden] nach [nachSekunden] (Gesamtzeit). */
+    fun sprung(vonSekunden: Double, nachSekunden: Double) {
+        if (ausdruecklichZurueck(vonSekunden, nachSekunden)) sprungNr++
         jetztSpeichern()
     }
 
@@ -152,8 +167,11 @@ class HoerFortschritt(
             sperre.withLock {
                 val stand = aktuell ?: return@withLock
                 if (stand == gespeichert) return@withLock
+                val nr = sprungNr
                 try {
-                    speichern(alsAnfrage(stand))
+                    speichern(alsAnfrage(stand), nr != gespeicherterSprung)
+                    // Nur als erledigt merken, was mitging; ein inzwischen neuer Sprung bleibt offen.
+                    gespeicherterSprung = nr
                     gespeichert = stand
                     zuletztGespeichertSek = stand.sekunden
                 } catch (e: CancellationException) {

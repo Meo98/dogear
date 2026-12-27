@@ -3,6 +3,7 @@ package app.dogear.app.lesen.readium
 import android.content.Context
 import app.dogear.app.daten.ApiFehler
 import app.dogear.app.daten.ServerApi
+import app.dogear.app.offline.DownloadAblage
 import app.dogear.app.offline.SICHERER_NAME
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,10 +17,10 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Lädt EPUB und PDF einmal in den Cache (`cacheDir/buecher/<id>.<endung>`) und öffnet sie mit Readium.
- * Liegt die Datei schon dort, wird nicht neu geladen.
+ * Öffnet EPUB und PDF mit Readium. Ein fertiger Download wird ohne Netz geöffnet; sonst wird das Buch
+ * einmal in den Cache geladen (`cacheDir/buecher/<id>.<endung>`). Liegt es schon dort, wird nicht neu geladen.
  */
-class Publikationen(context: Context, private val api: ServerApi) {
+class Publikationen(context: Context, private val api: ServerApi, private val downloads: DownloadAblage) {
     private val kontext = context.applicationContext
     private val ordner = File(kontext.cacheDir, "buecher")
     private val httpClient = DefaultHttpClient()
@@ -32,16 +33,25 @@ class Publikationen(context: Context, private val api: ServerApi) {
         if (!SICHERER_NAME.matches(buchId) || !SICHERER_NAME.matches(endung)) {
             throw ApiFehler.Server("Ungültige Buchkennung")
         }
+        val lokal = downloads.buchDatei(buchId)
+        if (lokal != null) {
+            // Heruntergeladen: nie löschen, der Nutzer entscheidet über Löschen und neu Laden.
+            return publikation(lokal) ?: throw ApiFehler.Server("Download beschädigt – bitte löschen und neu laden")
+        }
         val datei = File(ordner, "$buchId.${endung.lowercase()}")
         if (!datei.exists()) herunterladen(buchId, datei)
-        val asset = assetRetriever.retrieve(datei).getOrNull()
-        val publikation = asset?.let { opener.open(it, allowUserInteraction = false).getOrNull() }
-        if (publikation == null) {
-            asset?.close()
+        return publikation(datei) ?: run {
             // Vermutlich beschädigt: beim nächsten Versuch frisch laden.
             datei.delete()
             throw ApiFehler.Server("Buch lässt sich nicht öffnen")
         }
+    }
+
+    /** Datei mit Readium öffnen; null, wenn das nicht geht. */
+    private suspend fun publikation(datei: File): Publication? {
+        val asset = assetRetriever.retrieve(datei).getOrNull() ?: return null
+        val publikation = opener.open(asset, allowUserInteraction = false).getOrNull()
+        if (publikation == null) asset.close()
         return publikation
     }
 
