@@ -347,4 +347,35 @@ class ShelfmarkClientTest {
         // Fremde URLs (Shelfmark-Cover-Cache aus) bekommen keine ID.
         assertNull(r.merken("https://evil.test/x.jpg"))
     }
+
+    @Test
+    fun coverAusSucheNachNeustartLadbar() = runTest {
+        // Vorschläge/Auflösungen liegen mit Cover-URL in SQLite; nach einem Neustart muss die ID weiter gelten.
+        val dir = java.nio.file.Files.createTempDirectory("dogear-cover-neustart")
+        val db1 = app.dogear.server.anfrage.AnfrageDb(dir.resolve("dogear.db"))
+        val vorher = ShelfmarkClient(
+            "http://shelfmark.test",
+            ShelfmarkClient.httpClient(MockEngine { antwort("suche.json") }),
+            cover = CoverRegister(coverSchluessel(dir), CoverDb(db1)),
+        )
+        val id = checkNotNull(vorher.suche("Kafka").first().coverUrl).removePrefix("/api/quelle/cover/")
+        db1.close()
+
+        val db2 = app.dogear.server.anfrage.AnfrageDb(dir.resolve("dogear.db"))
+        var abgerufen: String? = null
+        val nachher = ShelfmarkClient(
+            "http://shelfmark.test",
+            ShelfmarkClient.httpClient(
+                MockEngine { req ->
+                    abgerufen = req.url.encodedPathAndQuery
+                    respond(byteArrayOf(1, 2, 3), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                },
+            ),
+            cover = CoverRegister(coverSchluessel(dir), CoverDb(db2)),
+        )
+        val status = nachher.cover(id) { it.status }
+        assertEquals(HttpStatusCode.OK, status)
+        assertEquals("/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3QvY292ZXIuanBn", abgerufen)
+        db2.close()
+    }
 }

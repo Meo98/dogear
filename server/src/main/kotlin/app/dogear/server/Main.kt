@@ -3,7 +3,10 @@ package app.dogear.server
 import app.dogear.server.abs.AbsClient
 import app.dogear.server.anfrage.Abgleich
 import app.dogear.server.anfrage.AnfrageDb
+import app.dogear.server.quelle.CoverDb
+import app.dogear.server.quelle.CoverRegister
 import app.dogear.server.quelle.ShelfmarkClient
+import app.dogear.server.quelle.coverSchluessel
 import app.dogear.server.vorschlag.Aufloeser
 import app.dogear.server.vorschlag.FluechtigerAufloesungsCache
 import app.dogear.server.vorschlag.OpenLibraryQuelle
@@ -21,8 +24,10 @@ fun main() {
     val log = LoggerFactory.getLogger("app.dogear.server.Main")
     val einst = Einstellungen.ausUmgebung(System.getenv())
     val abs = AbsClient(einst.absUrl, AbsClient.httpClient())
-    val shelfmark = ShelfmarkClient(einst.shelfmarkUrl, ShelfmarkClient.httpClient())
     val anfragen = anfragenOeffnen(einst.stateDir.resolve("dogear.db"))
+    // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
+    val cover = CoverRegister(coverSchluessel(einst.stateDir), anfragen?.let { CoverDb(it) })
+    val shelfmark = ShelfmarkClient(einst.shelfmarkUrl, ShelfmarkClient.httpClient(), cover = cover)
     // Admin-Token nur aus Datei (nie aus dem Repo); fehlt sie, bleibt es beim ABS-Ordner-Watcher.
     val adminToken = einst.absAdminTokenDatei?.let { datei ->
         runCatching { Files.readString(datei).trim().takeIf { it.isNotEmpty() } }

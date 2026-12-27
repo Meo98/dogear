@@ -78,12 +78,14 @@ class Auswahl internal constructor(
 
 /**
  * Spricht mit Shelfmark (auf meo ohne Anmeldung, nur lokal). Wählt nie Quellen und ändert keine Einstellungen.
- * [uhr] nur für Tests (Ablauf der gemerkten Angebote).
+ * [uhr] nur für Tests (Ablauf der gemerkten Angebote). [cover] merkt Cover-Pfade (im Betrieb dauerhaft).
  */
 class ShelfmarkClient(
     basisUrl: String,
     private val http: HttpClient,
     private val uhr: () -> Long = System::currentTimeMillis,
+    /** Cover-Pfade aus der Suche; nach aussen gehen nur IDs (siehe [CoverRegister]). */
+    private val cover: CoverRegister = CoverRegister(),
 ) {
 
     companion object {
@@ -100,9 +102,6 @@ class ShelfmarkClient(
     }
 
     private val basis = basisUrl.trimEnd('/')
-
-    /** Cover-Pfade aus der Suche; nach aussen gehen nur IDs (siehe [CoverRegister]). */
-    private val cover = CoverRegister()
 
     /** Release-Liste eines Funds, wie sie [angebote] zuletzt geliefert hat. */
     private class Releases(val liste: List<Auswahl>, val zeit: Long)
