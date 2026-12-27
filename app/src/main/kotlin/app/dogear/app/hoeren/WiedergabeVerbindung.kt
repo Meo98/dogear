@@ -18,6 +18,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
 private const val ABFRAGE_TAKT_MS = 500L
+/** Längste Wartezeit von [WiedergabeVerbindung.stoppenUndSichern] auf den Dienst (Dienst selbst ~2 s). */ private const val SICHERN_WARTEN_MS = 3_000L
 
 /** Was die Oberfläche über die laufende Wiedergabe wissen muss; Zeiten in Sekunden ab Buchanfang. */
 data class WiedergabeZustand(
@@ -135,11 +137,14 @@ class WiedergabeVerbindung(context: Context) {
     /**
      * Wie [stoppen], kehrt aber erst zurück, wenn der Dienst die letzte Position gespeichert hat
      * (höchstens ~2 s; ohne Verbindung sofort). Vor dem Zurücksetzen des Fortschritts nötig.
+     * Antwortet der Dienst nicht, gibt der Aufrufer nach [SICHERN_WARTEN_MS] trotzdem auf.
      */
     suspend fun stoppenUndSichern() {
         try {
-            val c = verbindung().await()
-            c.sendCustomCommand(SessionCommand(AKTION_STOPPEN_SICHERN, Bundle.EMPTY), Bundle.EMPTY).await()
+            withTimeoutOrNull(SICHERN_WARTEN_MS) {
+                val c = verbindung().await()
+                c.sendCustomCommand(SessionCommand(AKTION_STOPPEN_SICHERN, Bundle.EMPTY), Bundle.EMPTY).await()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

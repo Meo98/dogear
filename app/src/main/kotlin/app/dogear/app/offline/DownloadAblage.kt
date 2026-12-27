@@ -106,6 +106,17 @@ class DownloadAblage(context: Context, private val dao: DownloadDao) {
         withContext(Dispatchers.IO) { File(ordner, buchId).deleteRecursively() }
     }
 
+    /**
+     * Beim App-Start: Ordner ohne Zeile entfernen (z. B. Löschen durch Absturz unterbrochen).
+     * [starten] legt die Zeile vor der Arbeit an, ein laufender Download hat also immer eine.
+     */
+    suspend fun verwaisteWegraeumen() {
+        val namen = withContext(Dispatchers.IO) { ordner.listFiles()?.map { it.name } } ?: return
+        for (name in namen) {
+            if (dao.holen(name) == null) withContext(Dispatchers.IO) { File(ordner, name).deleteRecursively() }
+        }
+    }
+
     /** Summe der Grössen aller Downloads in Bytes. */
     fun belegt(): Flow<Long> = dao.alle().map { liste -> liste.sumOf { it.groesse } }
 

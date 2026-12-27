@@ -35,6 +35,12 @@ class DetailViewModel(
 
     private var auftrag: Job? = null
 
+    /** Kurze Meldung (Snackbar), z. B. wenn «Von vorn» am Server scheitert. */
+    private val _meldung = MutableStateFlow<String?>(null)
+    val meldung: StateFlow<String?> = _meldung.asStateFlow()
+
+    fun meldungGezeigt() { _meldung.value = null }
+
     init { laden() }
 
     fun nochmals() {
@@ -97,7 +103,8 @@ class DetailViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiFehler) {
-            // Der Server lehnt ab: die Anzeige bleibt beim bisherigen Stand.
+            // Der Server lehnt ab (offline bleibt der Stand lokal offen und wirft nicht): Anzeige bleibt, Hinweis zeigen.
+            _meldung.value = "Zurücksetzen fehlgeschlagen: ${e.message ?: "Serverfehler"}"
         }
         aktualisieren()
     }

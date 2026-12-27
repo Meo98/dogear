@@ -65,6 +65,13 @@ class App : Application() {
             syncAnstossen = { syncPlanen(this) },
             protokoll = { Log.w("DogearFortschritt", it) },
         )
+        appScope.launch {
+            try {
+                downloads.verwaisteWegraeumen()
+            } catch (e: Exception) {
+                Log.w("DogearDownload", "Aufräumen verwaister Downloads fehlgeschlagen", e)
+            }
+        }
         // Abmelden (auch durch ein 401) beendet Ton und Timer; ein Start ohne Sitzung fasst den Dienst nicht an.
         // Start mit Sitzung und jede neue Anmeldung planen das Nachreichen offener Stände ein.
         appScope.launch {

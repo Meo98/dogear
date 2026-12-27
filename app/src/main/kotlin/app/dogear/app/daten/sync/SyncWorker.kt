@@ -32,11 +32,14 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
 private const val SYNC_ARBEIT = "fortschritt-sync"
 
-/** Nachreichen einplanen; läuft, sobald irgendein Netz da ist. Eine bereits geplante Arbeit bleibt. */
+/**
+ * Nachreichen einplanen; läuft, sobald irgendein Netz da ist. Läuft schon eine Arbeit, wird die neue
+ * angehängt (ein Stand, der während des Laufs offen wird, geht nicht verloren); eine gescheiterte wird ersetzt.
+ */
 fun syncPlanen(context: Context) {
     val anfrage = OneTimeWorkRequestBuilder<SyncWorker>()
         .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
         .build()
-    WorkManager.getInstance(context).enqueueUniqueWork(SYNC_ARBEIT, ExistingWorkPolicy.KEEP, anfrage)
+    WorkManager.getInstance(context).enqueueUniqueWork(SYNC_ARBEIT, ExistingWorkPolicy.APPEND_OR_REPLACE, anfrage)
 }

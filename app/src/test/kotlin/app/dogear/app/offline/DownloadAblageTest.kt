@@ -24,6 +24,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -58,6 +59,23 @@ class DownloadAblageTest {
         File(ordner, "buch.epub").writeText("EPUB")
         File(ordner, "cover.jpg").writeText("COVER")
         return ordner
+    }
+
+    @Test
+    fun verwaisteOrdnerWerdenWeggeraeumt() = runTest {
+        // b1 hat eine Zeile (bleibt), b2 nicht (z. B. Löschen durch Absturz unterbrochen).
+        val behalten = ablegen()
+        zeile(DownloadZustand.FERTIG)
+        val waise = File(kontext.filesDir, "downloads/b2").also { it.mkdirs() }
+        File(waise, "buch.epub").writeText("ALT")
+        ablage.verwaisteWegraeumen()
+        assertFalse(waise.exists())
+        assertTrue(File(behalten, "buch.epub").isFile)
+    }
+
+    @Test
+    fun wegraeumenOhneOrdnerGeht() = runTest {
+        ablage.verwaisteWegraeumen()
     }
 
     @Test

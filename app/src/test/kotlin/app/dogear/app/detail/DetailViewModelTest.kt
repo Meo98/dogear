@@ -156,6 +156,22 @@ class DetailViewModelTest {
     }
 
     @Test
+    fun vonVornFehlerWirdGemeldet() = runBlocking<Unit> {
+        val scheitert = object : FortschrittWeg {
+            override suspend fun lesen(buchId: String): Fortschritt? = null
+            override suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean) =
+                throw app.dogear.app.daten.ApiFehler.Server("Fehler 500")
+        }
+        val vm = neu(onlineApi(epub), ablage, scheitert, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        assertEquals(null, vm.meldung.value)
+        vm.vonVorn(istHoerbuch = false).join()
+        assertEquals("Zurücksetzen fehlgeschlagen: Fehler 500", vm.meldung.value)
+        vm.meldungGezeigt()
+        assertEquals(null, vm.meldung.value)
+    }
+
+    @Test
     fun vonVornHoerbuchSetztSekundenNull() = runBlocking<Unit> {
         val vm = neu(onlineApi(hoerbuch), ablage, weg, "h1")
         withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }

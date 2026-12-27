@@ -135,7 +135,7 @@ class FortschrittSpeicher(
     suspend fun abgleichen() {
         val k = konto() ?: return
         val versucht = mutableSetOf<String>()
-        // Neu offene Zeilen, die während des Laufs entstehen, gleich mitnehmen (KEEP plant sie nicht neu ein).
+        // Neu offene Zeilen, die während des Laufs entstehen, gleich mitnehmen (spart den angehängten Lauf).
         while (true) {
             val neue = staende.offene(k).filter { it.buchId !in versucht }
             if (neue.isEmpty()) return
