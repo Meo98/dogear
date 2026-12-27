@@ -14,6 +14,11 @@ data class Einstellungen(
     val stateDir: Path = Paths.get("/var/lib/dogear"),
     /** Datei mit dem ABS-Admin-Token für Bibliotheks-Scans; null = auf den ABS-Ordner-Watcher verlassen. */
     val absAdminTokenDatei: Path? = null,
+    /** Quellen für «Beliebt in <Genre>»; die Reihenfolge ist die Rangfolge (`openlibrary`, `shelfmark`). */
+    val vorschlagQuellen: List<String> = listOf("openlibrary", "shelfmark"),
+    val openLibraryUrl: String = "https://openlibrary.org",
+    /** Open-Library-Sprachcode, deren Treffer zuerst kommen; null = keine Bevorzugung. */
+    val vorschlagSprache: String? = "ger",
 ) {
     companion object {
         fun ausUmgebung(env: Map<String, String>): Einstellungen = Einstellungen(
@@ -24,6 +29,10 @@ data class Einstellungen(
             shelfmarkUrl = env["SHELFMARK_URL"] ?: "http://127.0.0.1:8084",
             stateDir = Paths.get(env["STATE_DIR"] ?: "/var/lib/dogear"),
             absAdminTokenDatei = env["ABS_ADMIN_TOKEN_FILE"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it) },
+            vorschlagQuellen = env["VORSCHLAG_QUELLEN"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                ?: listOf("openlibrary", "shelfmark"),
+            openLibraryUrl = env["OPENLIBRARY_URL"] ?: "https://openlibrary.org",
+            vorschlagSprache = (env["VORSCHLAG_SPRACHE"] ?: "ger").trim().takeIf { it.isNotEmpty() },
         )
     }
 }

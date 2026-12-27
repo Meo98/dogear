@@ -133,6 +133,14 @@ class ShelfmarkClient(
         parameter("limit", limit)
     }
 
+    /** Treffer zu Titel (und Autor), für das Auflösen fremder Vorschläge. */
+    suspend fun finden(titel: String, autor: String?, limit: Int = 5): List<Fund> = metadatenSuche {
+        parameter("query", "")
+        parameter("title", titel)
+        if (autor != null) parameter("author", autor)
+        parameter("limit", limit)
+    }
+
     /** Bücher einer Reihe in Reihenfolge. */
     suspend fun reihe(name: String, limit: Int = 50): List<Fund> = metadatenSuche {
         parameter("query", "")
