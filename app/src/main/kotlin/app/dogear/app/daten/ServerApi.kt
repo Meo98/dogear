@@ -16,6 +16,7 @@ import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
 import app.dogear.shared.HoerbuchInhalt
 import app.dogear.app.daten.sync.FortschrittServer
+import app.dogear.app.offline.DownloadQuelle
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
@@ -35,6 +36,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentLength
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
 import io.ktor.serialization.kotlinx.json.json
@@ -64,7 +66,7 @@ fun neuerHttpClient(engine: HttpClientEngine? = null): HttpClient {
 }
 
 /** Dünner Client für die Dogear-API. Bei 401 wird die Sitzung beendet. */
-class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : FortschrittServer {
+class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : FortschrittServer, DownloadQuelle {
 
     /** Anmeldung vor bestehender Sitzung: URL kommt aus der Maske, 401 heisst falsche Zugangsdaten. */
     suspend fun anmelden(serverUrl: String, benutzer: String, passwort: String): AnmeldeAntwort {
@@ -85,7 +87,7 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
 
     suspend fun weiter(): List<BuchKurz> = lesen(angemeldet("/api/weiter"))
 
-    suspend fun buch(id: String): BuchDetail = lesen(angemeldet("/api/buch/$id"))
+    override suspend fun buch(id: String): BuchDetail = lesen(angemeldet("/api/buch/$id"))
 
     override suspend fun fortschritt(id: String): Fortschritt? {
         val antwort = angemeldet("/api/buch/$id/fortschritt")
@@ -99,9 +101,9 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
         }
     }
 
-    suspend fun comicInhalt(id: String): ComicInhalt = lesen(angemeldet("/api/buch/$id/comic"))
+    override suspend fun comicInhalt(id: String): ComicInhalt = lesen(angemeldet("/api/buch/$id/comic"))
 
-    suspend fun hoerbuch(id: String): HoerbuchInhalt = lesen(angemeldet("/api/buch/$id/hoerbuch"))
+    override suspend fun hoerbuch(id: String): HoerbuchInhalt = lesen(angemeldet("/api/buch/$id/hoerbuch"))
 
     /** Adresse der Audiodatei Nr. [index]; der Player holt sie selbst (mit [authHeader]). */
     suspend fun spurUrl(id: String, index: Int): String = "${serverUrl()}/api/buch/$id/spur/$index"
@@ -110,20 +112,60 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
         "${serverUrl()}/api/buch/$id/comic/seite/$index?groesse=$groesse"
 
     /**
-     * Lädt die Buchdatei gestreamt nach [ziel] (nicht ganz in den Speicher).
-     * 401 beendet die Sitzung wie bei jeder anderen Anfrage.
+     * Lädt die Buchdatei gestreamt nach [ziel] (nicht ganz in den Speicher); [laenge] erfährt
+     * die `Content-Length` (null, wenn der Server keine nennt).
      */
-    suspend fun dateiLaden(id: String, ziel: OutputStream) {
+    override suspend fun dateiLaden(id: String, ziel: OutputStream, laenge: (Long?) -> Unit) =
+        streamen("/api/buch/$id/datei", ziel, laenge)
+
+    /** Comic-Seite Nr. [index] in voller Grösse. */
+    override suspend fun seiteLaden(id: String, index: Int, ziel: OutputStream) =
+        streamen("/api/buch/$id/comic/seite/$index?groesse=gross", ziel) {}
+
+    /** Audiodatei Nr. [index] eines Hörbuchs. */
+    override suspend fun spurLaden(id: String, index: Int, ziel: OutputStream, laenge: (Long?) -> Unit) =
+        streamen("/api/buch/$id/spur/$index", ziel, laenge)
+
+    override suspend fun coverLaden(id: String, ziel: OutputStream) = streamen("/api/buch/$id/cover", ziel) {}
+
+    /**
+     * Gemeinsamer Streaming-Weg aller Ladefunktionen. 401 beendet die Sitzung wie bei jeder anderen
+     * Anfrage. Ein Schreibfehler am [ziel] (z. B. volle Platte) bleibt eine [IOException] und wird
+     * nicht zu [ApiFehler.NichtErreichbar].
+     */
+    private suspend fun streamen(pfad: String, ziel: OutputStream, laenge: (Long?) -> Unit) {
         val z = zustand()
-        val url = basis(z.serverUrl) + "/api/buch/$id/datei"
-        aufruf {
-            http.prepareGet(url) { header(HttpHeaders.Authorization, "Bearer ${z.token}") }.execute { antwort ->
-                abgelaufenPruefen(antwort)
-                pruefen(antwort)
-                antwort.bodyAsChannel().copyTo(ziel)
-                antwort
+        val url = basis(z.serverUrl) + pfad
+        val geschuetzt = ZielStrom(ziel)
+        try {
+            aufruf {
+                http.prepareGet(url) { header(HttpHeaders.Authorization, "Bearer ${z.token}") }.execute { antwort ->
+                    abgelaufenPruefen(antwort)
+                    pruefen(antwort)
+                    laenge(antwort.contentLength())
+                    antwort.bodyAsChannel().copyTo(geschuetzt)
+                    antwort
+                }
             }
+        } catch (e: ZielFehler) {
+            throw e.ursache
         }
+    }
+
+    /** Verpackt Schreibfehler, damit [aufruf] sie nicht als Netzfehler deutet. */
+    private class ZielFehler(val ursache: IOException) : RuntimeException(ursache)
+
+    private class ZielStrom(private val ziel: OutputStream) : OutputStream() {
+        private inline fun <T> schuetzen(block: () -> T): T =
+            try {
+                block()
+            } catch (e: IOException) {
+                throw ZielFehler(e)
+            }
+
+        override fun write(b: Int) = schuetzen { ziel.write(b) }
+        override fun write(b: ByteArray, off: Int, len: Int) = schuetzen { ziel.write(b, off, len) }
+        override fun flush() = schuetzen { ziel.flush() }
     }
 
     suspend fun suche(text: String): Suchergebnis =

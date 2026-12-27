@@ -208,4 +208,73 @@ class ServerApiTest {
         // Alles andere bleibt bei den Vorgaben.
         assertEquals(null to null, limits["/api/weiter"])
     }
+
+    @Test
+    fun seiteLadenFragtGross() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        var url: String? = null
+        var auth: String? = null
+        val engine = MockEngine { req ->
+            url = req.url.toString()
+            auth = req.headers[HttpHeaders.Authorization]
+            respond("BILD", HttpStatusCode.OK)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+        val aus = java.io.ByteArrayOutputStream()
+
+        api.seiteLaden("b1", 3, aus)
+        assertEquals("https://x.test/api/buch/b1/comic/seite/3?groesse=gross", url)
+        assertEquals("Bearer TOKEN", auth)
+        assertEquals("BILD", aus.toString(Charsets.UTF_8.name()))
+    }
+
+    @Test
+    fun spurLadenMeldetLaenge() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        var url: String? = null
+        val engine = MockEngine { req ->
+            url = req.url.toString()
+            respond("AUDIODATEN", HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, "10"))
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+        val aus = java.io.ByteArrayOutputStream()
+        var laenge: Long? = null
+
+        api.spurLaden("b1", 2, aus) { laenge = it }
+        assertEquals("https://x.test/api/buch/b1/spur/2", url)
+        assertEquals(10L, laenge)
+        assertEquals("AUDIODATEN", aus.toString(Charsets.UTF_8.name()))
+    }
+
+    @Test
+    fun ladenMit401MeldetAb() = runBlocking {
+        for (laden in listOf<suspend (ServerApi) -> Unit>(
+            { it.seiteLaden("b1", 0, java.io.ByteArrayOutputStream()) },
+            { it.spurLaden("b1", 0, java.io.ByteArrayOutputStream()) },
+            { it.coverLaden("b1", java.io.ByteArrayOutputStream()) },
+            { it.dateiLaden("b1", java.io.ByteArrayOutputStream()) },
+        )) {
+            val s = sitzung()
+            s.speichern("https://x.test", "TOKEN", "leser")
+            val api = ServerApi(neuerHttpClient(MockEngine { respond("", HttpStatusCode.Unauthorized) }), s)
+            assertFailsWith<ApiFehler.AnmeldungAbgelaufen> { laden(api) }
+            assertNull(s.zustand.first())
+        }
+    }
+
+    @Test
+    fun schreibfehlerBleibtIoFehler() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val api = ServerApi(neuerHttpClient(MockEngine { respond("DATEN", HttpStatusCode.OK) }), s)
+        val voll = object : java.io.OutputStream() {
+            override fun write(b: Int) = throw java.io.IOException("No space left on device")
+            override fun write(b: ByteArray, off: Int, len: Int) = throw java.io.IOException("No space left on device")
+        }
+        // Volle Platte ist kein Netzfehler: die IOException kommt unverändert an.
+        val e = assertFailsWith<java.io.IOException> { api.dateiLaden("b1", voll) }
+        assertEquals("No space left on device", e.message)
+    }
 }

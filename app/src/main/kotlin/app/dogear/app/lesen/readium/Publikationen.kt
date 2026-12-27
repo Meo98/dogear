@@ -3,6 +3,7 @@ package app.dogear.app.lesen.readium
 import android.content.Context
 import app.dogear.app.daten.ApiFehler
 import app.dogear.app.daten.ServerApi
+import app.dogear.app.offline.SICHERER_NAME
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.readium.adapter.pdfium.document.PdfiumDocumentFactory
@@ -13,9 +14,6 @@ import org.readium.r2.streamer.PublicationOpener
 import org.readium.r2.streamer.parser.DefaultPublicationParser
 import java.io.File
 import java.io.IOException
-
-/** Nur harmlose Zeichen in Dateinamen, damit eine Buch-ID nie aus dem Cache-Ordner herausführt. */
-private val SICHERER_NAME = Regex("^[A-Za-z0-9_-]+$")
 
 /**
  * Lädt EPUB und PDF einmal in den Cache (`cacheDir/buecher/<id>.<endung>`) und öffnet sie mit Readium.

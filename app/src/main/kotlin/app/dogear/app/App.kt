@@ -2,6 +2,7 @@ package app.dogear.app
 
 import android.app.Application
 import android.os.SystemClock
+import android.util.Log
 import app.dogear.app.daten.ServerApi
 import app.dogear.app.daten.Sitzung
 import app.dogear.app.daten.neuerHttpClient
@@ -12,6 +13,7 @@ import app.dogear.app.daten.sync.syncPlanen
 import app.dogear.app.hoeren.Schlaftimer
 import app.dogear.app.hoeren.WiedergabeVerbindung
 import app.dogear.app.hoeren.anWiedergabeBinden
+import app.dogear.app.offline.DownloadAblage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +32,9 @@ class App : Application() {
     /** Fortschritt mit lokaler Kopie; offline Gesammeltes reicht der SyncWorker nach. */
     lateinit var fortschritt: FortschrittSpeicher
         private set
+
+    /** Heruntergeladene Bücher; lädt per DownloadWorker. */
+    val downloads: DownloadAblage by lazy { DownloadAblage(this, db.downloads()) }
 
     /** Verbindung zum Wiedergabe-Dienst; verbindet erst beim ersten Gebrauch. */
     val wiedergabe: WiedergabeVerbindung by lazy { WiedergabeVerbindung(this) }
@@ -58,6 +63,7 @@ class App : Application() {
             konto = { sitzung.zustand.first()?.let { "${it.serverUrl}|${it.benutzer}" } },
             uhr = System::currentTimeMillis,
             syncAnstossen = { syncPlanen(this) },
+            protokoll = { Log.w("DogearFortschritt", it) },
         )
         // Abmelden (auch durch ein 401) beendet Ton und Timer; ein Start ohne Sitzung fasst den Dienst nicht an.
         // Start mit Sitzung und jede neue Anmeldung planen das Nachreichen offener Stände ein.
