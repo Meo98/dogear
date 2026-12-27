@@ -33,6 +33,7 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
@@ -154,34 +155,50 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
     }
 
     suspend fun fortschrittSetzen(token: String, id: String, f: FortschrittSetzen) {
+        if (f.vonVorn) {
+            // ABS 2.38 ignoriert `progress`, sobald isFinished im Body steht (MediaProgress.js).
+            // Darum zwei PATCHes: erst isFinished:false (setzt Fertig-Eintrag zurück), dann die
+            // Nullwerte ohne isFinished, damit auch bei unfertigen Einträgen `progress` auf 0 geht.
+            patchFortschritt(token, id, buildJsonObject { put("isFinished", JsonPrimitive(false)) })
+            patchFortschritt(token, id, fortschrittBody(f))
+        } else {
+            patchFortschritt(token, id, buildJsonObject {
+                fortschrittBody(f).forEach { (k, v) -> put(k, v) }
+                // Nur true mitschicken: isFinished:false würde in ABS einen fertigen Eintrag zurücksetzen.
+                // Alte App-Versionen schicken fertig=false: nie weiterreichen, nur true.
+                f.fertig?.takeIf { it }?.let { put("isFinished", JsonPrimitive(true)) }
+            })
+        }
+    }
+
+    private suspend fun patchFortschritt(token: String, id: String, body: JsonObject) {
         http.patch("$basis/api/me/progress/$id") {
             bearerAuth(token)
             contentType(ContentType.Application.Json)
-            setBody(buildJsonObject {
-                val sekunden = f.sekunden
-                val dauer = f.dauer
-                if (sekunden != null) {
-                    // Hörbuch: Zeitposition statt E-Book-Felder.
-                    put("currentTime", JsonPrimitive(sekunden))
-                    dauer?.let { put("duration", JsonPrimitive(it)) }
-                    val progress = if (dauer != null && dauer > 0) sekunden / dauer else f.anteil
-                    put("progress", JsonPrimitive(progress))
-                } else {
-                    // «Von vorn» erzwingt Nullwerte, egal was der Client als Anteil/Locator schickt.
-                    put("ebookProgress", JsonPrimitive(if (f.vonVorn) 0.0 else f.anteil))
-                    put("ebookLocation", f.locator?.takeUnless { f.vonVorn }?.let { JsonPrimitive(it) } ?: JsonNull)
-                    if (f.vonVorn) put("progress", JsonPrimitive(0.0))
-                }
-                // Nur true mitschicken: isFinished:false würde in ABS einen fertigen Eintrag zurücksetzen.
-                // Alte App-Versionen schicken fertig=false: nie weiterreichen, nur true.
-                // Ausnahme «Von vorn»: dann bewusst isFinished:false, ABS setzt finishedAt zurück.
-                if (f.vonVorn) {
-                    put("isFinished", JsonPrimitive(false))
-                } else {
-                    f.fertig?.takeIf { it }?.let { put("isFinished", JsonPrimitive(true)) }
-                }
-            })
+            setBody(body)
         }.geprueft()
+    }
+
+    /** Positionsfelder ohne isFinished; «Von vorn» erzwingt Nullwerte, egal was der Client schickt. */
+    private fun fortschrittBody(f: FortschrittSetzen): JsonObject = buildJsonObject {
+        val sekunden = f.sekunden
+        val dauer = f.dauer
+        if (sekunden != null) {
+            // Hörbuch: Zeitposition statt E-Book-Felder.
+            val pos = if (f.vonVorn) 0.0 else sekunden
+            put("currentTime", JsonPrimitive(pos))
+            dauer?.let { put("duration", JsonPrimitive(it)) }
+            val progress = when {
+                f.vonVorn -> 0.0
+                dauer != null && dauer > 0 -> sekunden / dauer
+                else -> f.anteil
+            }
+            put("progress", JsonPrimitive(progress))
+        } else {
+            put("ebookProgress", JsonPrimitive(if (f.vonVorn) 0.0 else f.anteil))
+            put("ebookLocation", f.locator?.takeUnless { f.vonVorn }?.let { JsonPrimitive(it) } ?: JsonNull)
+            if (f.vonVorn) put("progress", JsonPrimitive(0.0))
+        }
     }
 
     /** Spuren und Kapitel eines Hörbuchs (`media.tracks`, `media.chapters`). */

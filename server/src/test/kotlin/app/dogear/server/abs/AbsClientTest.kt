@@ -212,36 +212,50 @@ class AbsClientTest {
     }
 
     @Test
-    fun vonVornSchicktIsFinishedFalse() = runTest {
-        var body = ""
-        val abs = client { req ->
-            body = String(req.body.toByteArray())
-            respond("", HttpStatusCode.OK)
+    fun vonVornEbookSchicktZweiPatches() = runTest {
+        for (fertig in listOf(true, null)) { // fertiger und unfertiger Eintrag: gleiche Sequenz
+            val bodies = mutableListOf<String>()
+            val abs = client { req ->
+                bodies += String(req.body.toByteArray())
+                respond("", HttpStatusCode.OK)
+            }
+            abs.fortschrittSetzen(
+                "TEST-TOKEN", "li_cbr",
+                FortschrittSetzen(0.7, """{"typ":"comic","seite":3}""", fertig = fertig, vonVorn = true),
+            )
+            assertEquals(2, bodies.size, "$bodies")
+            val erst = Json.parseToJsonElement(bodies[0]).jsonObject
+            assertEquals("false", erst["isFinished"]!!.jsonPrimitive.content)
+            val zweit = Json.parseToJsonElement(bodies[1]).jsonObject
+            assertFalse("isFinished" in zweit, bodies[1])
+            assertEquals(0.0, zweit["progress"]!!.jsonPrimitive.content.toDouble())
+            assertEquals(0.0, zweit["ebookProgress"]!!.jsonPrimitive.content.toDouble())
+            assertEquals(JsonNull, zweit["ebookLocation"])
+            assertFalse("currentTime" in zweit, bodies[1])
         }
-        abs.fortschrittSetzen("TEST-TOKEN", "li_cbr", FortschrittSetzen(0.7, """{"typ":"comic","seite":3}""", fertig = true, vonVorn = true))
-        val obj = Json.parseToJsonElement(body).jsonObject
-        assertEquals(0.0, obj["progress"]!!.jsonPrimitive.content.toDouble())
-        assertEquals("false", obj["isFinished"]!!.jsonPrimitive.content)
-        assertEquals(0.0, obj["ebookProgress"]!!.jsonPrimitive.content.toDouble())
-        assertEquals(JsonNull, obj["ebookLocation"])
     }
 
     @Test
-    fun vonVornHoerbuchSetztCurrentTimeNull() = runTest {
-        var body = ""
-        val abs = client { req ->
-            body = String(req.body.toByteArray())
-            respond("", HttpStatusCode.OK)
+    fun vonVornHoerbuchSchicktZweiPatches() = runTest {
+        for (fertig in listOf(true, null)) {
+            val bodies = mutableListOf<String>()
+            val abs = client { req ->
+                bodies += String(req.body.toByteArray())
+                respond("", HttpStatusCode.OK)
+            }
+            abs.fortschrittSetzen(
+                "TEST-TOKEN", "li_hoerbuch",
+                FortschrittSetzen(0.0, null, fertig = fertig, sekunden = 0.0, dauer = 3600.0, vonVorn = true),
+            )
+            assertEquals(2, bodies.size, "$bodies")
+            assertEquals("false", Json.parseToJsonElement(bodies[0]).jsonObject["isFinished"]!!.jsonPrimitive.content)
+            val zweit = Json.parseToJsonElement(bodies[1]).jsonObject
+            assertFalse("isFinished" in zweit, bodies[1])
+            assertEquals(0.0, zweit["currentTime"]!!.jsonPrimitive.content.toDouble())
+            assertEquals(0.0, zweit["progress"]!!.jsonPrimitive.content.toDouble())
+            assertFalse("ebookProgress" in zweit, bodies[1])
+            assertFalse("ebookLocation" in zweit, bodies[1])
         }
-        abs.fortschrittSetzen(
-            "TEST-TOKEN", "li_hoerbuch",
-            FortschrittSetzen(0.0, null, sekunden = 0.0, dauer = 3600.0, vonVorn = true),
-        )
-        val obj = Json.parseToJsonElement(body).jsonObject
-        assertEquals("false", obj["isFinished"]!!.jsonPrimitive.content)
-        assertEquals(0.0, obj["currentTime"]!!.jsonPrimitive.content.toDouble())
-        assertEquals(0.0, obj["progress"]!!.jsonPrimitive.content.toDouble())
-        assertFalse("ebookLocation" in obj, body)
     }
 
     @Test
