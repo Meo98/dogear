@@ -36,8 +36,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -132,13 +130,12 @@ private fun FundZeile(f: Fund, api: ServerApi, anfordernd: Set<String>, vm: Such
                 Text(f.titel, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val zeile = listOfNotNull(f.autoren.takeIf { it.isNotEmpty() }?.joinToString(", "), f.jahr?.toString()).joinToString(" · ")
                 if (zeile.isNotEmpty()) Text(zeile, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AnfordernKnopf("Buch", "Buch anfordern", "${f.quelleId}|BUCH" !in anfordernd, true, Modifier.weight(1f)) {
-                        vm.anfordern(f, Art.BUCH)
-                    }
-                    AnfordernKnopf("Hörbuch", "Hörbuch anfordern", "${f.quelleId}|HOERBUCH" !in anfordernd, false, Modifier.weight(1f)) {
-                        vm.anfordern(f, Art.HOERBUCH)
-                    }
+                // Untereinander: bricht auch bei grosser Schrift nie um oder wird abgeschnitten.
+                AnfordernKnopf("Buch anfordern", "${f.quelleId}|BUCH" !in anfordernd, true, Modifier.fillMaxWidth()) {
+                    vm.anfordern(f, Art.BUCH)
+                }
+                AnfordernKnopf("Hörbuch anfordern", "${f.quelleId}|HOERBUCH" !in anfordernd, false, Modifier.fillMaxWidth()) {
+                    vm.anfordern(f, Art.HOERBUCH)
                 }
                 TextButton(onClick = { vm.blattOeffnen(f) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Text("Andere Version", maxLines = 1)
@@ -148,15 +145,15 @@ private fun FundZeile(f: Fund, api: ServerApi, anfordernd: Set<String>, vm: Such
     }
 }
 
-/** Kurzer Text in einer Zeile (kein Umbruch bei grosser Schrift); die volle Aussage steht in der Inhaltsbeschreibung. */
+/** Volltext-Knopf; die Knöpfe stehen untereinander, daher genug Breite. */
 @Composable
-private fun AnfordernKnopf(text: String, beschreibung: String, aktiv: Boolean, gefuellt: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun AnfordernKnopf(text: String, aktiv: Boolean, gefuellt: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val inhalt: @Composable RowScope.() -> Unit = {
         Icon(Icons.Default.Add, contentDescription = null, Modifier.size(16.dp))
         Spacer(Modifier.width(4.dp))
         Text(text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
-    val m = modifier.semantics { contentDescription = beschreibung }
+    val m = modifier
     val padding = PaddingValues(horizontal = 8.dp)
     if (gefuellt) Button(onClick, m, enabled = aktiv, contentPadding = padding, content = inhalt)
     else OutlinedButton(onClick, m, enabled = aktiv, contentPadding = padding, content = inhalt)

@@ -86,7 +86,7 @@ class SucheViewModel(private val api: ServerApi, private val entprellung: Long =
         _anfordernd.update { it + schluessel }
         viewModelScope.launch {
             _meldung.value = try {
-                api.anfordern(AnfordernAnfrage(fund.quelleId, art, angebotId, trotzdem))
+                api.anfordern(AnfordernAnfrage(fund.quelleId, art, angebotId, trotzdem, warnungOk = true))
                 ANGEFORDERT_MELDUNG
             } catch (e: CancellationException) {
                 throw e

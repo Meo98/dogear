@@ -179,4 +179,6 @@ data class AnfordernAnfrage(
     val art: Art,
     val angebotId: String? = null,
     val trotzdem: Boolean = false,
+    /** Der Client kann die 409-Warnung behandeln; alte Apps senden das nicht und bestellen direkt. */
+    val warnungOk: Boolean = false,
 )

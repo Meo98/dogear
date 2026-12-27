@@ -137,7 +137,7 @@ class SucheViewModelTest {
         withTimeout(5000) { vm.meldung.first { it != null } }
 
         assertNull(vm.schonVorhanden.value)
-        assertEquals(true, bodies[0].contains(""""trotzdem":false"""))
+        assertEquals(true, bodies[0].contains(""""trotzdem":false""") && bodies[0].contains(""""warnungOk":true"""))
         assertEquals(true, bodies[1].contains(""""trotzdem":true""") && bodies[1].contains("ang1"))
     }
 }

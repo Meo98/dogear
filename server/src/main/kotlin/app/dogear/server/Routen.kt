@@ -225,7 +225,7 @@ fun Application.dogear(
                     // Schon offen angefordert (Doppeltipp, Wiederholung nach Zeitüberschreitung): dieselbe Anfrage.
                     withContext(Dispatchers.IO) { anfragen.offeneMitAufgabe(ich.id, auswahl.aufgabeId) }
                         ?.let { return@post call.respond(it) }
-                    if (!a.trotzdem) {
+                    if (a.warnungOk && !a.trotzdem) {
                         // Schon in der eigenen ABS-Bibliothek? Dann nur bestellen, wenn der Client es ausdrücklich will.
                         val titel = auswahl.buch?.title ?: auswahl.angebot.titel
                         val vorhanden = try {

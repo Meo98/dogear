@@ -236,7 +236,8 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) {
     private suspend fun pruefen(antwort: HttpResponse): HttpResponse {
         if (antwort.status.value in 200..299) return antwort
         val fehler = fehler(antwort)
-        if (antwort.status == HttpStatusCode.Conflict && fehler?.buchId != null) throw ApiFehler.SchonVorhanden(fehler.buchId!!)
+        val vorhandenId = fehler?.buchId
+        if (antwort.status == HttpStatusCode.Conflict && vorhandenId != null) throw ApiFehler.SchonVorhanden(vorhandenId)
         throw ApiFehler.Server(fehler?.meldung ?: "Fehler ${antwort.status.value}")
     }
 

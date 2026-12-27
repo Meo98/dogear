@@ -472,7 +472,7 @@ class RoutenTest {
         val db = neueDb()
         val aufrufe = mutableMapOf<String, Int>()
         mitAbs(absMitVerwandlung, shelfmark = anfordernShelfmark(aufrufe), db = db) {
-            val r = anfordern("""{"quelleId":"hardcover:1001","art":"BUCH"}""")
+            val r = anfordern("""{"quelleId":"hardcover:1001","art":"BUCH","warnungOk":true}""")
             assertEquals(HttpStatusCode.Conflict, r.status)
             val f = DogearJson.decodeFromString(app.dogear.shared.Fehler.serializer(), r.bodyAsText())
             assertEquals("Schon in deiner Bibliothek", f.meldung)
@@ -487,7 +487,7 @@ class RoutenTest {
         val db = neueDb()
         val aufrufe = mutableMapOf<String, Int>()
         mitAbs(absMitVerwandlung, shelfmark = anfordernShelfmark(aufrufe), db = db) {
-            val r = anfordern("""{"quelleId":"hardcover:1001","art":"BUCH","trotzdem":true}""")
+            val r = anfordern("""{"quelleId":"hardcover:1001","art":"BUCH","warnungOk":true,"trotzdem":true}""")
             assertEquals(HttpStatusCode.OK, r.status)
             assertEquals(1, aufrufe["/api/releases/download"])
         }
@@ -504,7 +504,43 @@ class RoutenTest {
             } else standardAbs(req)
         }
         mitAbs(abs, shelfmark = anfordernShelfmark(mutableMapOf())) {
+            assertEquals(HttpStatusCode.OK, anfordern("""{"quelleId":"hardcover:1001","art":"BUCH","warnungOk":true}""").status)
+        }
+    }
+
+    @Test
+    fun anfordernOhneWarnungOkBestelltNormal() {
+        val aufrufe = mutableMapOf<String, Int>()
+        mitAbs(absMitVerwandlung, shelfmark = anfordernShelfmark(aufrufe)) {
+            // Alte App ohne `warnungOk`: kein 409, sondern die normale Bestellung.
             assertEquals(HttpStatusCode.OK, anfordern("""{"quelleId":"hardcover:1001","art":"BUCH"}""").status)
+            assertEquals(1, aufrufe["/api/releases/download"])
+        }
+    }
+
+    @Test
+    fun anfordernWarntNichtOhneBekanntenAutor() {
+        val aufrufe = mutableMapOf<String, Int>()
+        val ohneAutor: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { req ->
+            if (req.url.encodedPath == "/api/releases") {
+                respond(shelfmarkFixture("angebote-buch.json").replace("[\"Franz Kafka\"]", "[]"), HttpStatusCode.OK, json)
+            } else anfordernShelfmark(aufrufe)(this, req)
+        }
+        mitAbs(absMitVerwandlung, shelfmark = ohneAutor) {
+            assertEquals(HttpStatusCode.OK, anfordern("""{"quelleId":"hardcover:1001","art":"BUCH","warnungOk":true}""").status)
+            assertEquals(1, aufrufe["/api/releases/download"])
+        }
+    }
+
+    @Test
+    fun anfordernBestelltAuchWennAbsBeiDerPruefungAusfaellt() {
+        val aufrufe = mutableMapOf<String, Int>()
+        val absKaputt: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { req ->
+            if (req.url.encodedPath.startsWith("/api/libraries")) respond("", HttpStatusCode.InternalServerError) else standardAbs(req)
+        }
+        mitAbs(absKaputt, shelfmark = anfordernShelfmark(aufrufe)) {
+            assertEquals(HttpStatusCode.OK, anfordern("""{"quelleId":"hardcover:1001","art":"BUCH","warnungOk":true}""").status)
+            assertEquals(1, aufrufe["/api/releases/download"])
         }
     }
 

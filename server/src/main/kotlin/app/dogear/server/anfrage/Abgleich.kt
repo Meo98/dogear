@@ -38,7 +38,8 @@ internal fun autorPasst(autoren: List<String>, b: BuchKurz): Boolean {
  */
 fun schonVorhanden(titel: String, autoren: List<String>, buecher: List<BuchKurz>): BuchKurz? {
     val gesucht = normalisiert(titel)
-    if (gesucht.isEmpty()) return null
+    // Ohne bekannten Autor wäre es ein reiner Titeltreffer: keine Warnung.
+    if (gesucht.isEmpty() || autoren.isEmpty()) return null
     return buecher.firstOrNull { normalisiert(it.titel) == gesucht && autorPasst(autoren, it) }
 }
 
