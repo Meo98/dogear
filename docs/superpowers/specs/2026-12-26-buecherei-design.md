@@ -202,6 +202,20 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
 4. App: Suche + Anfordern + Anfrage-Stand.
 5. App: Offline-Downloads + Sync.
 6. Web-Oberfläche mit allen Funktionen, inklusive Readium-Web und Prüfung der genauen Position.
+7. Verwaltung in Dogear (siehe unten).
+
+## Verwaltung in Dogear (Wunsch des Betreibers, 2026-12-27)
+
+Ziel: Für alltägliche Pflege muss niemand mehr die Audiobookshelf-Oberfläche öffnen.
+
+- In Dogear (App und Web), über die ABS-API durch den Dogear-Server:
+  Bibliothek scannen; fehlende und doppelte Einträge anzeigen und entfernen (nur den Eintrag,
+  nie Dateien); Titel, Autor, Reihe, Beschreibung und Cover bearbeiten; Metadaten automatisch
+  abgleichen («Match», z. B. für Titel, die nur Dateinamen mit Unterstrichen sind).
+- Rechte: nur für ABS-Konten mit den nötigen Rechten (Admin bzw. Update/Delete); sonst ausgeblendet.
+- Ausweichweg, wo eine Funktion nicht übertragbar ist: ein Knopf öffnet Audiobookshelf direkt an
+  der passenden Stelle (z. B. die Seite genau dieses Buchs). Auf dem Handy die ABS-App per
+  Deep-Link, falls installiert, sonst die ABS-Weboberfläche.
 
 ## Dem Builder überlassen
 
