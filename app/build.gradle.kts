@@ -32,8 +32,8 @@ android {
         applicationId = "app.dogear"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Vorgabe-Server der Anmeldemaske; kommt aus ~/.gradle/gradle.properties, nicht aus dem Repo.
         buildConfigField("String", "STANDARD_SERVER", "\"${providers.gradleProperty("dogear.server").getOrElse("")}\"")
