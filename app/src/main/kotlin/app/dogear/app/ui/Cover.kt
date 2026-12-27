@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.dogear.app.daten.ApiFehler
 import app.dogear.app.daten.ServerApi
+import app.dogear.app.offline.DownloadAblage
 import app.dogear.shared.BuchKurz
 import coil3.compose.SubcomposeAsyncImage
 import coil3.network.NetworkHeaders
@@ -29,8 +31,16 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import kotlin.coroutines.cancellation.CancellationException
 
-/** Adresse und Anmelde-Header eines Covers; `null`, solange nicht bekannt oder nicht angemeldet. */
-private data class CoverQuelle(val url: String, val header: Pair<String, String>)
+/** Heruntergeladene Bücher; ihr `cover.jpg` geht dem Server vor (auch ohne Netz). Gesetzt in [Navigation]. */
+val LocalDownloads = staticCompositionLocalOf<DownloadAblage?> { null }
+
+/** Bild eines Covers: lokale Datei (ohne Header) oder Adresse mit Anmelde-Header; `null`, solange nicht bekannt. */
+private data class CoverQuelle(val daten: Any, val header: Pair<String, String>?)
+
+private fun anfrage(kontext: android.content.Context, q: CoverQuelle): ImageRequest =
+    ImageRequest.Builder(kontext).data(q.daten).apply {
+        q.header?.let { httpHeaders(NetworkHeaders.Builder().add(it.first, it.second).build()) }
+    }.build()
 
 /** Titelinitialen: erste Buchstaben der ersten zwei Wörter. */
 fun initialen(titel: String): String =
@@ -41,9 +51,10 @@ fun initialen(titel: String): String =
 /** Cover 2:3 mit Fortschrittsbalken (wenn gelesen). Ohne Bild: Fläche mit Initialen. */
 @Composable
 fun Cover(buch: BuchKurz, api: ServerApi, modifier: Modifier = Modifier) {
-    val quelle by produceState<CoverQuelle?>(null, buch.id) {
+    val downloads = LocalDownloads.current
+    val quelle by produceState<CoverQuelle?>(null, buch.id, downloads) {
         value = try {
-            CoverQuelle(api.coverUrl(buch.id), api.authHeader())
+            downloads?.cover(buch.id)?.let { CoverQuelle(it, null) } ?: CoverQuelle(api.coverUrl(buch.id), api.authHeader())
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiFehler) {
@@ -65,10 +76,7 @@ fun Cover(buch: BuchKurz, api: ServerApi, modifier: Modifier = Modifier) {
         if (q == null) {
             ersatz()
         } else {
-            val anfrage = ImageRequest.Builder(LocalContext.current)
-                .data(q.url)
-                .httpHeaders(NetworkHeaders.Builder().add(q.header.first, q.header.second).build())
-                .build()
+            val anfrage = anfrage(LocalContext.current, q)
             SubcomposeAsyncImage(
                 model = anfrage,
                 contentDescription = buch.titel,
@@ -110,10 +118,7 @@ fun FundCover(coverUrl: String?, titel: String, api: ServerApi, modifier: Modifi
         if (q == null) {
             ersatz()
         } else {
-            val anfrage = ImageRequest.Builder(LocalContext.current)
-                .data(q.url)
-                .httpHeaders(NetworkHeaders.Builder().add(q.header.first, q.header.second).build())
-                .build()
+            val anfrage = anfrage(LocalContext.current, q)
             SubcomposeAsyncImage(
                 model = anfrage,
                 contentDescription = titel,

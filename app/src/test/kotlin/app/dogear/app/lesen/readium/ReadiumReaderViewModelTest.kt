@@ -164,6 +164,19 @@ class ReadiumReaderViewModelTest {
     }
 
     @Test
+    fun inhaltSprungVerfaelltNachDreiSekunden() {
+        val v = vm(pdfLocator(34, 0.83))
+        warte { v.zustand.value !is Laden.Laeuft }
+        v.inhaltGewaehlt()
+        // Der Navigator meldete nie eine neue Stelle (go() ohne Wirkung); später blättert der Nutzer zurück.
+        zeit.advanceTimeBy(3100); zeit.runCurrent()
+        v.locatorGewechselt(pdfLocator(33, 0.8))
+        zeit.advanceTimeBy(2100); zeit.runCurrent()
+        warte { gespeichert.size >= 1 }
+        assertEquals(listOf(false), ausdruecklich.toList())
+    }
+
+    @Test
     fun inhaltVorwaertsNichtAusdruecklich() {
         val v = vm(pdfLocator(34, 0.83))
         warte { v.zustand.value !is Laden.Laeuft }

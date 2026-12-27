@@ -74,6 +74,9 @@ internal fun fremdeSekunden(server: Fortschritt?, zuletztGespeichertSek: Double?
     return s
 }
 
+/** So lange nach der Übernahme eines fremden Stands gilt der Seek auf dessen Position nicht als Sprung. */
+internal const val UEBERNAHME_FENSTER_MS = 2_000L
+
 /** Mehr als so weit zurück gilt ein Sprung als ausdrückliche Aktion (−30 s nicht, Kapitel zurück schon). */
 internal const val AUSDRUECKLICH_ZURUECK_S = 31.0
 
@@ -120,6 +123,10 @@ class HoerFortschritt(
     @Volatile private var sprungNr = 0
     private var gespeicherterSprung = 0
 
+    /** Ziel und Zeitpunkt der letzten Übernahme eines fremden Stands; der folgende Seek darauf gilt nicht als Sprung. */
+    @Volatile private var uebernommenZiel: Double? = null
+    @Volatile private var uebernommenUm = 0L
+
     /** Zuletzt erfolgreich gespeicherter Stand; nur unter [sperre] gelesen und geschrieben. */
     private var gespeichert: Stand? = null
 
@@ -145,11 +152,18 @@ class HoerFortschritt(
     /** Ein fremder Server-Stand bei [sekunden] wurde übernommen. */
     fun standUebernommen(sekunden: Double) {
         zuletztGespeichertSek = sekunden
+        uebernommenZiel = sekunden
+        uebernommenUm = uhr()
     }
 
     /** Gesprungen (Kapitel, ±30 s, Regler) von [vonSekunden] nach [nachSekunden] (Gesamtzeit). */
     fun sprung(vonSekunden: Double, nachSekunden: Double) {
-        if (ausdruecklichZurueck(vonSekunden, nachSekunden)) sprungNr++
+        // Das programmatische Springen auf einen übernommenen fremden Stand ist keine Handlung des Nutzers.
+        val uebernommen = uebernommenZiel?.takeIf {
+            uhr() - uebernommenUm <= UEBERNAHME_FENSTER_MS && abs(nachSekunden - it) <= 1.0
+        }
+        uebernommenZiel = null
+        if (uebernommen == null && ausdruecklichZurueck(vonSekunden, nachSekunden)) sprungNr++
         jetztSpeichern()
     }
 

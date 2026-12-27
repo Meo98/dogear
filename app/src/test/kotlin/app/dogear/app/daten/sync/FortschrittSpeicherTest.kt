@@ -20,6 +20,9 @@ private class FakeServer(private val uhr: () -> Long) : FortschrittServer {
     val gesendet = mutableListOf<Pair<String, FortschrittSetzen>>()
     var erreichbar = true
 
+    /** Lesen kehrt nie zurück (Server im Funkloch, TCP hängt). */
+    var haengt = false
+
     /** Jedes Setzen wirft diesen Fehler. */
     var setzenWirft: ApiFehler? = null
 
@@ -27,6 +30,7 @@ private class FakeServer(private val uhr: () -> Long) : FortschrittServer {
     var beimSetzen: suspend (String) -> Unit = {}
 
     override suspend fun fortschritt(id: String): Fortschritt? {
+        if (haengt) kotlinx.coroutines.awaitCancellation()
         if (!erreichbar) throw ApiFehler.NichtErreichbar
         return staende[id]
     }
@@ -126,6 +130,27 @@ class FortschrittSpeicherTest {
         speicher.schreiben("b1", FortschrittSetzen(0.4, "loc", sekunden = 12.0))
         val f = assertNotNull(speicher.lesen("b1"))
         assertEquals(Fortschritt("b1", 0.4, "loc", false, 1234, 12.0), f)
+    }
+
+    @Test
+    fun lesenHaengtFaelltNachViermalSekundenAufLokalZurueck() = runTest {
+        server.erreichbar = false
+        jetzt = 1234
+        speicher.schreiben("b1", FortschrittSetzen(0.4, "loc", sekunden = 12.0))
+        server.erreichbar = true
+        server.haengt = true
+        val f = assertNotNull(speicher.lesen("b1"))
+        assertEquals(0.4, f.anteil)
+        assertEquals(4000L, testScheduler.currentTime)
+        // Wie offen geöffnet: diese Sitzung vergleicht.
+        assertTrue(zeile()!!.vergleichen)
+    }
+
+    @Test
+    fun lesenHaengtOhneLokaleZeileWirftNichtErreichbar() = runTest {
+        server.haengt = true
+        assertFailsWith<ApiFehler.NichtErreichbar> { speicher.lesen("b1") }
+        assertEquals(4000L, testScheduler.currentTime)
     }
 
     @Test

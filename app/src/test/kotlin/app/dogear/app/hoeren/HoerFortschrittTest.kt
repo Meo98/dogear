@@ -332,4 +332,32 @@ class HoerFortschrittTest {
         // Gegenprobe: der direkte Server-Stand (ohne Abgleich) hätte auf 300 zurückgespult.
         assertEquals(300.0, fremdeSekunden(Fortschritt("b", 0.3, null, false, 1L, 300.0), zuletztGespeichertSek = 250.0, lokal = 900.0))
     }
+
+    @Test
+    fun uebernommenerFremderStandIstKeinAusdruecklicherSprung() = runTest {
+        val f = fortschritt()
+        abspielen(f, ab = 500.0, sekunden = 20)
+        gespeichert.clear(); ausdruecklich.clear()
+        // Anderswo weiter hinten gehört: die Wiedergabe springt programmatisch auf 100 s zurück.
+        f.standUebernommen(100.0)
+        f.position(100.0, 1000.0, laeuft = true)
+        f.sprung(520.0, 100.0)
+        runCurrent()
+        assertEquals(listOf(false), ausdruecklich)
+    }
+
+    @Test
+    fun spaeterSprungNachUebernahmeBleibtAusdruecklich() = runTest {
+        val f = fortschritt()
+        abspielen(f, ab = 500.0, sekunden = 20)
+        f.standUebernommen(100.0)
+        runCurrent()
+        gespeichert.clear(); ausdruecklich.clear()
+        // Der Sprung des Nutzers kommt erst später (> 2 s) und nicht aufs übernommene Ziel.
+        jetzt += 5000
+        f.position(50.0, 1000.0, laeuft = true)
+        f.sprung(300.0, 50.0)
+        runCurrent()
+        assertEquals(listOf(true), ausdruecklich)
+    }
 }

@@ -6,11 +6,16 @@ import app.dogear.app.daten.lokal.StandDao
 import app.dogear.shared.DogearJson
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.SerializationException
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
+
+/** Wartezeit des Lesens beim Öffnen eines Buchs, bevor der lokale Stand gilt. */
+internal const val LESEN_TIMEOUT_MS = 4_000L
 
 /** Die zwei Server-Aufrufe, die der Speicher braucht ([app.dogear.app.daten.ServerApi]). */
 interface FortschrittServer {
@@ -37,6 +42,8 @@ class FortschrittSpeicher(
     private val syncAnstossen: () -> Unit,
     /** Warnungen (z. B. kaputte Zeilen); die App leitet sie ins Log. */
     private val protokoll: (String) -> Unit = {},
+    /** So lange darf das Lesen beim Server warten, bevor der lokale Stand gilt (Funkloch statt sofort offline). */
+    private val lesenTimeoutMs: Long = LESEN_TIMEOUT_MS,
 ) : FortschrittWeg {
     private val sperren = ConcurrentHashMap<String, Mutex>()
 
@@ -70,25 +77,16 @@ class FortschrittSpeicher(
         }
     }
 
+    /** Hängt der Server länger als [lesenTimeoutMs], gilt wie offline der lokale Stand (ohne Zeile: NichtErreichbar). */
     override suspend fun lesen(buchId: String): Fortschritt? {
         val k = konto() ?: return server.fortschritt(buchId)
         return sperre(buchId).withLock {
             try {
-                if (holen(k, buchId)?.offen == true) {
-                    try {
-                        buchAbgleichen(k, buchId)
-                    } catch (e: ApiFehler.Server) {
-                        // Nachreichen scheitert am Server: Zeile bleibt offen, das Buch öffnet trotzdem.
-                    }
+                try {
+                    withTimeout(lesenTimeoutMs) { vomServerLesen(k, buchId) }
+                } catch (e: TimeoutCancellationException) {
+                    throw ApiFehler.NichtErreichbar
                 }
-                val s = server.fortschritt(buchId)
-                // Neue Lesesitzung: ab jetzt wieder direkt schreiben.
-                uebernehmen(k, buchId, s, vergleichen = false)
-                // Noch offen (Nachreichen gescheitert): den Stand öffnen, der beim Nachreichen gewänne.
-                // Sonst öffnete das Buch beim älteren Server-Stand und die nächste Speicherung
-                // überschriebe den weiteren Offline-Stand.
-                val offen = holen(k, buchId)?.takeIf { it.offen }
-                if (offen != null && syncEntscheid(offen, s) == SyncEntscheid.Senden) offen.alsFortschritt() else s
             } catch (e: ApiFehler) {
                 if (!netzOderAnmeldung(e)) throw e
                 val zeile = holen(k, buchId) ?: throw e
@@ -98,6 +96,24 @@ class FortschrittSpeicher(
                 zeile.alsFortschritt()
             }
         }
+    }
+
+    private suspend fun vomServerLesen(k: String, buchId: String): Fortschritt? {
+        if (holen(k, buchId)?.offen == true) {
+            try {
+                buchAbgleichen(k, buchId)
+            } catch (e: ApiFehler.Server) {
+                // Nachreichen scheitert am Server: Zeile bleibt offen, das Buch öffnet trotzdem.
+            }
+        }
+        val s = server.fortschritt(buchId)
+        // Neue Lesesitzung: ab jetzt wieder direkt schreiben.
+        uebernehmen(k, buchId, s, vergleichen = false)
+        // Noch offen (Nachreichen gescheitert): den Stand öffnen, der beim Nachreichen gewänne.
+        // Sonst öffnete das Buch beim älteren Server-Stand und die nächste Speicherung
+        // überschriebe den weiteren Offline-Stand.
+        val offen = holen(k, buchId)?.takeIf { it.offen }
+        return if (offen != null && syncEntscheid(offen, s) == SyncEntscheid.Senden) offen.alsFortschritt() else s
     }
 
     /**

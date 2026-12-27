@@ -44,9 +44,16 @@ fun StartScreen(
     // Zurück vom Leser oder aus dem Hintergrund: Fortschritt und «Weiterlesen» neu holen.
     LifecycleResumeEffect(Unit) { vm.aktualisieren(); onPauseOrDispose {} }
     val z by vm.zustand.collectAsStateWithLifecycle()
+    val offline by vm.offline.collectAsStateWithLifecycle()
+    val heruntergeladen by vm.heruntergeladen.collectAsStateWithLifecycle()
     when (val s = z) {
         Laden.Laeuft -> LadeAnzeige(modifier)
-        is Laden.Fehler -> FehlerAnzeige(s.text, vm::nochmals, modifier)
+        is Laden.Fehler ->
+            if (offline && heruntergeladen.isNotEmpty()) {
+                OfflineStart(s.text, heruntergeladen, api, vm::nochmals, onBuch, modifier)
+            } else {
+                FehlerAnzeige(s.text, vm::nochmals, modifier)
+            }
         is Laden.Fertig -> StartInhalt(s.wert, api, onSuchen, onBuch, modifier)
     }
 }
@@ -84,6 +91,32 @@ private fun StartInhalt(
             Text("Meine Bücher", style = MaterialTheme.typography.titleMedium)
         }
         items(d.alle, key = { it.id }) { b -> BuchKachel(b, api, { onBuch(b) }) }
+    }
+}
+
+/** Ohne Verbindung: die Meldung mit «Nochmals» und darunter, was auf dem Gerät liegt. */
+@Composable
+private fun OfflineStart(
+    text: String,
+    heruntergeladen: List<BuchKurz>,
+    api: ServerApi,
+    nochmals: () -> Unit,
+    onBuch: (BuchKurz) -> Unit,
+    modifier: Modifier,
+) {
+    androidx.compose.foundation.layout.Column(
+        modifier.fillMaxWidth().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        androidx.compose.foundation.layout.Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(text, color = MaterialTheme.colorScheme.error)
+            androidx.compose.material3.Button(onClick = nochmals) { Text("Nochmals") }
+        }
+        Reihe("Heruntergeladen", heruntergeladen, api, onBuch)
     }
 }
 

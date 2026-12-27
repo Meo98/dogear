@@ -32,6 +32,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,8 @@ import app.dogear.app.bibliothek.BibliothekViewModel
 import app.dogear.app.detail.DetailScreen
 import app.dogear.app.detail.DetailViewModel
 import app.dogear.app.detail.lesbar
+import app.dogear.app.offline.DownloadsScreen
+import app.dogear.app.offline.DownloadsViewModel
 import app.dogear.app.App
 import app.dogear.app.lesen.comic.ComicQuelle
 import app.dogear.app.lesen.comic.ComicReaderScreen
@@ -89,6 +92,13 @@ fun Navigation(sitzung: Sitzung, api: ServerApi, wiedergabe: WiedergabeVerbindun
     val fluss = remember(sitzung) { sitzung.zustand.map { Geladen(it) } }
     val geladen by fluss.collectAsStateWithLifecycle(initialValue = null)
     val g = geladen ?: return
+    // Cover aus heruntergeladenen Büchern zuerst (auch ohne Netz).
+    val downloads = (LocalContext.current.applicationContext as App).downloads
+    CompositionLocalProvider(LocalDownloads provides downloads) { Inhalt(g, sitzung, api, wiedergabe, schlaftimer) }
+}
+
+@Composable
+private fun Inhalt(g: Geladen, sitzung: Sitzung, api: ServerApi, wiedergabe: WiedergabeVerbindung, schlaftimer: Schlaftimer) {
     if (g.zustand == null) {
         // Eigene ViewModels: nach dem Abmelden startet die Anmeldung frisch (mit der bisherigen Adresse).
         EigeneViewModels {
@@ -120,6 +130,7 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     val comicQuelle = remember(api) { ComicQuelle(api, app.downloads) }
     val leseEinstellungen = remember { LeseEinstellungenSpeicher(kontext) }
     var playerOffen by rememberSaveable { mutableStateOf(false) }
+    var downloadsOffen by rememberSaveable { mutableStateOf(false) }
     val hoerZustand by wiedergabe.zustand.collectAsStateWithLifecycle()
     // Eine laufende Wiedergabe (z. B. nach dem Wegwischen der App) sofort anzeigen.
     LaunchedEffect(Unit) { wiedergabe.verbinden() }
@@ -170,15 +181,29 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
         BackHandler { detailId = null }
         key(buch) {
             EigeneViewModels {
-                val vm: DetailViewModel = viewModel(factory = DetailViewModel.Fabrik(api, buch))
+                val vm: DetailViewModel = viewModel(factory = DetailViewModel.Fabrik(api, app.downloads, app.fortschritt, buch))
                 DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
                     if (lesbar(d.kurz.format)) leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
-                }, onHoeren = { d -> hoeren(d.kurz.id) }, hoerZustand = hoerZustand)
+                }, onHoeren = { d -> hoeren(d.kurz.id) }, hoerZustand = hoerZustand, onWiedergabeStoppen = wiedergabe::stoppen)
             }
         }
         return
     }
-    val startVm: StartViewModel = viewModel(key = sitzungsSchluessel("start", sitzungId), factory = StartViewModel.Fabrik(api))
+    if (downloadsOffen) {
+        // Vollbild wie der Player; ein Tipp öffnet das Detail, Zurück dort führt hierher zurück.
+        BackHandler { downloadsOffen = false }
+        EigeneViewModels {
+            val dvm: DownloadsViewModel = viewModel(factory = DownloadsViewModel.Fabrik(app.downloads))
+            DownloadsScreen(
+                dvm, api, hoerZustand,
+                onZurueck = { downloadsOffen = false },
+                onBuch = { detailId = it },
+                onWiedergabeStoppen = wiedergabe::stoppen,
+            )
+        }
+        return
+    }
+    val startVm: StartViewModel = viewModel(key = sitzungsSchluessel("start", sitzungId), factory = StartViewModel.Fabrik(api, app.downloads))
     val bibVm: BibliothekViewModel = viewModel(key = sitzungsSchluessel("bibliothek", sitzungId), factory = BibliothekViewModel.Fabrik(api))
     val sucheVm: SucheViewModel = viewModel(key = sitzungsSchluessel("suche", sitzungId), factory = SucheViewModel.Fabrik(api))
     val anfragenVm: AnfragenViewModel = viewModel(key = sitzungsSchluessel("anfragen", sitzungId), factory = AnfragenViewModel.Fabrik(api))
@@ -207,15 +232,15 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
             Ziel.VERLAUF -> Box(m.fillMaxSize()) {
                 // «Meine Anfragen» oben; das Konto-Menü (Abmelden) bleibt oben rechts darüber.
                 AnfragenScreen(anfragenVm, onBuch = { detailId = it })
-                KontoMenue(sitzung, Modifier.align(Alignment.TopEnd))
+                KontoMenue(sitzung, onDownloads = { downloadsOffen = true }, Modifier.align(Alignment.TopEnd))
             }
         }
     }
 }
 
-/** Menü oben rechts: Abmelden (auch zum Wechseln des Servers). Die Anmeldung belegt die bisherige Adresse vor. */
+/** Menü oben rechts: Downloads und Abmelden (auch zum Wechseln des Servers). Die Anmeldung belegt die bisherige Adresse vor. */
 @Composable
-private fun KontoMenue(sitzung: Sitzung, modifier: Modifier = Modifier) {
+private fun KontoMenue(sitzung: Sitzung, onDownloads: () -> Unit, modifier: Modifier = Modifier) {
     var offen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Box(modifier) {
@@ -223,6 +248,13 @@ private fun KontoMenue(sitzung: Sitzung, modifier: Modifier = Modifier) {
             Icon(Icons.Default.MoreVert, contentDescription = "Konto")
         }
         DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
+            DropdownMenuItem(
+                text = { Text("Downloads") },
+                onClick = {
+                    offen = false
+                    onDownloads()
+                },
+            )
             DropdownMenuItem(
                 text = { Text("Abmelden") },
                 onClick = {

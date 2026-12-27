@@ -202,8 +202,11 @@ private fun Leser(vm: ReadiumReaderViewModel, publikation: Publication, titel: S
                 inhalt = false
                 leiste = false
                 // Ein Sprung zurück im Inhaltsverzeichnis ist ausdrücklich gewollt.
-                vm.inhaltGewaehlt()
-                navigator?.go(link)
+                // Nur mit Navigator: sonst käme nie eine Stelle zurück, die den Sprung verbraucht.
+                navigator?.let {
+                    vm.inhaltGewaehlt()
+                    it.go(link)
+                }
             }
         }
     }

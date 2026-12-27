@@ -1,0 +1,166 @@
+package app.dogear.app.detail
+
+import androidx.lifecycle.viewModelScope
+import androidx.room.Room
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.testing.WorkManagerTestInitHelper
+import app.dogear.app.daten.lokal.DogearDb
+import app.dogear.app.daten.lokal.Download
+import app.dogear.app.daten.lokal.DownloadZustand
+import app.dogear.app.daten.sync.FortschrittWeg
+import app.dogear.app.offline.DownloadAblage
+import app.dogear.app.testApi
+import app.dogear.app.ui.Laden
+import app.dogear.shared.BuchDetail
+import app.dogear.shared.BuchFormat
+import app.dogear.shared.BuchKurz
+import app.dogear.shared.DogearJson
+import app.dogear.shared.Fortschritt
+import app.dogear.shared.FortschrittSetzen
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class DetailViewModelTest {
+    private val dispatcher = UnconfinedTestDispatcher()
+    private val kontext = RuntimeEnvironment.getApplication()
+    private lateinit var db: DogearDb
+    private lateinit var ablage: DownloadAblage
+
+    private val epub = BuchDetail(BuchKurz("b1", "Titel", null, null, BuchFormat.EPUB, 1, 0.3), null, null, null, 10)
+    private val hoerbuch = BuchDetail(BuchKurz("h1", "Hörbuch", null, null, BuchFormat.HOERBUCH, 1, 0.3), null, null, 3600.0, 10)
+
+    private val gesendet = CopyOnWriteArrayList<Triple<String, FortschrittSetzen, Boolean>>()
+    private val weg = object : FortschrittWeg {
+        override suspend fun lesen(buchId: String): Fortschritt? = null
+        override suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean) {
+            gesendet += Triple(buchId, f, ausdruecklich)
+        }
+    }
+
+    @BeforeTest
+    fun start() {
+        Dispatchers.setMain(dispatcher)
+        WorkManagerTestInitHelper.initializeTestWorkManager(kontext)
+        db = Room.inMemoryDatabaseBuilder(kontext, DogearDb::class.java).allowMainThreadQueries().build()
+        ablage = DownloadAblage(kontext, db.downloads())
+    }
+
+    private val viewModels = mutableListOf<DetailViewModel>()
+
+    private fun neu(api: app.dogear.app.daten.ServerApi, ablage: DownloadAblage, weg: FortschrittWeg, id: String) =
+        DetailViewModel(api, ablage, weg, id).also { viewModels += it }
+
+    @AfterTest
+    fun ende() {
+        // Laufende Room-Flows der ViewModels zuerst beenden, sonst hängt db.close().
+        viewModels.forEach { it.viewModelScope.cancel() }
+        Dispatchers.resetMain()
+        db.close()
+        File(kontext.filesDir, "downloads").deleteRecursively()
+    }
+
+    private fun offlineApi() = testApi { throw IOException("kein Netz") }
+
+    private fun onlineApi(d: BuchDetail) = testApi {
+        respond(
+            DogearJson.encodeToString(BuchDetail.serializer(), d),
+            HttpStatusCode.OK,
+            headersOf(HttpHeaders.ContentType, "application/json"),
+        )
+    }
+
+    private fun zeile(d: BuchDetail, zustand: DownloadZustand) = Download(
+        d.kurz.id, d.kurz.titel, d.kurz.format, DogearJson.encodeToString(BuchDetail.serializer(), d),
+        zustand, 1f, 5, null, 1,
+    )
+
+    @Test
+    fun offlineZeigtLokalesDetail() = runBlocking<Unit> {
+        db.downloads().speichern(zeile(epub, DownloadZustand.FERTIG))
+        val vm = neu(offlineApi(), ablage, weg, "b1")
+        val z = withTimeout(5000) { vm.zustand.first { it !is Laden.Laeuft } }
+        assertEquals(Laden.Fertig(epub), z)
+        assertEquals(DownloadZustand.FERTIG, withTimeout(5000) { vm.download.first { it != null } }!!.zustand)
+    }
+
+    @Test
+    fun offlineOhneDownloadZeigtFehler() = runBlocking<Unit> {
+        val vm = neu(offlineApi(), ablage, weg, "b1")
+        val z = withTimeout(5000) { vm.zustand.first { it !is Laden.Laeuft } }
+        assertIs<Laden.Fehler>(z)
+    }
+
+    @Test
+    fun herunterladenStartetAblage() = runBlocking<Unit> {
+        val vm = neu(onlineApi(epub), ablage, weg, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        // Erst nach dem Ende von herunterladen() ist auch die Arbeit eingereiht (die Zeile steht davor).
+        vm.herunterladen().join()
+        val d = withTimeout(5000) { vm.download.first { it != null } }
+        assertEquals(DownloadZustand.WARTET, d!!.zustand)
+        val arbeit = WorkManager.getInstance(kontext).getWorkInfosForUniqueWork("download-b1").get()
+        assertEquals(1, arbeit.size)
+        assertEquals(WorkInfo.State.ENQUEUED, arbeit.single().state)
+    }
+
+    @Test
+    fun loeschenRaeumtDownloadAb() = runBlocking<Unit> {
+        db.downloads().speichern(zeile(epub, DownloadZustand.FERTIG))
+        val vm = neu(onlineApi(epub), ablage, weg, "b1")
+        withTimeout(5000) { vm.download.first { it != null } }
+        vm.loeschen()
+        withTimeout(5000) { vm.download.first { it == null } }
+        assertNull(db.downloads().holen("b1"))
+    }
+
+    @Test
+    fun vonVornIstAusdruecklich() = runBlocking<Unit> {
+        val vm = neu(onlineApi(epub), ablage, weg, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.vonVorn(istHoerbuch = false).join()
+        val (id, f, ausdruecklich) = assertNotNull(gesendet.singleOrNull())
+        assertEquals("b1", id)
+        assertEquals(FortschrittSetzen(anteil = 0.0, locator = null, sekunden = null, vonVorn = true), f)
+        assertEquals(true, ausdruecklich)
+    }
+
+    @Test
+    fun vonVornHoerbuchSetztSekundenNull() = runBlocking<Unit> {
+        val vm = neu(onlineApi(hoerbuch), ablage, weg, "h1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.vonVorn(istHoerbuch = true).join()
+        val (_, f, ausdruecklich) = gesendet.single()
+        assertEquals(0.0, f.sekunden)
+        assertEquals(true, f.vonVorn)
+        assertEquals(true, ausdruecklich)
+    }
+}

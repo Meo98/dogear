@@ -29,6 +29,9 @@ import kotlin.coroutines.cancellation.CancellationException
 /** Wartezeit nach dem letzten Blättern, bevor die Position gespeichert wird. */
 private const val SPEICHER_VERZOEGERUNG_MS = 2000L
 
+/** So lange nach der Wahl im Inhaltsverzeichnis zählt die nächste neue Stelle als dessen Ziel. */
+private const val INHALT_SPRUNG_FRIST_MS = 3000L
+
 /**
  * Öffnet ein EPUB oder PDF und hält die Leseposition. Gelesen und gespeichert wird über [fortschritt]
  * (online direkt, offline lokal mit späterem Abgleich). Gespeichert wird wie im Comic-Leser in
@@ -58,6 +61,7 @@ class ReadiumReaderViewModel(
 
     /** Ein Eintrag im Inhaltsverzeichnis wurde gewählt; die nächste neue Stelle entscheidet, ob es zurückging. */
     @Volatile private var inhaltSprung = false
+    private var inhaltAblauf: Job? = null
 
     /** Zähler der Sprünge zurück über das Inhaltsverzeichnis; liegt er über [gespeicherterSprung], wartet einer aufs Speichern. */
     @Volatile private var sprungNr = 0
@@ -112,6 +116,12 @@ class ReadiumReaderViewModel(
      */
     fun inhaltGewaehlt() {
         inhaltSprung = true
+        // Meldet der Navigator nie eine neue Stelle (go() ohne Wirkung), darf der Sprung nicht für spätere Seiten gelten.
+        inhaltAblauf?.cancel()
+        inhaltAblauf = speicherScope.launch {
+            delay(INHALT_SPRUNG_FRIST_MS)
+            inhaltSprung = false
+        }
     }
 
     /** Der Navigator meldet eine neue Stelle; gespeichert wird nach kurzer Ruhe. */
@@ -123,6 +133,7 @@ class ReadiumReaderViewModel(
         // Dieselbe Stelle nochmals gemeldet: der Sprung aus dem Inhaltsverzeichnis steht noch aus.
         if (inhaltSprung && gesamt != bisher) {
             inhaltSprung = false
+            inhaltAblauf?.cancel()
             if (bisher != null && gesamt < bisher) sprungNr++
         }
         _locator.value = neu
