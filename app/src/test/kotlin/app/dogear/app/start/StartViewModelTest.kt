@@ -25,6 +25,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StartViewModelTest {
@@ -38,18 +39,92 @@ class StartViewModelTest {
     private suspend fun StartViewModel.fertig(): Laden.Fertig<StartDaten> =
         withTimeout(5000) { zustand.first { it !is Laden.Laeuft } } as Laden.Fertig<StartDaten>
 
+    private val leereVorschlaege = """{"reihen":[],"erstellt":1,"hinweis":null}"""
+
+    private fun antwort(pfad: String, weiter: String = "[]", vorschlaege: String = leereVorschlaege) = when (pfad) {
+        "/api/weiter" -> weiter
+        "/api/vorschlaege" -> vorschlaege
+        else -> error("unerwarteter Aufruf $pfad")
+    }
+
     @Test
-    fun `neuHinzugefuegtMaximalZehn`() = runBlocking {
-        val alle = (1..15).map { testBuch(it) }
+    fun `startHoltKeineBibliothekMehr`() = runBlocking {
+        val pfade = mutableListOf<String>()
         val api = testApi { req ->
-            respond(if (req.url.encodedPath == "/api/weiter") "[]" else liste(alle), HttpStatusCode.OK, json)
+            pfade += req.url.encodedPath
+            respond(antwort(req.url.encodedPath, liste(listOf(testBuch(1)))), HttpStatusCode.OK, json)
         }
         val vm = StartViewModel(api)
         val daten = vm.fertig().wert
+        withTimeout(5000) { vm.vorschlaege.first { it != null } }
 
-        assertEquals(10, daten.neu.size)
-        assertEquals((15 downTo 6).map { "b$it" }, daten.neu.map { it.id })
-        assertEquals(15, daten.alle.size)
+        assertEquals(listOf("b1"), daten.weiter.map { it.id })
+        assertEquals(setOf("/api/weiter", "/api/vorschlaege"), pfade.toSet())
+    }
+
+    @Test
+    fun `vorschlaegeGeladen`() = runBlocking {
+        val fund = """{"quelleId":"q:1","titel":"Dune","autoren":["Frank Herbert"],"coverUrl":null,"jahr":null,"beschreibung":null}"""
+        val v = """{"reihen":[{"titel":"Für dich","genre":null,"funde":[$fund]}],"erstellt":5,"hinweis":null}"""
+        val api = testApi { req -> respond(antwort(req.url.encodedPath, vorschlaege = v), HttpStatusCode.OK, json) }
+        val vm = StartViewModel(api)
+        val geladen = withTimeout(5000) { vm.vorschlaege.first { it != null } }!!
+
+        assertEquals(listOf("Für dich"), geladen.reihen.map { it.titel })
+        assertEquals("Dune", geladen.reihen[0].funde[0].titel)
+    }
+
+    @Test
+    fun `vorschlagFehlerVersteecktNurReihen`() = runBlocking {
+        val api = testApi { req ->
+            if (req.url.encodedPath == "/api/vorschlaege") respondError(HttpStatusCode.BadGateway)
+            else respond("[]", HttpStatusCode.OK, json)
+        }
+        val vm = StartViewModel(api)
+        vm.fertig()
+        kotlinx.coroutines.delay(300)
+
+        assertIs<Laden.Fertig<StartDaten>>(vm.zustand.value)
+        assertNull(vm.vorschlaege.value)
+    }
+
+    @Test
+    fun `offlineKeineVorschlaege`() = runBlocking {
+        val api = testApi { throw IOException("weg") }
+        val vm = StartViewModel(api)
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fehler } }
+
+        assertEquals(true, vm.offline.value)
+        assertNull(vm.vorschlaege.value)
+        assertEquals(emptyList(), vm.heruntergeladen.value)
+    }
+
+    @Test
+    fun `ohneVorschlaegeZeigtGenreHinweis`() = runBlocking {
+        val v = """{"reihen":[],"erstellt":1,"hinweis":"Wähle Genres, damit hier Vorschläge erscheinen"}"""
+        val api = testApi { req -> respond(antwort(req.url.encodedPath, vorschlaege = v), HttpStatusCode.OK, json) }
+        val vm = StartViewModel(api)
+        val geladen = withTimeout(5000) { vm.vorschlaege.first { it != null } }!!
+
+        assertEquals(emptyList(), geladen.reihen)
+        assertEquals("Wähle Genres, damit hier Vorschläge erscheinen", geladen.hinweis)
+    }
+
+    @Test
+    fun `berechnungWirdErkanntUndNachgeladen`() = runBlocking {
+        var runde = 0
+        val api = testApi { req ->
+            val v = if (runde++ == 0) """{"reihen":[],"erstellt":1,"hinweis":"Vorschläge werden berechnet"}"""
+            else """{"reihen":[{"titel":"Für dich","genre":null,"funde":[]}],"erstellt":2,"hinweis":null}"""
+            respond(antwort(req.url.encodedPath, vorschlaege = v), HttpStatusCode.OK, json)
+        }
+        val vm = StartViewModel(api)
+        val erste = withTimeout(5000) { vm.vorschlaege.first { it != null } }!!
+        assertEquals(true, erste.wirdBerechnet())
+
+        vm.vorschlaegeNachladen()
+
+        assertEquals(false, vm.vorschlaege.value!!.wirdBerechnet())
     }
 
     @Test
@@ -68,7 +143,7 @@ class StartViewModelTest {
             if (req.url.encodedPath == "/api/weiter") {
                 versuche++
                 if (versuche == 1) throw IOException("weg") else respond("[]", HttpStatusCode.OK, json)
-            } else respond(liste(listOf(testBuch(1))), HttpStatusCode.OK, json)
+            } else respond(leereVorschlaege, HttpStatusCode.OK, json)
         }
         val vm = StartViewModel(api)
         withTimeout(5000) { vm.zustand.first { it is Laden.Fehler } }
@@ -77,7 +152,7 @@ class StartViewModelTest {
         val daten = vm.fertig().wert
 
         assertIs<Laden.Fertig<StartDaten>>(vm.zustand.value)
-        assertEquals(1, daten.alle.size)
+        assertEquals(0, daten.weiter.size)
         assertEquals(2, versuche)
     }
 
@@ -85,9 +160,10 @@ class StartViewModelTest {
     fun `aktualisierenZeigtNeueDatenOhneLadezustand`() = runBlocking {
         var runde = 0
         val api = testApi { req ->
-            if (req.url.encodedPath == "/api/weiter") {
-                respond(liste(if (runde == 0) emptyList() else listOf(testBuch(3))), HttpStatusCode.OK, json)
-            } else respond(liste(listOf(testBuch(3))), HttpStatusCode.OK, json)
+            respond(
+                antwort(req.url.encodedPath, liste(if (runde == 0) emptyList() else listOf(testBuch(3)))),
+                HttpStatusCode.OK, json,
+            )
         }
         val vm = StartViewModel(api)
         assertEquals(0, vm.fertig().wert.weiter.size)
@@ -105,7 +181,7 @@ class StartViewModelTest {
         var kaputt = false
         val api = testApi { req ->
             if (kaputt) throw IOException("weg")
-            respond(if (req.url.encodedPath == "/api/weiter") "[]" else liste(listOf(testBuch(1))), HttpStatusCode.OK, json)
+            respond(antwort(req.url.encodedPath, liste(listOf(testBuch(1)))), HttpStatusCode.OK, json)
         }
         val vm = StartViewModel(api)
         vm.fertig()
@@ -114,6 +190,6 @@ class StartViewModelTest {
         vm.aktualisieren()
         kotlinx.coroutines.delay(300)
 
-        assertEquals(1, (vm.zustand.value as Laden.Fertig<StartDaten>).wert.alle.size)
+        assertEquals(1, (vm.zustand.value as Laden.Fertig<StartDaten>).wert.weiter.size)
     }
 }

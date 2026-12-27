@@ -6,20 +6,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -96,17 +91,3 @@ fun FundDetailScreen(fund: Fund, api: ServerApi, a: Anforderer, onZurueck: () ->
 
 /** «2.0» wird «2», «1.5» bleibt «1.5». */
 private fun nummerText(n: Double): String = if (n == Math.floor(n)) n.toLong().toString() else n.toString()
-
-@Composable
-private fun AnfordernKnopf(text: String, laeuft: Boolean, erledigt: Boolean, gefuellt: Boolean, onClick: () -> Unit) {
-    val aktiv = !laeuft && !erledigt
-    val inhalt: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
-        when {
-            laeuft -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-            !erledigt -> Icon(Icons.Default.Add, contentDescription = null, Modifier.size(16.dp))
-        }
-        Text(if (erledigt) "Angefordert" else text, Modifier.padding(start = 4.dp), maxLines = 1)
-    }
-    val m = Modifier.fillMaxWidth()
-    if (gefuellt) Button(onClick, m, enabled = aktiv, content = inhalt) else OutlinedButton(onClick, m, enabled = aktiv, content = inhalt)
-}

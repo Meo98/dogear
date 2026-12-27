@@ -369,4 +369,32 @@ class ServerApiTest {
         api.dateiLaden("b1", 0) { java.io.ByteArrayOutputStream() }
         assertEquals(listOf<String?>(null), ranges)
     }
+
+    @Test
+    fun `vorschlaegeUndGenres`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val gesehen = mutableListOf<String>()
+        var put: String? = null
+        val engine = MockEngine { req ->
+            gesehen += req.method.value + " " + req.url.encodedPath
+            when {
+                req.url.encodedPath == "/api/vorschlaege" ->
+                    respond("""{"reihen":[],"erstellt":3,"hinweis":"Vorschläge werden berechnet"}""", HttpStatusCode.OK, json)
+                req.method.value == "PUT" -> {
+                    put = (req.body as io.ktor.http.content.TextContent).text
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> respond("""[{"schluessel":"krimi","name":"Krimi","gewaehlt":true,"ausLesen":false}]""", HttpStatusCode.OK, json)
+            }
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        assertEquals("Vorschläge werden berechnet", api.vorschlaege().hinweis)
+        assertEquals(listOf("krimi"), api.genres().map { it.schluessel })
+        api.genresSetzen(listOf("krimi", "fantasy"))
+
+        assertEquals("""{"schluessel":["krimi","fantasy"]}""", put)
+        assertEquals(listOf("GET /api/vorschlaege", "GET /api/genres", "PUT /api/genres"), gesehen)
+    }
 }

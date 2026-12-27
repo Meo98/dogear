@@ -3,37 +3,48 @@ package app.dogear.app.start
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dogear.app.daten.ServerApi
 import app.dogear.app.ui.BuchKachel
+import app.dogear.app.ui.FundCover
 import app.dogear.app.ui.FehlerAnzeige
 import app.dogear.app.ui.LadeAnzeige
 import app.dogear.app.ui.Laden
 import app.dogear.shared.BuchKurz
+import app.dogear.shared.Fund
+import app.dogear.shared.VorschlagReihe
+import app.dogear.shared.Vorschlaege
+import kotlinx.coroutines.delay
 
 @Composable
 fun StartScreen(
@@ -41,6 +52,8 @@ fun StartScreen(
     api: ServerApi,
     onSuchen: () -> Unit,
     onBuch: (BuchKurz) -> Unit,
+    onFund: (Fund) -> Unit,
+    onGenres: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // Zurück vom Leser oder aus dem Hintergrund: Fortschritt und «Weiterlesen» neu holen.
@@ -48,6 +61,19 @@ fun StartScreen(
     val z by vm.zustand.collectAsStateWithLifecycle()
     val offline by vm.offline.collectAsStateWithLifecycle()
     val heruntergeladen by vm.heruntergeladen.collectAsStateWithLifecycle()
+    val vorschlaege by vm.vorschlaege.collectAsStateWithLifecycle()
+    // Kalter Server-Cache: solange der Start sichtbar ist, alle 5 s nachfragen, höchstens fünfmal.
+    val berechnet = vorschlaege?.wirdBerechnet() == true
+    val lebenszyklus = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(berechnet) {
+        if (!berechnet) return@LaunchedEffect
+        lebenszyklus.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            repeat(MAX_NACHFRAGEN) {
+                delay(NACHFRAGE_ABSTAND_MS)
+                vm.vorschlaegeNachladen()
+            }
+        }
+    }
     when (val s = z) {
         Laden.Laeuft -> LadeAnzeige(modifier)
         is Laden.Fehler ->
@@ -56,26 +82,30 @@ fun StartScreen(
             } else {
                 FehlerAnzeige(s.text, vm::nochmals, modifier)
             }
-        is Laden.Fertig -> StartInhalt(s.wert, api, onSuchen, onBuch, modifier)
+        is Laden.Fertig -> StartInhalt(s.wert, vorschlaege, api, onSuchen, onBuch, onFund, onGenres, modifier)
     }
 }
+
+private const val MAX_NACHFRAGEN = 5
+private const val NACHFRAGE_ABSTAND_MS = 5_000L
 
 @Composable
 private fun StartInhalt(
     d: StartDaten,
+    vorschlaege: Vorschlaege?,
     api: ServerApi,
     onSuchen: () -> Unit,
     onBuch: (BuchKurz) -> Unit,
+    onFund: (Fund) -> Unit,
+    onGenres: () -> Unit,
     modifier: Modifier,
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(110.dp),
-        modifier = modifier,
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item {
             OutlinedCard(Modifier.fillMaxWidth().clickable(onClick = onSuchen)) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Search, contentDescription = null)
@@ -83,16 +113,75 @@ private fun StartInhalt(
                 }
             }
         }
-        if (d.weiter.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { Reihe("Weiterlesen & Weiterhören", d.weiter, api, onBuch) }
+        item {
+            if (d.weiter.isNotEmpty()) {
+                Reihe("Weiterlesen & Weiterhören", d.weiter, api, onBuch)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Weiterlesen & Weiterhören", style = MaterialTheme.typography.titleMedium)
+                    Text("Noch nichts angefangen.", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
         }
-        if (d.neu.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { Reihe("Neu hinzugefügt", d.neu, api, onBuch) }
+        // null = lädt noch, gescheitert oder offline: keine Reihen, keine Meldung.
+        if (vorschlaege != null) {
+            if (vorschlaege.wirdBerechnet()) {
+                item { Platzhalter() }
+            } else {
+                items(vorschlaege.reihen, key = { it.titel }) { r -> FundReihe(r, api, onFund) }
+                vorschlaege.hinweis?.let { h -> item { HinweisKarte(h, onGenres) } }
+            }
+            item {
+                TextButton(onClick = onGenres, Modifier.fillMaxWidth()) { Text("Genres anpassen") }
+            }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Text("Meine Bücher", style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun Platzhalter() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        Text("Vorschläge werden berechnet …", style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun HinweisKarte(text: String, onGenres: () -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+            Button(onClick = onGenres) { Text("Genres wählen") }
         }
-        items(d.alle, key = { it.id }) { b -> BuchKachel(b, api, { onBuch(b) }) }
+    }
+}
+
+/** Eine Vorschlagsreihe: Fund-Kacheln mit Cover, Titel (2 Zeilen) und erstem Autor. */
+@Composable
+private fun FundReihe(r: VorschlagReihe, api: ServerApi, onFund: (Fund) -> Unit) {
+    if (r.funde.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(r.titel, style = MaterialTheme.typography.titleMedium)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(r.funde, key = { it.quelleId }) { f -> FundKachel(f, api, { onFund(f) }, Modifier.width(110.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun FundKachel(f: Fund, api: ServerApi, onClick: () -> Unit, modifier: Modifier) {
+    Column(modifier.clickable(onClick = onClick)) {
+        FundCover(f.coverUrl, f.titel, api)
+        Text(
+            f.titel,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        f.autoren.firstOrNull()?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

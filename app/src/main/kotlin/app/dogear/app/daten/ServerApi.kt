@@ -13,6 +13,9 @@ import app.dogear.shared.DogearJson
 import app.dogear.shared.ComicInhalt
 import app.dogear.shared.Fehler
 import app.dogear.shared.Fortschritt
+import app.dogear.shared.GenreAuswahl
+import app.dogear.shared.GenreWahl
+import app.dogear.shared.Vorschlaege
 import app.dogear.shared.FortschrittSetzen
 import app.dogear.shared.HoerbuchInhalt
 import app.dogear.app.daten.sync.FortschrittServer
@@ -215,6 +218,19 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
             contentType(ContentType.Application.Json)
             setBody(a)
         })
+
+    /** Vorschlagsreihen der Startseite; kalt berechnet der Server im Hintergrund und antwortet mit Hinweis. */
+    suspend fun vorschlaege(): Vorschlaege = lesen(angemeldet("/api/vorschlaege"))
+
+    suspend fun genres(): List<GenreWahl> = lesen(angemeldet("/api/genres"))
+
+    /** Lieblingsgenres ersetzen: Katalog-Schlüssel in Rangfolge, höchstens 8. */
+    suspend fun genresSetzen(schluessel: List<String>) {
+        angemeldet("/api/genres", methode = "PUT") {
+            contentType(ContentType.Application.Json)
+            setBody(GenreAuswahl(schluessel))
+        }
+    }
 
     suspend fun anfragen(): List<Anfrage> = lesen(angemeldet("/api/anfragen"))
 

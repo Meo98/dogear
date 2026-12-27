@@ -5,9 +5,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -16,15 +13,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -58,11 +52,13 @@ fun SucheScreen(vm: SucheViewModel, api: ServerApi, onBuch: (String) -> Unit, mo
     val fundOffen by vm.fundOffen.collectAsStateWithLifecycle()
     fundOffen?.let { f ->
         BackHandler { vm.fundSchliessen() }
-        FundDetailScreen(f, api, a, onZurueck = vm::fundSchliessen, onBuch = onBuch)
+        // «Öffnen» im Dialog «Schon in deiner Bibliothek»: erst das Fund-Detail schliessen, dann das Buch öffnen.
+        FundDetailScreen(f, api, a, onZurueck = vm::fundSchliessen, onBuch = { vm.fundSchliessen(); onBuch(it) })
         return
     }
     val meldung by a.meldung.collectAsStateWithLifecycle()
     val anfordernd by a.anfordernd.collectAsStateWithLifecycle()
+    val angefordert by a.angefordert.collectAsStateWithLifecycle()
     val blatt by a.blatt.collectAsStateWithLifecycle()
     val vorhanden by a.schonVorhanden.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -90,7 +86,7 @@ fun SucheScreen(vm: SucheViewModel, api: ServerApi, onBuch: (String) -> Unit, mo
                 null -> Unit
                 Laden.Laeuft -> LadeAnzeige()
                 is Laden.Fehler -> FehlerAnzeige(e.text, vm::nochmals)
-                is Laden.Fertig -> Treffer(e.wert, api, anfordernd, onBuch, vm)
+                is Laden.Fertig -> Treffer(e.wert, api, anfordernd, angefordert, onBuch, vm)
             }
         }
     }
@@ -103,6 +99,7 @@ private fun Treffer(
     e: Suchergebnis,
     api: ServerApi,
     anfordernd: Set<String>,
+    angefordert: Set<String>,
     onBuch: (String) -> Unit,
     vm: SucheViewModel,
 ) {
@@ -124,13 +121,13 @@ private fun Treffer(
         if (e.quellenHinweis == null && e.quellen.isEmpty()) {
             item { Text("Keine Treffer in den Quellen.", Modifier.padding(horizontal = 16.dp)) }
         }
-        items(e.quellen, key = { it.quelleId }) { f -> FundZeile(f, api, anfordernd, vm) }
+        items(e.quellen, key = { it.quelleId }) { f -> FundZeile(f, api, anfordernd, angefordert, vm) }
     }
 }
 
 /** Eine Fundkarte: Cover, Titel, Autor, darunter die Knöpfe; «Andere Version» gehört zur Karte. */
 @Composable
-private fun FundZeile(f: Fund, api: ServerApi, anfordernd: Set<String>, vm: SucheViewModel) {
+private fun FundZeile(f: Fund, api: ServerApi, anfordernd: Set<String>, angefordert: Set<String>, vm: SucheViewModel) {
     OutlinedCard(onClick = { vm.fundOeffnen(f) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FundCover(f.coverUrl, f.titel, api, Modifier.width(72.dp))
@@ -139,11 +136,14 @@ private fun FundZeile(f: Fund, api: ServerApi, anfordernd: Set<String>, vm: Such
                 val zeile = listOfNotNull(f.autoren.takeIf { it.isNotEmpty() }?.joinToString(", "), f.jahr?.toString()).joinToString(" · ")
                 if (zeile.isNotEmpty()) Text(zeile, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 // Untereinander: bricht auch bei grosser Schrift nie um oder wird abgeschnitten.
-                AnfordernKnopf("Buch anfordern", "${f.quelleId}|BUCH" !in anfordernd, true, Modifier.fillMaxWidth()) {
-                    vm.anforderer.anfordern(f, Art.BUCH)
-                }
-                AnfordernKnopf("Hörbuch anfordern", "${f.quelleId}|HOERBUCH" !in anfordernd, false, Modifier.fillMaxWidth()) {
-                    vm.anforderer.anfordern(f, Art.HOERBUCH)
+                Art.entries.forEach { art ->
+                    val schluessel = anforderSchluessel(f, art)
+                    AnfordernKnopf(
+                        if (art == Art.BUCH) "Buch anfordern" else "Hörbuch anfordern",
+                        laeuft = schluessel in anfordernd,
+                        erledigt = schluessel in angefordert,
+                        gefuellt = art == Art.BUCH,
+                    ) { vm.anforderer.anfordern(f, art) }
                 }
                 TextButton(onClick = { vm.anforderer.blattOeffnen(f) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                     Text("Andere Version", maxLines = 1)
@@ -151,20 +151,6 @@ private fun FundZeile(f: Fund, api: ServerApi, anfordernd: Set<String>, vm: Such
             }
         }
     }
-}
-
-/** Volltext-Knopf; die Knöpfe stehen untereinander, daher genug Breite. */
-@Composable
-private fun AnfordernKnopf(text: String, aktiv: Boolean, gefuellt: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val inhalt: @Composable RowScope.() -> Unit = {
-        Icon(Icons.Default.Add, contentDescription = null, Modifier.size(16.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(text, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-    }
-    val m = modifier
-    val padding = PaddingValues(horizontal = 8.dp)
-    if (gefuellt) Button(onClick, m, enabled = aktiv, contentPadding = padding, content = inhalt)
-    else OutlinedButton(onClick, m, enabled = aktiv, contentPadding = padding, content = inhalt)
 }
 
 /** 409 beim Anfordern: das Buch liegt schon da. */

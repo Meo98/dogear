@@ -70,7 +70,14 @@ import app.dogear.app.anfragen.AnfragenScreen
 import app.dogear.app.anfragen.AnfragenViewModel
 import app.dogear.app.suche.SucheScreen
 import app.dogear.app.suche.SucheViewModel
+import app.dogear.app.start.GenresScreen
+import app.dogear.app.start.GenresViewModel
 import app.dogear.app.start.StartViewModel
+import app.dogear.app.suche.FundDetailScreen
+import app.dogear.app.suche.FundDetailViewModel
+import app.dogear.shared.DogearJson
+import app.dogear.shared.Fund
+import kotlinx.serialization.SerializationException
 import app.dogear.app.daten.ServerApi
 import app.dogear.app.daten.Sitzung
 import app.dogear.app.daten.SitzungZustand
@@ -129,8 +136,12 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     val publikationen = remember(api) { Publikationen(kontext, api, app.downloads) }
     val comicQuelle = remember(api) { ComicQuelle(api, app.downloads) }
     val leseEinstellungen = remember { LeseEinstellungenSpeicher(kontext) }
+    val startVm: StartViewModel = viewModel(key = sitzungsSchluessel("start", sitzungId), factory = StartViewModel.Fabrik(api, app.downloads))
     var playerOffen by rememberSaveable { mutableStateOf(false) }
     var downloadsOffen by rememberSaveable { mutableStateOf(false) }
+    // Offener Vorschlags-Fund (vom Start) als JSON, damit rememberSaveable ihn speichern kann.
+    var fundJson by rememberSaveable { mutableStateOf<String?>(null) }
+    var genresOffen by rememberSaveable { mutableStateOf(false) }
     val hoerZustand by wiedergabe.zustand.collectAsStateWithLifecycle()
     // Eine laufende Wiedergabe (z. B. nach dem Wegwischen der App) sofort anzeigen.
     LaunchedEffect(Unit) { wiedergabe.verbinden() }
@@ -189,6 +200,41 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
         }
         return
     }
+    val fundText = fundJson
+    if (fundText != null) {
+        val offenerFund = remember(fundText) {
+            try {
+                DogearJson.decodeFromString(Fund.serializer(), fundText)
+            } catch (e: SerializationException) {
+                null
+            }
+        }
+        if (offenerFund == null) {
+            fundJson = null
+        } else {
+            BackHandler { fundJson = null }
+            key(fundText) {
+                EigeneViewModels {
+                    val fvm: FundDetailViewModel = viewModel(factory = FundDetailViewModel.Fabrik(api))
+                    // «Öffnen» im Dialog «Schon in deiner Bibliothek»: Fund-Detail schliessen, Buch öffnen.
+                    FundDetailScreen(offenerFund, api, fvm.anforderer, onZurueck = { fundJson = null }, onBuch = { fundJson = null; detailId = it })
+                }
+            }
+            return
+        }
+    }
+    if (genresOffen) {
+        BackHandler { genresOffen = false }
+        EigeneViewModels {
+            val gvm: GenresViewModel = viewModel(factory = GenresViewModel.Fabrik(api))
+            GenresScreen(gvm, onZurueck = { genresOffen = false }, onFertig = {
+                genresOffen = false
+                aktuell = Ziel.START
+                startVm.aktualisieren()
+            })
+        }
+        return
+    }
     if (downloadsOffen) {
         // Vollbild wie der Player; ein Tipp öffnet das Detail, Zurück dort führt hierher zurück.
         BackHandler { downloadsOffen = false }
@@ -203,7 +249,6 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
         }
         return
     }
-    val startVm: StartViewModel = viewModel(key = sitzungsSchluessel("start", sitzungId), factory = StartViewModel.Fabrik(api, app.downloads))
     val bibVm: BibliothekViewModel = viewModel(key = sitzungsSchluessel("bibliothek", sitzungId), factory = BibliothekViewModel.Fabrik(api))
     val sucheVm: SucheViewModel = viewModel(key = sitzungsSchluessel("suche", sitzungId), factory = SucheViewModel.Fabrik(api))
     val anfragenVm: AnfragenViewModel = viewModel(key = sitzungsSchluessel("anfragen", sitzungId), factory = AnfragenViewModel.Fabrik(api))
@@ -226,21 +271,28 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     ) { innen ->
         val m = Modifier.padding(innen)
         when (aktuell) {
-            Ziel.START -> StartScreen(startVm, api, onSuchen = { aktuell = Ziel.SUCHEN }, onBuch = { detailId = it.id }, modifier = m)
+            Ziel.START -> StartScreen(
+                startVm, api,
+                onSuchen = { aktuell = Ziel.SUCHEN },
+                onBuch = { detailId = it.id },
+                onFund = { fundJson = DogearJson.encodeToString(Fund.serializer(), it) },
+                onGenres = { genresOffen = true },
+                modifier = m,
+            )
             Ziel.BIBLIOTHEK -> BibliothekScreen(bibVm, api, onBuch = { detailId = it.id }, modifier = m)
             Ziel.SUCHEN -> SucheScreen(sucheVm, api, onBuch = { detailId = it }, modifier = m)
             Ziel.VERLAUF -> Box(m.fillMaxSize()) {
                 // «Meine Anfragen» oben; das Konto-Menü (Abmelden) bleibt oben rechts darüber.
                 AnfragenScreen(anfragenVm, onBuch = { detailId = it })
-                KontoMenue(sitzung, onDownloads = { downloadsOffen = true }, Modifier.align(Alignment.TopEnd))
+                KontoMenue(sitzung, onDownloads = { downloadsOffen = true }, onGenres = { genresOffen = true }, modifier = Modifier.align(Alignment.TopEnd))
             }
         }
     }
 }
 
-/** Menü oben rechts: Downloads und Abmelden (auch zum Wechseln des Servers). Die Anmeldung belegt die bisherige Adresse vor. */
+/** Menü oben rechts: Downloads, Lieblingsgenres und Abmelden (auch zum Wechseln des Servers). Die Anmeldung belegt die bisherige Adresse vor. */
 @Composable
-private fun KontoMenue(sitzung: Sitzung, onDownloads: () -> Unit, modifier: Modifier = Modifier) {
+private fun KontoMenue(sitzung: Sitzung, onDownloads: () -> Unit, onGenres: () -> Unit, modifier: Modifier = Modifier) {
     var offen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Box(modifier) {
@@ -253,6 +305,13 @@ private fun KontoMenue(sitzung: Sitzung, onDownloads: () -> Unit, modifier: Modi
                 onClick = {
                     offen = false
                     onDownloads()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Lieblingsgenres") },
+                onClick = {
+                    offen = false
+                    onGenres()
                 },
             )
             DropdownMenuItem(
