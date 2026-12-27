@@ -144,9 +144,15 @@ Nötig sind JDK 17 und das Android-SDK mit Plattform 35.
 ./gradlew :app:installDebug         # auf ein angeschlossenes Handy installieren
 ```
 
-Eine signierte Release-APK braucht einen eigenen Schlüssel. Mit `keytool` erzeugen,
-ausserhalb der Versionsverwaltung aufbewahren und in `keystore.properties` im
-Repo-Wurzelordner beschreiben (steht in `.gitignore`):
+Eine signierte Release-APK braucht einen eigenen Schlüssel. Mit `keytool` erzeugen und
+ausserhalb der Versionsverwaltung aufbewahren:
+
+```bash
+keytool -genkeypair -v -keystore /pfad/zu/dogear-release.jks -alias dogear \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Dann in `keystore.properties` im Repo-Wurzelordner beschreiben (steht in `.gitignore`):
 
 ```properties
 storeFile=/pfad/zu/dogear-release.jks

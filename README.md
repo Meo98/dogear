@@ -145,9 +145,15 @@ You need JDK 17 and the Android SDK with platform 35.
 ./gradlew :app:installDebug         # install on a connected phone
 ```
 
-A signed release APK needs your own key. Create one with `keytool`, keep it outside
-version control and describe it in `keystore.properties` in the repository root
-(git-ignored):
+A signed release APK needs your own key. Create one with `keytool` and keep it outside
+version control:
+
+```bash
+keytool -genkeypair -v -keystore /path/to/dogear-release.jks -alias dogear \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Then describe it in `keystore.properties` in the repository root (git-ignored):
 
 ```properties
 storeFile=/path/to/dogear-release.jks

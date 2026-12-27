@@ -62,6 +62,7 @@ android {
 
     // Lint-Vital stürzt mit AGP 8.7.3 + Kotlin 2.1 ab (IncompatibleClassChangeError im
     // Lifecycle-Detektor); der Release-Build soll deswegen nicht scheitern.
+    // Wieder einschalten nach AGP-Update (≥ 8.8) / Kotlin-Update.
     lint {
         checkReleaseBuilds = false
     }

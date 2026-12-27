@@ -1,8 +1,9 @@
 name: CI
 
-# Baut und testet jeden Pull Request und jeden Push auf main und teil1.
+# Baut und testet jeden Pull Request und jeden Push auf main und teil1; von Hand startbar.
 # Keine Secrets: der Debug-Build braucht keinen Schlüssel.
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main, teil1]
