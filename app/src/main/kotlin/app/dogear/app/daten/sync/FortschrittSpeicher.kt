@@ -7,6 +7,7 @@ import app.dogear.shared.DogearJson
 import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.serialization.SerializationException
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
@@ -34,6 +35,8 @@ class FortschrittSpeicher(
     private val konto: suspend () -> String?,
     private val uhr: () -> Long,
     private val syncAnstossen: () -> Unit,
+    /** Warnungen (z. B. kaputte Zeilen); die App leitet sie ins Log. */
+    private val protokoll: (String) -> Unit = {},
 ) : FortschrittWeg {
     private val sperren = ConcurrentHashMap<String, Mutex>()
 
@@ -42,7 +45,7 @@ class FortschrittSpeicher(
     override suspend fun schreiben(buchId: String, f: FortschrittSetzen, ausdruecklich: Boolean) {
         val k = konto() ?: return
         sperre(buchId).withLock {
-            val alt = staende.holen(k, buchId)
+            val alt = holen(k, buchId)
             val zeit = uhr()
             if (alt?.vergleichen != true) {
                 try {
@@ -71,7 +74,7 @@ class FortschrittSpeicher(
         val k = konto() ?: return server.fortschritt(buchId)
         return sperre(buchId).withLock {
             try {
-                if (staende.holen(k, buchId)?.offen == true) {
+                if (holen(k, buchId)?.offen == true) {
                     try {
                         buchAbgleichen(k, buchId)
                     } catch (e: ApiFehler.Server) {
@@ -81,10 +84,14 @@ class FortschrittSpeicher(
                 val s = server.fortschritt(buchId)
                 // Neue Lesesitzung: ab jetzt wieder direkt schreiben.
                 uebernehmen(k, buchId, s, vergleichen = false)
-                s
+                // Noch offen (Nachreichen gescheitert): den Stand öffnen, der beim Nachreichen gewänne.
+                // Sonst öffnete das Buch beim älteren Server-Stand und die nächste Speicherung
+                // überschriebe den weiteren Offline-Stand.
+                val offen = holen(k, buchId)?.takeIf { it.offen }
+                if (offen != null && syncEntscheid(offen, s) == SyncEntscheid.Senden) offen.alsFortschritt() else s
             } catch (e: ApiFehler) {
                 if (!netzOderAnmeldung(e)) throw e
-                val zeile = staende.holen(k, buchId) ?: throw e
+                val zeile = holen(k, buchId) ?: throw e
                 // Offline geöffnet: diese Sitzung vergleicht, damit sie nach dem Wiederverbinden
                 // keinen inzwischen weiteren Server-Stand direkt überschreibt.
                 if (!zeile.vergleichen) staende.speichern(zeile.copy(vergleichen = true))
@@ -129,7 +136,7 @@ class FortschrittSpeicher(
 
     /** Abgleich eines Buchs; Aufrufer hält die Sperre. */
     private suspend fun buchAbgleichen(k: String, buchId: String) {
-        val zeile = staende.holen(k, buchId) ?: return
+        val zeile = holen(k, buchId) ?: return
         if (!zeile.offen) return
         val serverStand = server.fortschritt(buchId)
         when (val e = syncEntscheid(zeile, serverStand)) {
@@ -162,6 +169,18 @@ class FortschrittSpeicher(
         }
     }
 
+    /** Zeile holen; eine unlesbare (kaputtes JSON) gilt als fehlend und wird beim nächsten Speichern ersetzt. */
+    private suspend fun holen(k: String, buchId: String): LokalerStand? {
+        val zeile = staende.holen(k, buchId) ?: return null
+        return try {
+            zeile.setzen()
+            zeile
+        } catch (e: SerializationException) {
+            protokoll("Lokaler Stand für $buchId unlesbar, wird ignoriert: ${e.message}")
+            null
+        }
+    }
+
     private fun weitergelesen(f: FortschrittSetzen) = f.anteil > 0.0 || (f.sekunden ?: 0.0) > 0.0 || f.locator != null
 
     private fun ruecksetzen(f: FortschrittSetzen) =
@@ -169,7 +188,7 @@ class FortschrittSpeicher(
 
     /** [vergleichen] null = bestehenden Wert behalten. */
     private suspend fun uebernehmen(k: String, buchId: String, s: Fortschritt?, vergleichen: Boolean?) {
-        val alt = staende.holen(k, buchId)
+        val alt = holen(k, buchId)
         if (alt?.offen == true) return
         val f = if (s != null) alsSetzen(s) else FortschrittSetzen(0.0, null, sekunden = 0.0)
         staende.speichern(

@@ -253,10 +253,52 @@ class FortschrittSpeicherTest {
         serverStand(0.4)
         server.erreichbar = true
         server.setzenWirft = ApiFehler.Server("kaputt")
-        assertEquals(0.4, speicher.lesen("b1")!!.anteil)
+        // Der weitere Stand (lokal 0.6) öffnet, sonst überschriebe die nächste Speicherung ihn.
+        assertEquals(0.6, speicher.lesen("b1")!!.anteil)
         // Der offene Stand bleibt für später.
         assertTrue(zeile()!!.offen)
         assertEquals(0.6, zeile()!!.alsFortschritt().anteil)
+    }
+
+    @Test
+    fun lesenTrotzServerFehlerNimmtWeiterenServerStand() = runTest {
+        server.erreichbar = false
+        speicher.schreiben("b1", FortschrittSetzen(0.3, null))
+        serverStand(0.7)
+        server.erreichbar = true
+        server.setzenWirft = ApiFehler.Server("kaputt")
+        assertEquals(0.7, speicher.lesen("b1")!!.anteil)
+    }
+
+    @Test
+    fun kaputteZeileBeimSchreibenGiltAlsFehlend() = runTest {
+        val meldungen = mutableListOf<String>()
+        val s = FortschrittSpeicher(server, dao, { "K1" }, { jetzt }, { anstoesse++ }, protokoll = { meldungen += it })
+        dao.speichern(LokalerStand("K1", "b1", "kaputt", jetzt, true, true, null))
+        s.schreiben("b1", FortschrittSetzen(0.5, null))
+        assertEquals(0.5, server.staende["b1"]!!.anteil)
+        assertEquals(0.5, zeile()!!.alsFortschritt().anteil)
+        assertFalse(zeile()!!.offen)
+        assertTrue(meldungen.isNotEmpty())
+    }
+
+    @Test
+    fun kaputteZeileBeimLesenGiltAlsFehlend() = runTest {
+        val meldungen = mutableListOf<String>()
+        val s = FortschrittSpeicher(server, dao, { "K1" }, { jetzt }, { anstoesse++ }, protokoll = { meldungen += it })
+        dao.speichern(LokalerStand("K1", "b1", "kaputt", jetzt, true, true, null))
+        serverStand(0.4)
+        assertEquals(0.4, s.lesen("b1")!!.anteil)
+        // Durch den Server-Stand ersetzt.
+        assertEquals(0.4, zeile()!!.alsFortschritt().anteil)
+        assertTrue(meldungen.isNotEmpty())
+    }
+
+    @Test
+    fun kaputteZeileOfflineWieKeineZeile() = runTest {
+        dao.speichern(LokalerStand("K1", "b1", "kaputt", jetzt, true, true, null))
+        server.erreichbar = false
+        assertFailsWith<ApiFehler.NichtErreichbar> { speicher.lesen("b1") }
     }
 
     @Test
