@@ -16,6 +16,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -91,29 +92,34 @@ private fun Hauptansicht(api: ServerApi) {
         val lesen = leser
         if (lesen != null) {
             val (id, titel, format) = lesen
-            if (format == BuchFormat.EPUB || format == BuchFormat.PDF) {
-                val rvm: ReadiumReaderViewModel = viewModel(
-                    key = sitzungsSchluessel("readium-$id", sitzungId),
-                    factory = ReadiumReaderViewModel.Fabrik(api, id, format, publikationen, leseEinstellungen),
-                )
-                ReadiumReaderScreen(rvm, titel, onZurueck = { leser = null })
-            } else {
-                val rvm: ComicReaderViewModel = viewModel(
-                    key = sitzungsSchluessel("comic-$id", sitzungId),
-                    factory = ComicReaderViewModel.Fabrik(api, id),
-                )
-                ComicReaderScreen(rvm, api, id, titel, onZurueck = { leser = null })
+            // Eigene ViewModels je Öffnung: Schliessen gibt die Publication frei, Wiederöffnen lädt den Server-Stand neu.
+            key(id) {
+                EigeneViewModels {
+                    if (format == BuchFormat.EPUB || format == BuchFormat.PDF) {
+                        val rvm: ReadiumReaderViewModel = viewModel(
+                            factory = ReadiumReaderViewModel.Fabrik(api, id, format, publikationen, leseEinstellungen),
+                        )
+                        ReadiumReaderScreen(rvm, titel, onZurueck = { leser = null })
+                    } else {
+                        val rvm: ComicReaderViewModel = viewModel(factory = ComicReaderViewModel.Fabrik(api, id))
+                        ComicReaderScreen(rvm, api, id, titel, onZurueck = { leser = null })
+                    }
+                }
             }
             return
         }
         BackHandler { detailId = null }
-        val vm: DetailViewModel = viewModel(key = sitzungsSchluessel("detail-$buch", sitzungId), factory = DetailViewModel.Fabrik(api, buch))
-        DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
-            when (d.kurz.format) {
-                BuchFormat.CBR, BuchFormat.CBZ, BuchFormat.EPUB, BuchFormat.PDF -> leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
-                else -> Unit
+        key(buch) {
+            EigeneViewModels {
+                val vm: DetailViewModel = viewModel(factory = DetailViewModel.Fabrik(api, buch))
+                DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
+                    when (d.kurz.format) {
+                        BuchFormat.CBR, BuchFormat.CBZ, BuchFormat.EPUB, BuchFormat.PDF -> leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
+                        else -> Unit
+                    }
+                })
             }
-        })
+        }
         return
     }
     val startVm: StartViewModel = viewModel(key = sitzungsSchluessel("start", sitzungId), factory = StartViewModel.Fabrik(api))
