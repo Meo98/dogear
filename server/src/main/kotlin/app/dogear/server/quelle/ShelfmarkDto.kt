@@ -22,6 +22,7 @@ data class SmBuch(
     val description: String? = null,
     val publish_year: Int? = null,
     val subtitle: String? = null,
+    val search_title: String? = null,
     val series_name: String? = null,
     val series_position: Double? = null,
 )

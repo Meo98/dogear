@@ -65,6 +65,62 @@ class ShelfmarkClientTest {
     }
 
     @Test
+    fun beliebtSchicktSortPopularity() = runTest {
+        val sm = client { req ->
+            assertEquals("/api/metadata/search", req.url.encodedPath)
+            assertEquals("fantasy", req.url.parameters["query"])
+            assertEquals("popularity", req.url.parameters["sort"])
+            assertEquals("30", req.url.parameters["limit"])
+            antwort("beliebt.json")
+        }
+        val funde = sm.beliebt("fantasy")
+        assertEquals(listOf("hardcover:2001", "hardcover:2002"), funde.map { it.quelleId })
+        assertTrue(checkNotNull(funde[0].coverUrl).startsWith("/api/quelle/cover/"))
+        assertNull(funde[0].reihenNummer)
+        assertEquals("Discworld", funde[1].reihe)
+        assertEquals(4.0, funde[1].reihenNummer)
+    }
+
+    @Test
+    fun vonAutorMitLeeremQuery() = runTest {
+        val sm = client { req ->
+            assertEquals("Terry Pratchett", req.url.parameters["author"])
+            assertTrue(req.url.parameters.contains("query"))
+            assertEquals("", req.url.parameters["query"])
+            assertEquals("popularity", req.url.parameters["sort"])
+            antwort("autor.json")
+        }
+        assertEquals(2, sm.vonAutor("Terry Pratchett").size)
+    }
+
+    @Test
+    fun reiheLiefertNummern() = runTest {
+        val sm = client { req ->
+            assertEquals("Discworld", req.url.parameters["series"])
+            assertEquals("", req.url.parameters["query"])
+            assertEquals("series_order", req.url.parameters["sort"])
+            assertEquals("50", req.url.parameters["limit"])
+            antwort("reihe.json")
+        }
+        val funde = sm.reihe("Discworld")
+        assertEquals(1.0, funde[0].reihenNummer)
+        assertEquals("Discworld", funde[0].reihe)
+        assertEquals(2.0, funde[1].reihenNummer)
+    }
+
+    @Test
+    fun keineReleaseAufrufe() = runTest {
+        val sm = client { req ->
+            if (req.url.encodedPath != "/api/metadata/search") error("verbotener Aufruf: ${req.url}")
+            antwort("beliebt.json")
+        }
+        sm.beliebt("fantasy")
+        sm.vonAutor("Terry Pratchett")
+        sm.reihe("Discworld")
+        sm.suche("Kafka")
+    }
+
+    @Test
     fun angeboteAusFixture() = runTest {
         val sm = client { req ->
             assertEquals("/api/releases", req.url.encodedPath)

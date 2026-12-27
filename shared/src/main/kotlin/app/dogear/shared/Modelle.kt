@@ -128,6 +128,9 @@ data class Fund(
     val coverUrl: String?,
     val jahr: Int?,
     val beschreibung: String?,
+    /** Reihenname und Position darin (Shelfmark `series_name`/`series_position`); älteren Clients unbekannt. */
+    val reihe: String? = null,
+    val reihenNummer: Double? = null,
 )
 
 /**

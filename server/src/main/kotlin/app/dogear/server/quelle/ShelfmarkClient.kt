@@ -9,6 +9,7 @@ import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
@@ -112,20 +113,49 @@ class ShelfmarkClient(
     /** Schlüssel für undurchsichtige Angebots-IDs (HMAC über `source_id`, wie [CoverRegister]). */
     private val idSchluessel = ByteArray(32).also { SecureRandom().nextBytes(it) }
 
-    suspend fun suche(text: String): List<Fund> = shelfmark {
-        http.get("$basis/api/metadata/search") {
-            parameter("query", text)
-            parameter("limit", 20)
-        }.geprueft().body<SmSuche>().books.distinctBy { "${it.provider}:${it.provider_id}" }.map { b ->
-            Fund(
-                quelleId = "${b.provider}:${b.provider_id}",
-                titel = b.title,
-                autoren = b.authors,
-                coverUrl = b.cover_url?.let(cover::merken)?.let { "/api/quelle/cover/$it" },
-                jahr = b.publish_year,
-                beschreibung = b.description,
-            )
-        }
+    suspend fun suche(text: String): List<Fund> = metadatenSuche {
+        parameter("query", text)
+        parameter("limit", 20)
+    }
+
+    /** Beliebteste Treffer zu einem Suchwort (z. B. Genre). */
+    suspend fun beliebt(suchwort: String, limit: Int = 30): List<Fund> = metadatenSuche {
+        parameter("query", suchwort)
+        parameter("sort", "popularity")
+        parameter("limit", limit)
+    }
+
+    /** Beliebteste Bücher eines Autors (Shelfmark verlangt dafür ein leeres `query`). */
+    suspend fun vonAutor(autor: String, limit: Int = 30): List<Fund> = metadatenSuche {
+        parameter("query", "")
+        parameter("author", autor)
+        parameter("sort", "popularity")
+        parameter("limit", limit)
+    }
+
+    /** Bücher einer Reihe in Reihenfolge. */
+    suspend fun reihe(name: String, limit: Int = 50): List<Fund> = metadatenSuche {
+        parameter("query", "")
+        parameter("series", name)
+        parameter("sort", "series_order")
+        parameter("limit", limit)
+    }
+
+    /** Gemeinsame Metadatensuche (nur lesend, nie Release-Endpunkte). */
+    private suspend fun metadatenSuche(parameter: HttpRequestBuilder.() -> Unit): List<Fund> = shelfmark {
+        http.get("$basis/api/metadata/search") { parameter() }
+            .geprueft().body<SmSuche>().books.distinctBy { "${it.provider}:${it.provider_id}" }.map { b ->
+                Fund(
+                    quelleId = "${b.provider}:${b.provider_id}",
+                    titel = b.title,
+                    autoren = b.authors,
+                    coverUrl = b.cover_url?.let(cover::merken)?.let { "/api/quelle/cover/$it" },
+                    jahr = b.publish_year,
+                    beschreibung = b.description,
+                    reihe = b.series_name,
+                    reihenNummer = b.series_position,
+                )
+            }
     }
 
     /** Angebote frisch aus Shelfmark; gemerkt für ein anschliessendes Anfordern. */
