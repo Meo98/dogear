@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -29,11 +30,21 @@ interface DownloadQuelle {
     suspend fun comicInhalt(id: String): ComicInhalt
     suspend fun hoerbuch(id: String): HoerbuchInhalt
     suspend fun fortschritt(id: String): Fortschritt?
-    suspend fun dateiLaden(id: String, ziel: OutputStream, laenge: (Long?) -> Unit = {})
+
+    /** Buchdatei ab Byte [ab] (0 = ganz); [ziel] erfährt den tatsächlichen [Beginn] und liefert den Strom. */
+    suspend fun dateiLaden(id: String, ab: Long, ziel: (Beginn) -> OutputStream)
     suspend fun seiteLaden(id: String, index: Int, ziel: OutputStream)
-    suspend fun spurLaden(id: String, index: Int, ziel: OutputStream, laenge: (Long?) -> Unit = {})
+
+    /** Audiodatei ab Byte [ab], wie [dateiLaden]. */
+    suspend fun spurLaden(id: String, index: Int, ab: Long, ziel: (Beginn) -> OutputStream)
     suspend fun coverLaden(id: String, ziel: OutputStream)
 }
+
+/**
+ * Beginn einer Übertragung: [ab] = erstes geliefertes Byte (0 = von vorn, auch wenn ein Fortsetzen
+ * verlangt war), [gesamt] = Länge der ganzen Datei (null = unbekannt).
+ */
+data class Beginn(val ab: Long, val gesamt: Long?)
 
 /** Vor dem Laden: auf der Platte ist weniger frei als Buch plus Reserve. */
 class ZuWenigSpeicher(val frei: Long) : Exception("Zu wenig Speicher (frei: ${groesseText(frei)})")
@@ -54,7 +65,8 @@ private const val MELDE_TAKT_MS = 250L
  * Lädt ein Buch nach `<ordner>/<buchId>/` (Layout siehe [DownloadAblage]). Jede Datei entsteht als
  * eigene Teil-Datei `<name>.<zufall>.teil` dieses Laufs (zwei überlappende Läufe nach REPLACE teilen
  * sich nie eine) und wird erst vollständig umbenannt; ist die Länge bekannt, muss sie stimmen.
- * Fertige Seiten und Spuren werden beim Fortsetzen übersprungen.
+ * Fertige Seiten und Spuren werden beim Fortsetzen übersprungen. Grosse Dateien (EPUB, PDF, Spuren)
+ * hinterlassen nach einem Abbruch `<name>.rest`; der nächste Lauf übernimmt ihn und setzt per Range fort.
  */
 class Herunterlader(
     private val quelle: DownloadQuelle,
@@ -100,13 +112,11 @@ class Herunterlader(
 
     /** Eine vorhandene Datei gilt nur als fertig, wenn ihre Grösse zu [erwartet] passt (falls bekannt). */
     private suspend fun dateiLaden(id: String, ziel: File, erwartet: Long?, anteil: suspend (Float) -> Unit) {
-        if (ziel.isFile && (erwartet == null || ziel.length() == erwartet)) return
-        mitBruchteil({ it }, anteil) { zaehler ->
-            speichern(ziel) { aus ->
-                quelle.dateiLaden(id, zaehler.um(aus), zaehler::laenge)
-                zaehler.vollstaendig()
-            }
+        if (ziel.isFile && (erwartet == null || ziel.length() == erwartet)) {
+            restDatei(ziel).delete()
+            return
         }
+        fortsetzbarLaden(ziel, { it }, anteil) { ab, aus -> quelle.dateiLaden(id, ab, aus) }
     }
 
     private suspend fun comicLaden(id: String, buch: File, anteil: suspend (Float) -> Unit) {
@@ -144,12 +154,9 @@ class Herunterlader(
         for ((nr, spur) in inhalt.spuren.withIndex()) {
             val ziel = File(spuren, spurName(spur.index))
             if (!ziel.exists()) {
-                mitBruchteil({ (nr + it) / gesamt }, anteil) { zaehler ->
-                    speichern(ziel) { aus ->
-                        quelle.spurLaden(id, spur.index, zaehler.um(aus), zaehler::laenge)
-                        zaehler.vollstaendig()
-                    }
-                }
+                fortsetzbarLaden(ziel, { (nr + it) / gesamt }, anteil) { ab, aus -> quelle.spurLaden(id, spur.index, ab, aus) }
+            } else {
+                restDatei(ziel).delete()
             }
             anteil((nr + 1).toFloat() / gesamt)
         }
@@ -180,6 +187,51 @@ class Herunterlader(
         }
     }
 
+    private fun restDatei(ziel: File) = File(ziel.parentFile, ziel.name + REST)
+
+    /**
+     * Wie [speichern], aber fortsetzbar: einen liegen gebliebenen `.rest` erst in die eigene Teil-Datei
+     * umbenennen (so bekommt ihn nur ein Lauf) und ab seiner Länge weiterladen. Liefert der Server von
+     * vorn, wird die Teil-Datei geleert. Scheitert der Lauf, wird der Strom geschlossen und das Geladene
+     * wieder zu `.rest` – danach schreibt dieser Lauf nichts mehr hinein.
+     */
+    private suspend fun fortsetzbarLaden(
+        ziel: File,
+        gesamtAnteil: (Float) -> Float,
+        anteil: suspend (Float) -> Unit,
+        laden: suspend (ab: Long, ziel: (Beginn) -> OutputStream) -> Unit,
+    ) {
+        val rest = restDatei(ziel)
+        val teil = File.createTempFile(ziel.name + ".", TEIL, ziel.parentFile)
+        if (rest.isFile) rest.renameTo(teil)
+        var datei: FileOutputStream? = null
+        var gepuffert: OutputStream? = null
+        var fertig = false
+        try {
+            mitBruchteil(gesamtAnteil, anteil) { zaehler ->
+                laden(teil.length()) { beginn ->
+                    zaehler.beginn(beginn)
+                    gepuffert?.close()
+                    val d = FileOutputStream(teil, beginn.ab > 0).also { datei = it }
+                    zaehler.um(d.buffered().also { gepuffert = it })
+                }
+                zaehler.vollstaendig()
+            }
+            val d = datei ?: FileOutputStream(teil, true).also { datei = it }
+            gepuffert?.flush()
+            d.fd.sync()
+            d.close()
+            if (!teil.renameTo(ziel)) throw IOException("Umbenennen nach ${ziel.name} fehlgeschlagen")
+            fertig = true
+        } finally {
+            runCatching { gepuffert?.close() }
+            runCatching { datei?.close() }
+            if (!fertig) {
+                if (teil.length() > 0) teil.renameTo(rest) else teil.delete()
+            }
+        }
+    }
+
     /** Zählt geschriebene Bytes einer Datei mit bekannter Länge. */
     private class Zaehler {
         private val geschrieben = AtomicLong(0)
@@ -187,8 +239,10 @@ class Herunterlader(
         @Volatile
         private var gesamt: Long? = null
 
-        fun laenge(l: Long?) {
-            gesamt = l
+        /** Neue Übertragung: zählt ab [Beginn.ab] (schon auf der Platte) bis [Beginn.gesamt]. */
+        fun beginn(b: Beginn) {
+            gesamt = b.gesamt
+            geschrieben.set(b.ab)
         }
 
         fun bruchteil(): Float? {
@@ -226,7 +280,13 @@ class Herunterlader(
     private suspend fun speichern(ziel: File, schreiben: suspend (OutputStream) -> Unit) {
         val teil = File.createTempFile(ziel.name + ".", TEIL, ziel.parentFile)
         try {
-            teil.outputStream().buffered().use { schreiben(it) }
+            FileOutputStream(teil).use { datei ->
+                val aus = datei.buffered()
+                schreiben(aus)
+                aus.flush()
+                // Erst auf die Platte, dann umbenennen: nach einem Absturz ist die fertige Datei nie leer.
+                datei.fd.sync()
+            }
             if (!teil.renameTo(ziel)) throw IOException("Umbenennen nach ${ziel.name} fehlgeschlagen")
         } finally {
             teil.delete()

@@ -37,6 +37,27 @@ private const val TAG = "DogearDownload"
 internal enum class LaufErgebnis { ERFOLG, WIEDERHOLEN, FEHLER }
 
 /**
+ * Vordergrund mit Fortschrittsbalken. Scheitert [setzen] einmal (z. B. Start aus dem Hintergrund
+ * unter Android 12+), lädt der Lauf ohne weiter und versucht es nicht bei jedem Anteil erneut.
+ */
+internal class Vordergrund(
+    private val setzen: suspend (titel: String, anteil: Float) -> Unit,
+    private val protokoll: (Throwable) -> Unit,
+) {
+    private var moeglich = true
+
+    suspend operator fun invoke(titel: String, anteil: Float) {
+        if (!moeglich) return
+        try {
+            setzen(titel, anteil)
+        } catch (e: IllegalStateException) {
+            moeglich = false
+            protokoll(e)
+        }
+    }
+}
+
+/**
  * Ein Lauf des [DownloadWorker] ohne Android-Teile: Zustand in der Zeile pflegen, [laden] aufrufen,
  * Fehler in Meldungen übersetzen. [wurzel] = Ordner aller Downloads.
  */
@@ -146,7 +167,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             wurzel = ablage.ordner,
             frei = ablage::frei,
             uhr = SystemClock::elapsedRealtime,
-            vordergrund = ::vordergrund,
+            vordergrund = Vordergrund({ titel, anteil -> setForeground(foregroundInfo(titel, anteil)) }) {
+                Log.w(TAG, "Vordergrund nicht möglich, lade ohne", it)
+            }::invoke,
             laden = herunterlader::laden,
             protokoll = { text, e -> Log.w(TAG, text, e) },
         )
@@ -154,15 +177,6 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             LaufErgebnis.ERFOLG -> Result.success()
             LaufErgebnis.WIEDERHOLEN -> Result.retry()
             LaufErgebnis.FEHLER -> Result.failure()
-        }
-    }
-
-    /** Vordergrund mit Fortschrittsbalken; scheitert das (z. B. Start aus dem Hintergrund), lädt er trotzdem. */
-    private suspend fun vordergrund(titel: String, anteil: Float) {
-        try {
-            setForeground(foregroundInfo(titel, anteil))
-        } catch (e: IllegalStateException) {
-            Log.w(TAG, "Vordergrund nicht möglich", e)
         }
     }
 

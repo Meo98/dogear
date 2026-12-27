@@ -16,6 +16,7 @@ import app.dogear.shared.Fortschritt
 import app.dogear.shared.FortschrittSetzen
 import app.dogear.shared.HoerbuchInhalt
 import app.dogear.app.daten.sync.FortschrittServer
+import app.dogear.app.offline.Beginn
 import app.dogear.app.offline.DownloadQuelle
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
@@ -112,44 +113,74 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
         "${serverUrl()}/api/buch/$id/comic/seite/$index?groesse=$groesse"
 
     /**
-     * Lädt die Buchdatei gestreamt nach [ziel] (nicht ganz in den Speicher); [laenge] erfährt
-     * die `Content-Length` (null, wenn der Server keine nennt).
+     * Lädt die Buchdatei gestreamt (nicht ganz in den Speicher). [ab] > 0 setzt per HTTP-Range fort;
+     * [ziel] erfährt, ab welchem Byte der Server wirklich liefert, und gibt den Strom dafür zurück.
      */
-    override suspend fun dateiLaden(id: String, ziel: OutputStream, laenge: (Long?) -> Unit) =
-        streamen("/api/buch/$id/datei", ziel, laenge)
+    override suspend fun dateiLaden(id: String, ab: Long, ziel: (Beginn) -> OutputStream) =
+        streamen("/api/buch/$id/datei", ab, ziel)
 
     /** Comic-Seite Nr. [index] in voller Grösse. */
     override suspend fun seiteLaden(id: String, index: Int, ziel: OutputStream) =
-        streamen("/api/buch/$id/comic/seite/$index?groesse=gross", ziel) {}
+        streamen("/api/buch/$id/comic/seite/$index?groesse=gross", 0) { ziel }
 
-    /** Audiodatei Nr. [index] eines Hörbuchs. */
-    override suspend fun spurLaden(id: String, index: Int, ziel: OutputStream, laenge: (Long?) -> Unit) =
-        streamen("/api/buch/$id/spur/$index", ziel, laenge)
+    /** Audiodatei Nr. [index] eines Hörbuchs; [ab] wie bei [dateiLaden]. */
+    override suspend fun spurLaden(id: String, index: Int, ab: Long, ziel: (Beginn) -> OutputStream) =
+        streamen("/api/buch/$id/spur/$index", ab, ziel)
 
-    override suspend fun coverLaden(id: String, ziel: OutputStream) = streamen("/api/buch/$id/cover", ziel) {}
+    override suspend fun coverLaden(id: String, ziel: OutputStream) = streamen("/api/buch/$id/cover", 0) { ziel }
 
     /**
      * Gemeinsamer Streaming-Weg aller Ladefunktionen. 401 beendet die Sitzung wie bei jeder anderen
-     * Anfrage. Ein Schreibfehler am [ziel] (z. B. volle Platte) bleibt eine [IOException] und wird
-     * nicht zu [ApiFehler.NichtErreichbar].
+     * Anfrage. Ein Schreibfehler am Ziel (z. B. volle Platte) bleibt eine [IOException] und wird
+     * nicht zu [ApiFehler.NichtErreichbar]. Passt die Antwort auf ein Fortsetzen nicht (416, falscher
+     * Bereich), wird einmal ohne Range von vorn geladen.
      */
-    private suspend fun streamen(pfad: String, ziel: OutputStream, laenge: (Long?) -> Unit) {
+    private suspend fun streamen(pfad: String, ab: Long, ziel: (Beginn) -> OutputStream) {
         val z = zustand()
         val url = basis(z.serverUrl) + pfad
-        val geschuetzt = ZielStrom(ziel)
+        var vonVorn = false
         try {
             aufruf {
-                http.prepareGet(url) { header(HttpHeaders.Authorization, "Bearer ${z.token}") }.execute { antwort ->
+                http.prepareGet(url) {
+                    header(HttpHeaders.Authorization, "Bearer ${z.token}")
+                    if (ab > 0) header(HttpHeaders.Range, "bytes=$ab-")
+                }.execute { antwort ->
                     abgelaufenPruefen(antwort)
+                    if (ab > 0 && antwort.status == HttpStatusCode.RequestedRangeNotSatisfiable) {
+                        vonVorn = true
+                        return@execute antwort
+                    }
                     pruefen(antwort)
-                    laenge(antwort.contentLength())
-                    antwort.bodyAsChannel().copyTo(geschuetzt)
+                    val beginn = beginn(antwort, ab)
+                    if (beginn == null) {
+                        vonVorn = true
+                        return@execute antwort
+                    }
+                    antwort.bodyAsChannel().copyTo(ZielStrom(ziel(beginn)))
                     antwort
                 }
             }
         } catch (e: ZielFehler) {
             throw e.ursache
         }
+        if (vonVorn) streamen(pfad, 0, ziel)
+    }
+
+    /**
+     * Wo die Antwort beginnt: 200 = von vorn; 206 nur, wenn `Content-Range` genau bei [ab] beginnt,
+     * bis zum Ende reicht und zur `Content-Length` passt. Sonst null (von vorn laden).
+     */
+    private fun beginn(antwort: HttpResponse, ab: Long): Beginn? {
+        val laenge = antwort.contentLength()
+        if (antwort.status != HttpStatusCode.PartialContent) return Beginn(0, laenge)
+        val treffer = BEREICH.matchEntire(antwort.headers[HttpHeaders.ContentRange]?.trim() ?: "") ?: return null
+        val start = treffer.groupValues[1].toLong()
+        val ende = treffer.groupValues[2].toLong()
+        val gesamt = treffer.groupValues[3].toLongOrNull()
+        if (start != ab || ende < start) return null
+        if (laenge != null && laenge != ende - start + 1) return null
+        if (gesamt != null && ende != gesamt - 1) return null
+        return Beginn(ab, gesamt ?: (ende + 1))
     }
 
     /** Verpackt Schreibfehler, damit [aufruf] sie nicht als Netzfehler deutet. */
@@ -210,6 +241,9 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
     }
 
     private companion object {
+        /** `Content-Range: bytes <start>-<ende>/<gesamt|*>` */
+        val BEREICH = Regex("^bytes (\\d+)-(\\d+)/(\\d+|\\*)$")
+
         val ADRESSE = Regex("^https?://[^/\\s]+(/\\S*)?$", RegexOption.IGNORE_CASE)
 
         /** Zeitlimit für Release-Suchen (OkHttp-Vorgabe wären 10 s). */

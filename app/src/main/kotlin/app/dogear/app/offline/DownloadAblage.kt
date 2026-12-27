@@ -40,6 +40,9 @@ internal const val SEITEN = "seiten"
 internal const val SPUREN = "spuren"
 internal const val TEIL = ".teil"
 
+/** Geladener Anfang einer abgebrochenen grossen Datei; der nächste Lauf setzt dort fort. */
+internal const val REST = ".rest"
+
 internal fun seitenName(index: Int) = "$index.jpg"
 internal fun spurName(index: Int) = "$index.audio"
 

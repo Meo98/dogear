@@ -62,7 +62,7 @@ class Publikationen(context: Context, private val api: ServerApi, private val do
             val temp = File(ordner, "${ziel.name}.teil")
             try {
                 // Über ServerApi: 401 meldet ab wie überall sonst.
-                temp.outputStream().use { aus -> api.dateiLaden(buchId, aus) }
+                temp.outputStream().use { aus -> api.dateiLaden(buchId, 0) { aus } }
                 if (!temp.renameTo(ziel)) throw ApiFehler.Server("Buch konnte nicht gespeichert werden")
             } catch (e: IOException) {
                 throw ApiFehler.NichtErreichbar

@@ -1,5 +1,6 @@
 package app.dogear.app.daten
 
+import app.dogear.app.offline.Beginn
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -80,7 +81,7 @@ class ServerApiTest {
         val engine = MockEngine { respond("", HttpStatusCode.Unauthorized) }
         val api = ServerApi(neuerHttpClient(engine), s)
 
-        assertFailsWith<ApiFehler.AnmeldungAbgelaufen> { api.dateiLaden("b1", java.io.ByteArrayOutputStream()) }
+        assertFailsWith<ApiFehler.AnmeldungAbgelaufen> { api.dateiLaden("b1", 0) { java.io.ByteArrayOutputStream() } }
         assertNull(s.zustand.first())
     }
 
@@ -98,7 +99,7 @@ class ServerApiTest {
         val api = ServerApi(neuerHttpClient(engine), s)
         val aus = java.io.ByteArrayOutputStream()
 
-        api.dateiLaden("b1", aus)
+        api.dateiLaden("b1", 0) { aus }
         assertEquals("EPUBDATEN", aus.toString(Charsets.UTF_8.name()))
         assertEquals("Bearer TOKEN", auth)
         assertEquals("https://x.test/api/buch/b1/datei", url)
@@ -123,7 +124,7 @@ class ServerApiTest {
         for (status in listOf(HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, HttpStatusCode.GatewayTimeout)) {
             val api = ServerApi(neuerHttpClient(MockEngine { respond("", status) }), s)
             assertFailsWith<ApiFehler.NichtErreichbar>("$status") { api.weiter() }
-            assertFailsWith<ApiFehler.NichtErreichbar>("$status") { api.dateiLaden("b1", java.io.ByteArrayOutputStream()) }
+            assertFailsWith<ApiFehler.NichtErreichbar>("$status") { api.dateiLaden("b1", 0) { java.io.ByteArrayOutputStream() } }
         }
         // 500 bleibt ein Server-Fehler.
         val api = ServerApi(neuerHttpClient(MockEngine { respond("", HttpStatusCode.InternalServerError) }), s)
@@ -257,7 +258,7 @@ class ServerApiTest {
         val aus = java.io.ByteArrayOutputStream()
         var laenge: Long? = null
 
-        api.spurLaden("b1", 2, aus) { laenge = it }
+        api.spurLaden("b1", 2, 0) { laenge = it.gesamt; aus }
         assertEquals("https://x.test/api/buch/b1/spur/2", url)
         assertEquals(10L, laenge)
         assertEquals("AUDIODATEN", aus.toString(Charsets.UTF_8.name()))
@@ -267,9 +268,9 @@ class ServerApiTest {
     fun ladenMit401MeldetAb() = runBlocking {
         for (laden in listOf<suspend (ServerApi) -> Unit>(
             { it.seiteLaden("b1", 0, java.io.ByteArrayOutputStream()) },
-            { it.spurLaden("b1", 0, java.io.ByteArrayOutputStream()) },
+            { it.spurLaden("b1", 0, 0) { java.io.ByteArrayOutputStream() } },
             { it.coverLaden("b1", java.io.ByteArrayOutputStream()) },
-            { it.dateiLaden("b1", java.io.ByteArrayOutputStream()) },
+            { it.dateiLaden("b1", 0) { java.io.ByteArrayOutputStream() } },
         )) {
             val s = sitzung()
             s.speichern("https://x.test", "TOKEN", "leser")
@@ -289,7 +290,69 @@ class ServerApiTest {
             override fun write(b: ByteArray, off: Int, len: Int) = throw java.io.IOException("No space left on device")
         }
         // Volle Platte ist kein Netzfehler: die IOException kommt unverändert an.
-        val e = assertFailsWith<java.io.IOException> { api.dateiLaden("b1", voll) }
+        val e = assertFailsWith<java.io.IOException> { api.dateiLaden("b1", 0) { voll } }
         assertEquals("No space left on device", e.message)
+    }
+
+    private suspend fun rangeApi(antwort: io.ktor.client.engine.mock.MockRequestHandleScope.(io.ktor.client.request.HttpRequestData) -> io.ktor.client.request.HttpResponseData): Pair<ServerApi, MutableList<String?>> {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val ranges = mutableListOf<String?>()
+        val engine = MockEngine { req ->
+            ranges += req.headers[HttpHeaders.Range]
+            antwort(req)
+        }
+        return ServerApi(neuerHttpClient(engine), s) to ranges
+    }
+
+    @Test
+    fun `fortsetzen mit 206 liefert nur den rest`() = runBlocking {
+        val (api, ranges) = rangeApi {
+            respond(
+                "DATEN", HttpStatusCode.PartialContent,
+                headersOf(HttpHeaders.ContentRange to listOf("bytes 5-9/10"), HttpHeaders.ContentLength to listOf("5")),
+            )
+        }
+        val aus = java.io.ByteArrayOutputStream()
+        var beginn: Beginn? = null
+        api.dateiLaden("b1", 5) { beginn = it; aus }
+        assertEquals(listOf<String?>("bytes=5-"), ranges)
+        assertEquals(Beginn(5, 10), beginn)
+        assertEquals("DATEN", aus.toString(Charsets.UTF_8.name()))
+    }
+
+    @Test
+    fun `fortsetzen mit 200 beginnt von vorn`() = runBlocking {
+        val (api, ranges) = rangeApi { respond("GANZEDATEI", HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, "10")) }
+        var beginn: Beginn? = null
+        api.spurLaden("b1", 0, 5) { beginn = it; java.io.ByteArrayOutputStream() }
+        assertEquals(listOf<String?>("bytes=5-"), ranges)
+        assertEquals(Beginn(0, 10), beginn)
+    }
+
+    @Test
+    fun `206 mit falschem bereich oder 416 laedt ohne range neu`() = runBlocking {
+        for (erste in listOf<io.ktor.client.engine.mock.MockRequestHandleScope.() -> io.ktor.client.request.HttpResponseData>(
+            { respond("X", HttpStatusCode.PartialContent, headersOf(HttpHeaders.ContentRange, "bytes 0-0/10")) },
+            { respond("X", HttpStatusCode.PartialContent, headersOf(HttpHeaders.ContentRange to listOf("bytes 5-9/10"), HttpHeaders.ContentLength to listOf("3"))) },
+            { respond("", HttpStatusCode.RequestedRangeNotSatisfiable) },
+        )) {
+            val (api, ranges) = rangeApi { req ->
+                if (req.headers[HttpHeaders.Range] != null) erste() else respond("GANZEDATEI", HttpStatusCode.OK, headersOf(HttpHeaders.ContentLength, "10"))
+            }
+            val aus = java.io.ByteArrayOutputStream()
+            var beginn: Beginn? = null
+            api.dateiLaden("b1", 5) { beginn = it; aus }
+            assertEquals(listOf<String?>("bytes=5-", null), ranges)
+            assertEquals(Beginn(0, 10), beginn)
+            assertEquals("GANZEDATEI", aus.toString(Charsets.UTF_8.name()))
+        }
+    }
+
+    @Test
+    fun `ohne fortsetzen kein range`() = runBlocking {
+        val (api, ranges) = rangeApi { respond("GANZ", HttpStatusCode.OK) }
+        api.dateiLaden("b1", 0) { java.io.ByteArrayOutputStream() }
+        assertEquals(listOf<String?>(null), ranges)
     }
 }

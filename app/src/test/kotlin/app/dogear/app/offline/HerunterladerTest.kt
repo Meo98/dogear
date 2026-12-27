@@ -35,6 +35,15 @@ private class FakeQuelle(private val seitenZahl: Int = 8, private val spurenZahl
 
     /** Wirft beim Laden dieser Seite. */
     var seiteWirftBei: Int? = null
+
+    /** Ordner der fertigen Seiten (für [seiteWirftBei]). */
+    var seitenOrdner: File? = null
+
+    /** Seiten 0..[index]-1 fertig? Dispatchers.IO startet die Seiten nicht zwingend der Reihe nach. */
+    private fun seitenDavorFertig(index: Int): Boolean {
+        val ordner = seitenOrdner ?: return seiten.size >= index
+        return (0 until index).all { File(ordner, "$it.jpg").exists() }
+    }
     var coverWirft: Exception? = null
     var fortschrittStand: Fortschritt? = Fortschritt("b1", 0.25, "loc", false, 7)
 
@@ -60,26 +69,47 @@ private class FakeQuelle(private val seitenZahl: Int = 8, private val spurenZahl
     var dateiSperre: CompletableDeferred<Unit>? = null
     val dateiBegonnen = CompletableDeferred<Unit>()
 
-    override suspend fun dateiLaden(id: String, ziel: OutputStream, laenge: (Long?) -> Unit) {
+    /** Gesetzt: nach so vielen Bytes reisst die Verbindung ab (NichtErreichbar). */
+    var reisstNach: Int? = null
+
+    /** false: der Server kennt kein Range und liefert immer die ganze Datei (200). */
+    var rangeGeht = true
+
+    /** Verlangte Startbytes jeder Ladung. */
+    val dateiAb = mutableListOf<Long>()
+
+    override suspend fun dateiLaden(id: String, ab: Long, ziel: (Beginn) -> OutputStream) {
         dateiLadungen++
-        val daten = (dateiInhalt ?: "BUCH-$id").toByteArray()
-        laenge(gemeldeteLaenge ?: daten.size.toLong())
+        dateiAb += ab
+        liefern((dateiInhalt ?: "BUCH-$id").toByteArray(), ab, ziel)
+    }
+
+    private suspend fun liefern(daten: ByteArray, ab: Long, ziel: (Beginn) -> OutputStream) {
+        val start = if (rangeGeht) ab.toInt() else 0
+        val aus = ziel(Beginn(start.toLong(), gemeldeteLaenge ?: daten.size.toLong()))
+        val rest = daten.copyOfRange(start, daten.size)
+        reisstNach?.let { n ->
+            aus.write(rest, 0, n)
+            aus.flush()
+            throw ApiFehler.NichtErreichbar
+        }
         val sperre = dateiSperre
         if (sperre != null) {
-            ziel.write(daten, 0, 2)
-            ziel.flush()
+            aus.write(rest, 0, 2)
+            aus.flush()
             dateiBegonnen.complete(Unit)
             sperre.await()
-            ziel.write(daten, 2, daten.size - 2)
+            aus.write(rest, 2, rest.size - 2)
         } else {
-            ziel.write(daten)
+            aus.write(rest)
         }
     }
 
     override suspend fun seiteLaden(id: String, index: Int, ziel: OutputStream) {
         if (index == seiteWirftBei) {
-            // Erst wenn die Seiten davor fertig sind (es laden zwei gleichzeitig), damit der Test nicht vom Takt abhängt.
-            while (seiten.size < index) delay(1)
+            // Erst wenn die Seiten davor fertig auf der Platte sind (es laden zwei gleichzeitig, das Umbenennen
+            // kommt erst nach dem Laden), damit der Test nicht vom Takt abhängt.
+            while (!seitenDavorFertig(index)) delay(1)
             // Halb geschrieben, dann reisst das Netz.
             ziel.write("halb".toByteArray())
             throw ApiFehler.NichtErreichbar
@@ -88,11 +118,12 @@ private class FakeQuelle(private val seitenZahl: Int = 8, private val spurenZahl
         ziel.write("SEITE-$index".toByteArray())
     }
 
-    override suspend fun spurLaden(id: String, index: Int, ziel: OutputStream, laenge: (Long?) -> Unit) {
+    val spurAb = mutableListOf<Long>()
+
+    override suspend fun spurLaden(id: String, index: Int, ab: Long, ziel: (Beginn) -> OutputStream) {
         spuren += index
-        val daten = "SPUR-$index".toByteArray()
-        laenge(daten.size.toLong())
-        ziel.write(daten)
+        spurAb += ab
+        liefern("SPUR-$index".toByteArray(), ab, ziel)
     }
 
     override suspend fun coverLaden(id: String, ziel: OutputStream) {
@@ -157,7 +188,7 @@ class HerunterladerTest {
 
     @Test
     fun abbruchLaesstKeineHalbenDateien() = runTest {
-        val q = FakeQuelle(seitenZahl = 8).apply { seiteWirftBei = 3 }
+        val q = FakeQuelle(seitenZahl = 8).apply { seiteWirftBei = 3; seitenOrdner = File(ordner(), "seiten") }
         assertFailsWith<ApiFehler.NichtErreichbar> { herunterlader(q).laden(detail(BuchFormat.CBZ)) {} }
         assertTrue(teilDateien().isEmpty())
         assertFalse(File(ordner(), "seiten/3.jpg").exists())
@@ -247,5 +278,43 @@ class HerunterladerTest {
         // Passt die Grösse, wird nicht neu geladen.
         herunterlader(q).laden(detail(BuchFormat.EPUB, groesse = "BUCH-b1".length.toLong())) {}
         assertEquals(1, q.dateiLadungen)
+    }
+
+    @Test
+    fun abgerissenerDownloadWirdFortgesetzt() = runTest {
+        val q = FakeQuelle().apply { dateiInhalt = "0123456789"; reisstNach = 4 }
+        assertFailsWith<ApiFehler.NichtErreichbar> { herunterlader(q).laden(detail(BuchFormat.EPUB, groesse = 10)) {} }
+        assertFalse(File(ordner(), "buch.epub").exists())
+        assertTrue(teilDateien().isEmpty())
+        assertEquals("0123", File(ordner(), "buch.epub.rest").readText())
+        q.reisstNach = null
+        herunterlader(q).laden(detail(BuchFormat.EPUB, groesse = 10)) {}
+        assertEquals(listOf(0L, 4L), q.dateiAb)
+        assertEquals("0123456789", File(ordner(), "buch.epub").readText())
+        assertFalse(File(ordner(), "buch.epub.rest").exists())
+        assertTrue(teilDateien().isEmpty())
+    }
+
+    @Test
+    fun ohneRangeBeginntFortsetzenVonVorn() = runTest {
+        ordner().mkdirs()
+        File(ordner(), "buch.epub.rest").writeText("XXXX")
+        val q = FakeQuelle().apply { dateiInhalt = "0123456789"; rangeGeht = false }
+        herunterlader(q).laden(detail(BuchFormat.EPUB, groesse = 10)) {}
+        assertEquals(listOf(4L), q.dateiAb)
+        assertEquals("0123456789", File(ordner(), "buch.epub").readText())
+        assertFalse(File(ordner(), "buch.epub.rest").exists())
+    }
+
+    @Test
+    fun abgerisseneSpurWirdFortgesetzt() = runTest {
+        val q = FakeQuelle(spurenZahl = 1).apply { reisstNach = 2 }
+        assertFailsWith<ApiFehler.NichtErreichbar> { herunterlader(q).laden(detail(BuchFormat.HOERBUCH)) {} }
+        assertEquals("SP", File(ordner(), "spuren/0.audio.rest").readText())
+        q.reisstNach = null
+        herunterlader(q).laden(detail(BuchFormat.HOERBUCH)) {}
+        assertEquals(listOf(0L, 2L), q.spurAb)
+        assertEquals("SPUR-0", File(ordner(), "spuren/0.audio").readText())
+        assertFalse(File(ordner(), "spuren/0.audio.rest").exists())
     }
 }
