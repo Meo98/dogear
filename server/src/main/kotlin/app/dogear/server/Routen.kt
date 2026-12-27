@@ -8,6 +8,7 @@ import app.dogear.server.anfrage.AnfrageDb
 import app.dogear.server.anfrage.normalisiert
 import app.dogear.server.anfrage.schonVorhanden
 import app.dogear.server.quelle.COVER_ID
+import app.dogear.server.quelle.KeinPassendesAngebot
 import app.dogear.server.quelle.ShelfmarkClient
 import app.dogear.server.quelle.ShelfmarkFehler
 import app.dogear.server.quelle.gueltigeQuelleId
@@ -261,8 +262,12 @@ fun Application.dogear(
                         return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige quelleId"))
                     }
                     val ich = ichCache.von(token)
-                    val auswahl = shelfmark.waehlen(a.quelleId, a.art, a.angebotId)
-                        ?: return@post call.respond(HttpStatusCode.NotFound, Fehler("Kein passendes Angebot gefunden"))
+                    val auswahl = try {
+                        shelfmark.waehlen(a.quelleId, a.art, a.angebotId)
+                    } catch (e: KeinPassendesAngebot) {
+                        // Nur Releases anderer Bücher (gleiche Wörter im Titel): der Nutzer wählt selbst.
+                        return@post call.respond(HttpStatusCode.Conflict, Fehler(KEINE_PASSENDE_VERSION))
+                    } ?: return@post call.respond(HttpStatusCode.NotFound, Fehler("Kein passendes Angebot gefunden"))
                     // Schon offen angefordert (Doppeltipp, Wiederholung nach Zeitüberschreitung): dieselbe Anfrage.
                     withContext(Dispatchers.IO) { anfragen.offeneMitAufgabe(ich.id, auswahl.aufgabeId) }
                         ?.let { return@post call.respond(it) }
@@ -413,6 +418,7 @@ private fun ApplicationCall.token(): String? =
         ?.substring(7)?.trim()?.takeIf { it.isNotEmpty() }
 
 private const val NICHT_WIEDERHOLBAR = "Dieser Download lässt sich nicht wiederholen"
+private const val KEINE_PASSENDE_VERSION = "Keine passende Version gefunden – bitte «Andere Version» wählen"
 
 private suspend fun ApplicationCall.anfragenWeg() =
     respond(HttpStatusCode.ServiceUnavailable, Fehler(ANFRAGEN_WEG))

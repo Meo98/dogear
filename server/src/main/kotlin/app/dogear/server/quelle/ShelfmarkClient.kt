@@ -72,6 +72,8 @@ class Auswahl internal constructor(
     val aufgabeId: String,
     internal val buch: SmBuch?,
     internal val roh: JsonObject,
+    /** `extra.author` des Releases, für [passtZumBuch]. */
+    internal val releaseAutor: String? = null,
 )
 
 /**
@@ -177,8 +179,10 @@ class ShelfmarkClient(
         releases(quelleId, art).liste.map { it.angebot }
 
     /**
-     * Wählt das gewünschte (undurchsichtige [angebotId]) oder nach [bestesAngebot] beste Angebot.
-     * Nimmt die gemerkten Releases; nur ohne Treffer dort wird neu gesucht. null = kein passendes Angebot.
+     * Wählt das gewünschte (undurchsichtige [angebotId]) Angebot ungefiltert, sonst unter den zum Buch
+     * passenden Releases ([passtZumBuch]) das nach [bestesAngebot] beste. Nimmt die gemerkten Releases;
+     * nur ohne Angebot der Art dort wird neu gesucht. null = kein Angebot (der Art bzw. mit [angebotId]);
+     * [KeinPassendesAngebot] = Angebote da, aber keines passt sicher zum Buch.
      */
     suspend fun waehlen(quelleId: String, art: Art, angebotId: String?): Auswahl? {
         gemerkte(quelleId, art)?.let { r -> auswahl(r, art, angebotId)?.let { return it } }
@@ -217,7 +221,7 @@ class ShelfmarkClient(
         return Bestellung(aufgabeId = auswahl.aufgabeId, titel = titel, autoren = autoren)
     }
 
-    /** [waehlen] und [bestellen] in einem; null = kein passendes Angebot. */
+    /** [waehlen] und [bestellen] in einem; null bzw. [KeinPassendesAngebot] wie bei [waehlen]. */
     suspend fun herunterladen(quelleId: String, art: Art, angebotId: String?): Bestellung? =
         waehlen(quelleId, art, angebotId)?.let { bestellen(it) }
 
@@ -252,12 +256,18 @@ class ShelfmarkClient(
         }
     }
 
-    private fun auswahl(r: Releases, art: Art, angebotId: String?): Auswahl? =
-        if (angebotId != null) {
-            r.liste.firstOrNull { it.angebot.angebotId == angebotId }
-        } else {
-            bestesAngebot(r.liste.map { it.angebot }, art)?.let { b -> r.liste.first { it.angebot === b } }
+    private fun auswahl(r: Releases, art: Art, angebotId: String?): Auswahl? {
+        // Bewusst gewählt: nicht filtern.
+        if (angebotId != null) return r.liste.firstOrNull { it.angebot.angebotId == angebotId }
+        val vonArt = r.liste.filter { it.angebot.art == art }
+        if (vonArt.isEmpty()) return null
+        val passend = vonArt.filter { a ->
+            val buch = a.buch ?: return@filter false // ohne Buchdaten nicht prüfbar: nicht automatisch
+            passtZumBuch(a.angebot.titel, a.releaseAutor, buch.title, buch.authors)
         }
+        val b = bestesAngebot(passend.map { it.angebot }, art) ?: throw KeinPassendesAngebot()
+        return passend.first { it.angebot === b }
+    }
 
     private fun schluessel(quelleId: String, art: Art) = "$quelleId|${art.name}"
 
@@ -301,7 +311,7 @@ class ShelfmarkClient(
                     art = if (r.content_type?.lowercase() == "audiobook") Art.HOERBUCH else Art.BUCH,
                     titel = r.title,
                 )
-                Auswahl(angebot, r.source_id, antwort.book, roh)
+                Auswahl(angebot, r.source_id, antwort.book, roh, r.extra.author)
             }
         return Releases(liste, uhr()).also { merken(quelleId, art, it) }
     }

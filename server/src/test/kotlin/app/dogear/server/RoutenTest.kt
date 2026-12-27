@@ -518,6 +518,29 @@ class RoutenTest {
     }
 
     @Test
+    fun anfordernOhnePassendeVersionLaedtNichts() {
+        // Live-Fall: zu «Jede_ Frau» (Lavoyer) nur Releases fremder Bücher wie «Wie Sie jede Frau Rumkriegen».
+        val db = neueDb()
+        val aufrufe = mutableMapOf<String, Int>()
+        val shelfmark: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { req ->
+            aufrufe.merge(req.url.encodedPath, 1, Int::plus)
+            when (req.url.encodedPath) {
+                "/api/releases" -> respond(shelfmarkFixture("angebote-lavoyer-live.json"), HttpStatusCode.OK, json)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+        mitAbs(absMitVerwandlung, shelfmark = shelfmark, db = db) {
+            val r = anfordern("""{"quelleId":"hardcover:1912990","art":"BUCH"}""")
+            assertEquals(HttpStatusCode.Conflict, r.status)
+            val f = DogearJson.decodeFromString(app.dogear.shared.Fehler.serializer(), r.bodyAsText())
+            assertEquals("Keine passende Version gefunden – bitte «Andere Version» wählen", f.meldung)
+            assertEquals(null, aufrufe["/api/releases/download"])
+            assertEquals(1, aufrufe["/api/releases"])
+            assertEquals(0, db.fuerBenutzer("usr_test0001").size)
+        }
+    }
+
+    @Test
     fun anfordernTrotzdemUmgehtDieWarnung() {
         val db = neueDb()
         val aufrufe = mutableMapOf<String, Int>()

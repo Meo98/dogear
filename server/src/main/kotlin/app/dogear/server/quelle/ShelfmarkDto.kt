@@ -55,7 +55,11 @@ data class SmRelease(
 )
 
 @Serializable
-data class SmReleaseExtra(val formats: List<String>? = null)
+data class SmReleaseExtra(
+    val formats: List<String>? = null,
+    /** Autor, wie ihn die Quelle meldet (Prowlarr/Newznab-Attribut, Direktdownload); oft null. */
+    val author: String? = null,
+)
 
 /** `GET /api/activity/snapshot`: `status` = Eimer (queued, downloading, complete, error …) → Aufgaben nach ID. */
 @Serializable
