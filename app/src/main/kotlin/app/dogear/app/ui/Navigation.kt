@@ -37,6 +37,7 @@ import app.dogear.app.bibliothek.BibliothekScreen
 import app.dogear.app.bibliothek.BibliothekViewModel
 import app.dogear.app.detail.DetailScreen
 import app.dogear.app.detail.DetailViewModel
+import app.dogear.app.detail.lesbar
 import app.dogear.app.lesen.comic.ComicReaderScreen
 import app.dogear.app.lesen.comic.ComicReaderViewModel
 import app.dogear.app.lesen.readium.LeseEinstellungenSpeicher
@@ -122,10 +123,7 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung) {
             EigeneViewModels {
                 val vm: DetailViewModel = viewModel(factory = DetailViewModel.Fabrik(api, buch))
                 DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
-                    when (d.kurz.format) {
-                        BuchFormat.CBR, BuchFormat.CBZ, BuchFormat.EPUB, BuchFormat.PDF -> leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
-                        else -> Unit
-                    }
+                    if (lesbar(d.kurz.format)) leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
                 })
             }
         }

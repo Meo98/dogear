@@ -43,6 +43,12 @@ fun dauerText(sekunden: Double): String {
     return if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min"
 }
 
+/** Formate, die einer der Leser öffnen kann. */
+fun lesbar(format: BuchFormat): Boolean = when (format) {
+    BuchFormat.EPUB, BuchFormat.PDF, BuchFormat.CBR, BuchFormat.CBZ -> true
+    BuchFormat.HOERBUCH, BuchFormat.ANDERES -> false
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailScreen(vm: DetailViewModel, api: ServerApi, onZurueck: () -> Unit, onLesen: (BuchDetail) -> Unit) {
@@ -92,10 +98,12 @@ private fun DetailInhalt(d: BuchDetail, api: ServerApi, onLesen: (BuchDetail) ->
         if (hoerbuch) {
             Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) { Text("Anhören") }
             Text("kommt in Teil 2", style = MaterialTheme.typography.bodySmall)
-        } else {
+        } else if (lesbar(k.format)) {
             Button(onClick = { onLesen(d) }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (gelesen) "Weiterlesen" else "Lesen")
             }
+        } else {
+            Text("Format wird noch nicht unterstützt", style = MaterialTheme.typography.bodyMedium)
         }
         d.beschreibung?.takeIf { it.isNotBlank() }?.let { text ->
             Text(
