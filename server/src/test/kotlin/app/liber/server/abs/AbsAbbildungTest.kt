@@ -130,9 +130,9 @@ class AbsAbbildungTest {
     @Test
     fun aufruferLaedtIchNurEinmal() = runTest {
         var aufrufe = 0
-        val a = Aufrufer("TEST-TOKEN") { aufrufe++; Ich("u1", "romeo") }
-        assertEquals(Ich("u1", "romeo"), a.ich())
-        assertEquals(Ich("u1", "romeo"), a.ich())
+        val a = Aufrufer("TEST-TOKEN") { aufrufe++; Ich("u1", "leser1") }
+        assertEquals(Ich("u1", "leser1"), a.ich())
+        assertEquals(Ich("u1", "leser1"), a.ich())
         assertEquals(1, aufrufe)
     }
 }

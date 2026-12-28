@@ -92,7 +92,7 @@ class NativeBibliothekTest {
     private class FakeKonten : Konten {
         override suspend fun anmelden(benutzer: String, passwort: String): AnmeldeAntwort = error("unerwartet")
         override suspend fun ich(token: String): Ich = when (token) {
-            "TEST-TOKEN" -> Ich("u1", "romeo")
+            "TEST-TOKEN" -> Ich("u1", "leser1")
             "LESER" -> Ich("u2", "leser")
             else -> throw AbsFehler(401, "abgelaufen")
         }

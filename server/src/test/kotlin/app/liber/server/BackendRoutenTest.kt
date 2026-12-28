@@ -55,7 +55,7 @@ class BackendRoutenTest {
 
     private class FakeKonten(val anmelden: suspend (String, String) -> AnmeldeAntwort = { _, _ -> error("unerwartet") }) : Konten {
         override suspend fun anmelden(benutzer: String, passwort: String) = anmelden.invoke(benutzer, passwort)
-        override suspend fun ich(token: String) = Ich("u1", "romeo")
+        override suspend fun ich(token: String) = Ich("u1", "leser1")
     }
 
     private class FakeBibliothek(
@@ -119,7 +119,7 @@ class BackendRoutenTest {
     fun anmeldungAbgelehnt401() = mitBackend(konten = FakeKonten(anmelden = { _, _ -> throw AnmeldungAbgelehnt() })) {
         val r = client.post("/api/anmelden") {
             contentType(ContentType.Application.Json)
-            setBody("""{"benutzer":"romeo","passwort":"falsch"}""")
+            setBody("""{"benutzer":"leser1","passwort":"falsch"}""")
         }
         assertEquals(HttpStatusCode.Unauthorized, r.status)
         assertEquals("Benutzername oder Passwort falsch", LiberJson.decodeFromString(Fehler.serializer(), r.bodyAsText()).meldung)

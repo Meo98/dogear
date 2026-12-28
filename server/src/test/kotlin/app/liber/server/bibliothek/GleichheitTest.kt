@@ -101,7 +101,7 @@ class GleichheitTest {
             MockEngine { anfrage ->
                 val json = headersOf(HttpHeaders.ContentType, "application/json")
                 when (anfrage.url.encodedPath) {
-                    "/api/me" -> respond("""{"id":"usr_1","username":"romeo","mediaProgress":[]}""", HttpStatusCode.OK, json)
+                    "/api/me" -> respond("""{"id":"usr_1","username":"leser1","mediaProgress":[]}""", HttpStatusCode.OK, json)
                     "/api/libraries" -> respond(
                         """{"libraries":[{"id":"lib_test","name":"Test","mediaType":"book","folders":[]}]}""",
                         HttpStatusCode.OK, json,
