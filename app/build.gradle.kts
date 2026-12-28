@@ -35,8 +35,8 @@ android {
         applicationId = "app.liber"
         minSdk = 28
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.6.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Vorgabe-Server der Anmeldemaske; kommt aus ~/.gradle/gradle.properties, nicht aus dem Repo.
         // «dogear.server» ist der alte Name (bis 0.6.0) und gilt weiter, wenn «liber.server» fehlt.
