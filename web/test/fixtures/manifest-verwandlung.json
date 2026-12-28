@@ -1,0 +1,372 @@
+{
+  "@context": "https://readium.org/webpub-manifest/context.jsonld",
+  "landmarks": [
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_5",
+      "title": "5"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_6",
+      "title": "6"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_7",
+      "title": "7"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_8",
+      "title": "8"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_9",
+      "title": "9"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_10",
+      "title": "10"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_11",
+      "title": "11"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_12",
+      "title": "12"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_13",
+      "title": "13"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_14",
+      "title": "14"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_15",
+      "title": "15"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_16",
+      "title": "16"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_17",
+      "title": "17"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_18",
+      "title": "18"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_19",
+      "title": "19"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_20",
+      "title": "20"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_21",
+      "title": "21"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_22",
+      "title": "22"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_24",
+      "title": "24"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_25",
+      "title": "25"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_28",
+      "title": "28"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_29",
+      "title": "29"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_30",
+      "title": "30"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_31",
+      "title": "31"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_33",
+      "title": "33"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_34",
+      "title": "34"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_35",
+      "title": "35"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_37",
+      "title": "37"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_38",
+      "title": "38"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_39",
+      "title": "39"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_40",
+      "title": "40"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_41",
+      "title": "41"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_42",
+      "title": "42"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_44",
+      "title": "44"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_45",
+      "title": "45"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_46",
+      "title": "46"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_47",
+      "title": "47"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_48",
+      "title": "48"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_49",
+      "title": "49"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_52",
+      "title": "52"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_53",
+      "title": "53"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_54",
+      "title": "54"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_55",
+      "title": "55"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_56",
+      "title": "56"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_58",
+      "title": "58"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_59",
+      "title": "59"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_60",
+      "title": "60"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_61",
+      "title": "61"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_62",
+      "title": "62"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_63",
+      "title": "63"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_64",
+      "title": "64"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_66",
+      "title": "66"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_67",
+      "title": "67"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_68",
+      "title": "68"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_69",
+      "title": "69"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_70",
+      "title": "70"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_71",
+      "title": "71"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_72",
+      "title": "72"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_74",
+      "title": "74"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#Page_75",
+      "title": "75"
+    }
+  ],
+  "links": [
+    {
+      "href": "~readium/positions.json",
+      "type": "application/vnd.readium.position-list+json"
+    },
+    {
+      "href": "~readium/guided-navigation.json{?ref}",
+      "templated": true,
+      "type": "application/guided-navigation+json"
+    },
+    {
+      "href": "…/webpub/RGllX1ZlcndhbmRsdW5nLmVwdWI/manifest.json",
+      "rel": "self",
+      "type": "application/webpub+json"
+    }
+  ],
+  "metadata": {
+    "accessibility": {
+      "summary": "This publication may not have complete alternative text descriptions.",
+      "accessMode": [
+        "textual"
+      ],
+      "accessModeSufficient": [
+        [
+          "textual",
+          "visual"
+        ]
+      ],
+      "feature": [
+        "readingOrder"
+      ],
+      "hazard": [
+        "none"
+      ]
+    },
+    "author": {
+      "name": "Franz Kafka",
+      "sortAs": "Kafka, Franz"
+    },
+    "conformsTo": "https://readium.org/webpub-manifest/profiles/epub",
+    "http://purl.org/dc/terms/rights": "Public domain in the USA.",
+    "http://purl.org/dc/terms/source": "https://www.gutenberg.org/files/22367/22367-h/22367-h.htm",
+    "http://purl.org/dc/terms/subject": [
+      "Psychological fiction",
+      "Metamorphosis -- Fiction"
+    ],
+    "http://www.idpf.org/2007/opf#version": "3.0",
+    "https://github.com/readium/go-toolkit#version": "v0.16.2",
+    "identifier": "http://www.gutenberg.org/22367",
+    "language": "de",
+    "modified": "2026-11-09T14:37:48Z",
+    "published": "2007-08-21T00:00:00Z",
+    "subject": [
+      "Psychological fiction",
+      "Metamorphosis -- Fiction"
+    ],
+    "title": "Die Verwandlung"
+  },
+  "readingOrder": [
+    {
+      "href": "OEBPS/wrap0000.xhtml",
+      "properties": {
+        "contains": [
+          "svg"
+        ]
+      },
+      "type": "application/xhtml+xml"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml",
+      "type": "application/xhtml+xml"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-1.htm.xhtml",
+      "type": "application/xhtml+xml"
+    }
+  ],
+  "resources": [
+    {
+      "href": "OEBPS/4735715235334408757_title-page.jpg",
+      "rel": "cover",
+      "type": "image/jpeg"
+    },
+    {
+      "href": "OEBPS/pgepub.css",
+      "type": "text/css"
+    },
+    {
+      "href": "OEBPS/0.css",
+      "type": "text/css"
+    },
+    {
+      "href": "OEBPS/1.css",
+      "type": "text/css"
+    },
+    {
+      "href": "OEBPS/toc.xhtml",
+      "rel": "contents",
+      "type": "application/xhtml+xml"
+    },
+    {
+      "href": "OEBPS/toc.ncx",
+      "type": "application/x-dtbncx+xml"
+    }
+  ],
+  "toc": [
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#pgepubid00000",
+      "title": "DIE VERWANDLUNG"
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#pgepubid00001",
+      "title": "I."
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#pgepubid00002",
+      "title": "II."
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-0.htm.xhtml#pgepubid00003",
+      "title": "III."
+    },
+    {
+      "href": "OEBPS/380337140494991823_22367-h-1.htm.xhtml#pg-footer-heading",
+      "title": "THE FULL PROJECT GUTENBERG™ LICENSE"
+    }
+  ]
+}
