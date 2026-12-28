@@ -109,32 +109,47 @@ private fun devIno(p: Path): Pair<Long?, Long?> = try {
 private class Fund(val teile: List<String>, val groesse: Long, val mtime: Long)
 
 /**
+ * Ergebnis eines Ordnerlaufs. [lesbar] ist false, wenn die Wurzel selbst kein lesbarer Ordner ist
+ * (offline, Ruling 13). [vollstaendig] ist false, wenn unterwegs etwas nicht lesbar war (Unterordner
+ * ohne Rechte, Lauf abgebrochen) oder der Teilbaum ungültig ist: Dann fehlen womöglich Kandidaten,
+ * und der Scanner darf daraus nichts als fehlend markieren (E11).
+ */
+data class Ordnerlauf(val kandidaten: List<Kandidat>, val lesbar: Boolean, val vollstaendig: Boolean)
+
+/**
  * Läuft eine Wurzel (oder nur den Teilbaum `teilbaum`, den obersten Eintrag darunter) ab und
  * bestimmt die Item-Grenzen wie ABS 2.38.0 (Ruling 7). Symlinks unter der Wurzel werden nie
  * verfolgt und übersprungen; die Tiefe ist auf [MAX_TIEFE] begrenzt. Eine fehlende oder
  * unlesbare Wurzel ergibt eine leere Liste (die Entscheidung «offline» trifft der Scanner).
  */
-fun ordnerLaufen(wurzel: Wurzel, teilbaum: String? = null): List<Kandidat> {
-    if (teilbaum != null && !gueltigerTeilbaum(teilbaum)) return emptyList()
+fun ordnerLaufen(wurzel: Wurzel, teilbaum: String? = null): List<Kandidat> = ordnerLauf(wurzel, teilbaum).kandidaten
+
+/** Wie [ordnerLaufen], meldet aber zusätzlich, ob die Wurzel lesbar und der Lauf vollständig war. */
+fun ordnerLauf(wurzel: Wurzel, teilbaum: String? = null): Ordnerlauf {
+    if (teilbaum != null && !gueltigerTeilbaum(teilbaum)) return Ordnerlauf(emptyList(), lesbar = true, vollstaendig = false)
     val echt = try {
         wurzel.pfad.toRealPath()
     } catch (e: IOException) {
         log.warn("Wurzel {} nicht lesbar: {}", wurzel.pfad, e.message)
-        return emptyList()
+        return Ordnerlauf(emptyList(), lesbar = false, vollstaendig = false)
     }
-    if (!Files.isDirectory(echt, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+    if (!Files.isDirectory(echt, LinkOption.NOFOLLOW_LINKS) || !Files.isReadable(echt)) {
+        return Ordnerlauf(emptyList(), lesbar = false, vollstaendig = false)
+    }
 
     val funde = mutableListOf<Fund>()
     val start = if (teilbaum == null) echt else echt.resolve(teilbaum)
-    if (teilbaum != null && !Files.exists(start, LinkOption.NOFOLLOW_LINKS)) return emptyList()
+    // Ein verschwundener Teilbaum ist vollständig gelaufen: Seine Bücher fehlen wirklich.
+    if (teilbaum != null && !Files.exists(start, LinkOption.NOFOLLOW_LINKS)) return Ordnerlauf(emptyList(), lesbar = true, vollstaendig = true)
     val tiefe = if (teilbaum == null) MAX_TIEFE else MAX_TIEFE - 1
+    val sammler = Sammler(echt, funde)
     try {
-        Files.walkFileTree(start, emptySet<FileVisitOption>(), tiefe, Sammler(echt, funde))
+        Files.walkFileTree(start, emptySet<FileVisitOption>(), tiefe, sammler)
     } catch (e: IOException) {
         log.warn("Ordnerlauf in {} abgebrochen: {}", start, e.message)
-        return emptyList()
+        return Ordnerlauf(emptyList(), lesbar = true, vollstaendig = false)
     }
-    return gruppieren(wurzel, echt, funde)
+    return Ordnerlauf(gruppieren(wurzel, echt, funde), lesbar = true, vollstaendig = !sammler.fehler)
 }
 
 private fun gueltigerTeilbaum(t: String): Boolean =
@@ -142,6 +157,10 @@ private fun gueltigerTeilbaum(t: String): Boolean =
 
 /** Sammelt reguläre Dateien; übergeht temporäre Namen, Symlinks und Ordner mit `.ignore`. */
 private class Sammler(private val echt: Path, private val funde: MutableList<Fund>) : SimpleFileVisitor<Path>() {
+    /** Ob ein Eintrag nicht lesbar war; dann ist der Lauf unvollständig. */
+    var fehler = false
+        private set
+
     override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
         if (dir == echt) return FileVisitResult.CONTINUE
         if (attrs.isSymbolicLink) return FileVisitResult.SKIP_SUBTREE
@@ -169,6 +188,7 @@ private class Sammler(private val echt: Path, private val funde: MutableList<Fun
 
     override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
         log.warn("Nicht lesbar, übergangen: {} ({})", file, exc.message)
+        fehler = true
         return FileVisitResult.CONTINUE
     }
 }

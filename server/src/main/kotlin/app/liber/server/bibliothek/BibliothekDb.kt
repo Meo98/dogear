@@ -49,6 +49,15 @@ data class KapitelZeile(val idx: Int, val start: Double, val ende: Double, val t
 
 data class IgnoriertEintrag(val pfad: String, val dev: Long?, val ino: Long?)
 
+/** Ein Buch zum Schreiben mit [BibliothekDb.speichernStapel]; Felder wie bei [BibliothekDb.speichern]. */
+data class Speicherung(
+    val zeile: BuchZeile,
+    val dateien: List<DateiZeile>,
+    val spuren: List<SpurZeile>?,
+    val kapitel: List<KapitelZeile>?,
+    val fts: FtsText,
+)
+
 /** Schon normalisierter Suchtext je FTS-Spalte (siehe `buch_fts`). */
 data class FtsText(val titel: String, val personen: String, val reihe: String, val beschreibung: String)
 
@@ -124,71 +133,86 @@ class BibliothekDb(private val db: AnfrageDb) {
      */
     fun speichern(z: BuchZeile, dateien: List<DateiZeile>, spuren: List<SpurZeile>?, kapitel: List<KapitelZeile>?, fts: FtsText) {
         synchronized(db) {
+            transaktion { allesSchreiben(z, dateien, spuren, kapitel, fts) }
+        }
+    }
+
+    /**
+     * Wie [speichern], aber alle [liste] in einer Transaktion (E9: der Scanner schreibt stapelweise,
+     * damit nicht jedes Buch einen eigenen Commit mit `synchronous = FULL` kostet).
+     */
+    fun speichernStapel(liste: List<Speicherung>) {
+        if (liste.isEmpty()) return
+        synchronized(db) {
             transaktion {
-                buchSchreiben(z)
-                val id = z.buch.id
-                loeschen("buch_person", id)
-                verbindung.prepareStatement("INSERT INTO buch_person (buch, name, rolle, pos) VALUES (?, ?, ?, ?)").use { ps ->
-                    for ((rolle, namen) in listOf(ROLLE_AUTOR to z.buch.autoren, ROLLE_SPRECHER to z.buch.sprecher)) {
-                        namen.forEachIndexed { pos, name ->
-                            ps.setString(1, id); ps.setString(2, name); ps.setString(3, rolle); ps.setInt(4, pos)
-                            ps.executeUpdate()
-                        }
-                    }
-                }
-                loeschen("buch_reihe", id)
-                verbindung.prepareStatement("INSERT INTO buch_reihe (buch, name, folge, pos) VALUES (?, ?, ?, ?)").use { ps ->
-                    z.buch.reihen.forEachIndexed { pos, r ->
-                        ps.setString(1, id); ps.setString(2, r.name); ps.setString(3, r.folge); ps.setInt(4, pos)
-                        ps.executeUpdate()
-                    }
-                }
-                loeschen("datei", id)
-                verbindung.prepareStatement(
-                    "INSERT INTO datei (buch, relpfad, dev, ino, groesse, mtime, art) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                ).use { ps ->
-                    for (d in dateien) {
-                        ps.setString(1, id); ps.setString(2, d.relPfad); ps.langOderNull(3, d.dev); ps.langOderNull(4, d.ino)
-                        ps.setLong(5, d.groesse); ps.setLong(6, d.mtime); ps.setString(7, d.art)
-                        ps.executeUpdate()
-                    }
-                }
-                if (spuren != null) {
-                    loeschen("spur", id)
-                    verbindung.prepareStatement("INSERT INTO spur (buch, idx, datei, start, dauer, mime) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
-                        for (s in spuren) {
-                            ps.setString(1, id); ps.setInt(2, s.idx); ps.setString(3, s.datei)
-                            ps.setDouble(4, s.start); ps.setDouble(5, s.dauer); ps.setString(6, s.mime)
-                            ps.executeUpdate()
-                        }
-                    }
-                }
-                if (kapitel != null) {
-                    loeschen("kapitel", id)
-                    verbindung.prepareStatement("INSERT INTO kapitel (buch, idx, start, ende, titel) VALUES (?, ?, ?, ?, ?)").use { ps ->
-                        for (k in kapitel) {
-                            ps.setString(1, id); ps.setInt(2, k.idx); ps.setDouble(3, k.start); ps.setDouble(4, k.ende); ps.setString(5, k.titel)
-                            ps.executeUpdate()
-                        }
-                    }
-                }
-                // FTS-Zeile über die rowid (= buch.nr) ersetzen; ein DELETE über die Spalte `buch` wäre ein Tabellenscan.
-                val nr = verbindung.prepareStatement("SELECT nr FROM buch WHERE id = ?").use { ps ->
-                    ps.setString(1, id)
-                    ps.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
-                }
-                verbindung.prepareStatement("DELETE FROM buch_fts WHERE rowid = ?").use { ps ->
-                    ps.setLong(1, nr)
-                    ps.executeUpdate()
-                }
-                verbindung.prepareStatement(
-                    "INSERT INTO buch_fts (rowid, buch, titel, personen, reihe, beschreibung) VALUES (?, ?, ?, ?, ?, ?)",
-                ).use { ps ->
-                    ps.setLong(1, nr); ps.setString(2, id); ps.setString(3, fts.titel); ps.setString(4, fts.personen)
-                    ps.setString(5, fts.reihe); ps.setString(6, fts.beschreibung)
+                for (s in liste) allesSchreiben(s.zeile, s.dateien, s.spuren, s.kapitel, s.fts)
+            }
+        }
+    }
+
+    private fun allesSchreiben(z: BuchZeile, dateien: List<DateiZeile>, spuren: List<SpurZeile>?, kapitel: List<KapitelZeile>?, fts: FtsText) {
+        buchSchreiben(z)
+        val id = z.buch.id
+        loeschen("buch_person", id)
+        verbindung.prepareStatement("INSERT INTO buch_person (buch, name, rolle, pos) VALUES (?, ?, ?, ?)").use { ps ->
+            for ((rolle, namen) in listOf(ROLLE_AUTOR to z.buch.autoren, ROLLE_SPRECHER to z.buch.sprecher)) {
+                namen.forEachIndexed { pos, name ->
+                    ps.setString(1, id); ps.setString(2, name); ps.setString(3, rolle); ps.setInt(4, pos)
                     ps.executeUpdate()
                 }
             }
+        }
+        loeschen("buch_reihe", id)
+        verbindung.prepareStatement("INSERT INTO buch_reihe (buch, name, folge, pos) VALUES (?, ?, ?, ?)").use { ps ->
+            z.buch.reihen.forEachIndexed { pos, r ->
+                ps.setString(1, id); ps.setString(2, r.name); ps.setString(3, r.folge); ps.setInt(4, pos)
+                ps.executeUpdate()
+            }
+        }
+        loeschen("datei", id)
+        verbindung.prepareStatement(
+            "INSERT INTO datei (buch, relpfad, dev, ino, groesse, mtime, art) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ).use { ps ->
+            for (d in dateien) {
+                ps.setString(1, id); ps.setString(2, d.relPfad); ps.langOderNull(3, d.dev); ps.langOderNull(4, d.ino)
+                ps.setLong(5, d.groesse); ps.setLong(6, d.mtime); ps.setString(7, d.art)
+                ps.executeUpdate()
+            }
+        }
+        if (spuren != null) {
+            loeschen("spur", id)
+            verbindung.prepareStatement("INSERT INTO spur (buch, idx, datei, start, dauer, mime) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
+                for (s in spuren) {
+                    ps.setString(1, id); ps.setInt(2, s.idx); ps.setString(3, s.datei)
+                    ps.setDouble(4, s.start); ps.setDouble(5, s.dauer); ps.setString(6, s.mime)
+                    ps.executeUpdate()
+                }
+            }
+        }
+        if (kapitel != null) {
+            loeschen("kapitel", id)
+            verbindung.prepareStatement("INSERT INTO kapitel (buch, idx, start, ende, titel) VALUES (?, ?, ?, ?, ?)").use { ps ->
+                for (k in kapitel) {
+                    ps.setString(1, id); ps.setInt(2, k.idx); ps.setDouble(3, k.start); ps.setDouble(4, k.ende); ps.setString(5, k.titel)
+                    ps.executeUpdate()
+                }
+            }
+        }
+        // FTS-Zeile über die rowid (= buch.nr) ersetzen; ein DELETE über die Spalte `buch` wäre ein Tabellenscan.
+        val nr = verbindung.prepareStatement("SELECT nr FROM buch WHERE id = ?").use { ps ->
+            ps.setString(1, id)
+            ps.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+        }
+        verbindung.prepareStatement("DELETE FROM buch_fts WHERE rowid = ?").use { ps ->
+            ps.setLong(1, nr)
+            ps.executeUpdate()
+        }
+        verbindung.prepareStatement(
+            "INSERT INTO buch_fts (rowid, buch, titel, personen, reihe, beschreibung) VALUES (?, ?, ?, ?, ?, ?)",
+        ).use { ps ->
+            ps.setLong(1, nr); ps.setString(2, id); ps.setString(3, fts.titel); ps.setString(4, fts.personen)
+            ps.setString(5, fts.reihe); ps.setString(6, fts.beschreibung)
+            ps.executeUpdate()
         }
     }
 

@@ -1,0 +1,529 @@
+package app.liber.server.bibliothek.scan
+
+import app.liber.server.bibliothek.BibliothekDb
+import app.liber.server.bibliothek.Buch
+import app.liber.server.bibliothek.BuchZeile
+import app.liber.server.bibliothek.CoverAblage
+import app.liber.server.bibliothek.CoverInfo
+import app.liber.server.bibliothek.DateiZeile
+import app.liber.server.bibliothek.KapitelZeile
+import app.liber.server.bibliothek.Speicherung
+import app.liber.server.bibliothek.SpurZeile
+import app.liber.server.bibliothek.Wurzel
+import app.liber.server.bibliothek.ftsText
+import app.liber.server.bibliothek.lesen.Extrakt
+import app.liber.server.bibliothek.lesen.Extraktion
+import app.liber.server.bibliothek.lesen.LeserAusgelastet
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+private val log = LoggerFactory.getLogger("app.liber.server.bibliothek.scan.Scanner")
+
+/**
+ * Was ein Scanlauf getan hat. [verschoben] sind Bücher, die über ino oder Fingerprint an einem neuen
+ * Pfad wiedererkannt wurden; [fehlt] sind die in diesem Lauf neu als fehlend markierten.
+ * [uebersprungen] nennt die Wurzeln (Pfad), die nach Ruling 13 ausgelassen wurden.
+ */
+data class ScanBericht(
+    val neu: Int = 0,
+    val geaendert: Int = 0,
+    val verschoben: Int = 0,
+    val unveraendert: Int = 0,
+    val fehlt: Int = 0,
+    val ungueltig: Int = 0,
+    val uebersprungen: List<String> = emptyList(),
+)
+
+/** So viele Bücher schreibt der Scanner je Transaktion (E9). */
+internal const val STAPEL = 100
+
+/** Spalten in `buch.von_hand`, die der Scanner kennt (Ruling 10). */
+private object Feld {
+    const val TITEL = "titel"
+    const val UNTERTITEL = "untertitel"
+    const val AUTOREN = "autoren"
+    const val SPRECHER = "sprecher"
+    const val REIHEN = "reihen"
+    const val BESCHREIBUNG = "beschreibung"
+    const val ISBN = "isbn"
+    const val ASIN = "asin"
+    const val SPRACHE = "sprache"
+    const val VERLAG = "verlag"
+    const val JAHR = "jahr"
+    const val GENRES = "genres"
+    const val TAGS = "tags"
+    const val COVER = "cover"
+}
+
+/**
+ * Der Scanner der eigenen Bibliothek. Er läuft die [wurzeln] ab, erkennt Bücher wieder
+ * ([zuordnenAlle], Ruling 11), extrahiert nur neue oder geänderte (Grösse, mtime oder ino einer Datei,
+ * Ruling 19) und markiert Verschwundene als fehlend, nie gelöscht. Alle Läufe stehen hinter einer
+ * [Mutex]; es läuft höchstens einer gleichzeitig.
+ *
+ * Extrahiert wird auf `Dispatchers.IO` mit höchstens [parallel] Büchern gleichzeitig (E7). Meldet ein
+ * Leser [LeserAusgelastet], wartet das Buch mit wachsendem Abstand bis höchstens [ausgelastetGrenzeMs]
+ * und bleibt sonst für den nächsten Lauf liegen (E10): kein Eintrag, nichts ungültig, nichts fehlend.
+ */
+class Scanner(
+    private val db: BibliothekDb,
+    private val wurzeln: List<Wurzel>,
+    private val extraktion: Extraktion,
+    private val cover: CoverAblage,
+    private val uhr: () -> Long = System::currentTimeMillis,
+    private val parallel: Int = 4,
+    private val ausgelastetGrenzeMs: Long = 60_000,
+) {
+    init {
+        require(parallel >= 1) { "parallel muss mindestens 1 sein" }
+    }
+
+    private val sperre = Mutex()
+    private val laeuftIntern = MutableStateFlow(false)
+
+    /** true, solange ein Lauf (Voll- oder Teilscan) arbeitet. */
+    val laeuft: StateFlow<Boolean> = laeuftIntern.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val arbeiter = Dispatchers.IO.limitedParallelism(parallel)
+
+    /** Startet einen Vollscan im Hintergrund; Fehler werden geloggt. */
+    fun anstossen(scope: CoroutineScope): Job = scope.launch {
+        try {
+            val b = vollscan()
+            log.info("Scan fertig: {}", b)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.error("Scan fehlgeschlagen", e)
+        }
+    }
+
+    /** Läuft alle Wurzeln ab. */
+    suspend fun vollscan(): ScanBericht = exklusiv {
+        val jetzt = uhr()
+        val zeilen = db.zeilen()
+        val mitZeilen = zeilen.mapTo(HashSet()) { it.wurzelId }
+        val uebersprungen = mutableListOf<String>()
+        val unsicher = HashSet<Long>()
+        val gelistet = mutableListOf<Gelistet>()
+        for (w in wurzeln) {
+            val lauf = ordnerLauf(w)
+            when {
+                !lauf.lesbar -> {
+                    log.warn("Wurzel {} ist offline; nichts wird als fehlend markiert", w.pfad)
+                    uebersprungen += w.pfad.toString()
+                    unsicher += w.id
+                }
+                lauf.kandidaten.isEmpty() && w.id in mitZeilen -> {
+                    log.warn("Wurzel {} ist leer, hat aber gespeicherte Bücher; nichts wird als fehlend markiert", w.pfad)
+                    uebersprungen += w.pfad.toString()
+                    unsicher += w.id
+                }
+                else -> gelistet += Gelistet(w, lauf.kandidaten, lauf.vollstaendig) { true }
+            }
+        }
+        laufen(jetzt, zeilen, gelistet, unsicher).copy(uebersprungen = uebersprungen)
+    }
+
+    /**
+     * Scannt nur den Teilbaum [schluessel] (oberster Eintrag unter der Wurzel, Ruling 18).
+     * Mit [weg] wird nichts gelistet, nur die Bücher dieses Teilbaums, deren Pfad nicht mehr existiert,
+     * werden als fehlend markiert.
+     */
+    suspend fun teilscan(wurzel: Wurzel, schluessel: String, weg: Boolean): ScanBericht = exklusiv {
+        val jetzt = uhr()
+        val zeilen = db.zeilen()
+        val imTeilbaum: (String) -> Boolean = { rel -> rel == schluessel || rel.startsWith("$schluessel/") }
+        // Andere Wurzeln, die gerade offline wirken, zählen als vorhanden (E15).
+        val unsicher = wurzeln.filter { w -> w.id != wurzel.id && wirktOffline(w, zeilen) }.mapTo(HashSet()) { it.id }
+        if (wirktUnlesbar(wurzel)) {
+            log.warn("Wurzel {} ist offline; Teilscan {} übersprungen", wurzel.pfad, schluessel)
+            return@exklusiv ScanBericht(uebersprungen = listOf(wurzel.pfad.toString()))
+        }
+        if (weg) {
+            val ids = zeilen.filter { z ->
+                z.wurzelId == wurzel.id && z.fehltSeit == null && imTeilbaum(z.buch.relPfad) && !existiert(wurzel, z)
+            }.map { it.buch.id }
+            withContext(Dispatchers.IO) { db.fehltSetzen(ids, jetzt) }
+            return@exklusiv ScanBericht(fehlt = ids.size)
+        }
+        val lauf = ordnerLauf(wurzel, schluessel)
+        laufen(jetzt, zeilen, listOf(Gelistet(wurzel, lauf.kandidaten, lauf.vollstaendig, imTeilbaum)), unsicher)
+    }
+
+    private suspend fun exklusiv(block: suspend () -> ScanBericht): ScanBericht = sperre.withLock {
+        laeuftIntern.value = true
+        try {
+            withContext(Dispatchers.IO) { block() }
+        } finally {
+            laeuftIntern.value = false
+        }
+    }
+
+    /** Eine gelistete Wurzel (ganz oder Teilbaum); [bereich] sagt, welche relpfade der Lauf abdeckt. */
+    private class Gelistet(val wurzel: Wurzel, val kandidaten: List<Kandidat>, var vollstaendig: Boolean, val bereich: (String) -> Boolean)
+
+    private enum class Art { NEU, GEAENDERT, VERSCHOBEN, UNVERAENDERT }
+
+    private class Ergebnis(val art: Art, val ungueltig: Boolean, val speicherung: Speicherung)
+
+    /** Ein zu bearbeitender Kandidat; [alt] ist null bei einem neuen Buch. */
+    private class Arbeit(val k: Kandidat, val alt: BuchZeile?, val treffer: Treffer?)
+
+    /**
+     * Kern eines Laufs: zuordnen (einmal für alle Kandidaten, E16), extrahieren und stapelweise
+     * schreiben, dann in vollständig gelaufenen Bereichen die nicht gesehenen Bücher als fehlend
+     * markieren. Zeilen von Wurzeln in [unsicher] (offline, leer) oder von unvollständig gelisteten
+     * Wurzeln gelten als vorhanden, damit kein Kandidat ihre IDs über ino oder Fingerprint nimmt (E15).
+     */
+    private suspend fun laufen(jetzt: Long, zeilen: List<BuchZeile>, gelistet: List<Gelistet>, unsicher: Set<Long>): ScanBericht {
+        val nachWurzel = wurzeln.associateBy { it.id }
+        val gelistetNach = gelistet.associateBy { it.wurzel.id }
+
+        // Doppelte Kandidaten (gleiche Wurzel und relpfad) kann es nur durch einen Fehler geben (E16).
+        val kandidaten = mutableListOf<Kandidat>()
+        val schluessel = HashSet<Pair<Long, String>>()
+        for (g in gelistet) {
+            for (k in g.kandidaten) {
+                if (schluessel.add(k.wurzel.id to k.relPfad)) {
+                    kandidaten += k
+                } else {
+                    log.error("Kandidat {} doppelt im Lauf, übersprungen", k.relPfad)
+                    g.vollstaendig = false
+                }
+            }
+        }
+
+        val sicher = gelistet.filter { it.vollstaendig }.mapTo(HashSet()) { it.wurzel.id }
+        val bestandExistiert: (BuchZeile) -> Boolean = { z ->
+            val w = nachWurzel[z.wurzelId]
+            // Unbekannte Wurzel (nicht mehr konfiguriert), offline oder unvollständig gelistet: vorhanden.
+            w == null || z.wurzelId in unsicher || (z.wurzelId in gelistetNach && z.wurzelId !in sicher) || existiert(w, z)
+        }
+        val gesehen = HashSet<String>()
+        val bestand = Bestand(zeilen, db.ignoriert(), gesehen, bestandExistiert)
+
+        val fingerprints = ConcurrentHashMap<Kandidat, String>()
+        val unlesbar = HashSet<Kandidat>()
+        val fp: (Kandidat) -> String = { k ->
+            fingerprints[k] ?: try {
+                fingerprint(k.dateien).also { fingerprints[k] = it }
+            } catch (e: IOException) {
+                log.warn("Fingerprint für {} nicht lesbar: {}", k.pfad, e.message)
+                unlesbar += k
+                "" // passt zu keinem gespeicherten Fingerprint
+            }
+        }
+
+        val zuordnungen: List<Zuordnung?> = try {
+            zuordnenAlle(kandidaten, bestand, fp)
+        } catch (e: IllegalStateException) {
+            log.error("Zuordnung gescheitert, Lauf gilt als unvollständig: {}", e.message)
+            gelistet.forEach { it.vollstaendig = false }
+            einzelnZuordnen(kandidaten, zeilen, bestand, gesehen, fp)
+        }
+
+        val nachId = zeilen.associateBy { it.buch.id }
+        val arbeiten = mutableListOf<Arbeit>()
+        kandidaten.forEachIndexed { i, k ->
+            when (val z = zuordnungen[i]) {
+                null, Zuordnung.Ignoriert -> Unit
+                Zuordnung.Neu -> if (k in unlesbar) {
+                    // Ohne lesbaren Fingerprint könnte es ein verschobenes Buch sein: nicht neu anlegen.
+                    gelistetNach[k.wurzel.id]?.vollstaendig = false
+                } else {
+                    arbeiten += Arbeit(k, null, null)
+                }
+                is Zuordnung.Bekannt -> {
+                    gesehen += z.id
+                    arbeiten += Arbeit(k, nachId.getValue(z.id), z.wie)
+                }
+            }
+        }
+
+        var bericht = ScanBericht()
+        for (stapel in arbeiten.chunked(STAPEL)) {
+            val ergebnisse = coroutineScope {
+                stapel.map { a -> async(arbeiter) { bearbeiten(a, jetzt, fingerprints) } }.awaitAll()
+            }.filterNotNull()
+            db.speichernStapel(ergebnisse.map { it.speicherung })
+            for (e in ergebnisse) {
+                bericht = when (e.art) {
+                    Art.NEU -> bericht.copy(neu = bericht.neu + 1)
+                    Art.GEAENDERT -> bericht.copy(geaendert = bericht.geaendert + 1)
+                    Art.VERSCHOBEN -> bericht.copy(verschoben = bericht.verschoben + 1)
+                    Art.UNVERAENDERT -> bericht.copy(unveraendert = bericht.unveraendert + 1)
+                }
+                if (e.ungueltig) bericht = bericht.copy(ungueltig = bericht.ungueltig + 1)
+            }
+        }
+
+        // Fehlend nur dort, wo vollständig gelistet wurde (Ruling 13, E11).
+        val fehlend = gelistet.filter { it.vollstaendig }.flatMap { g ->
+            zeilen.filter { z ->
+                z.wurzelId == g.wurzel.id && z.fehltSeit == null && z.buch.id !in gesehen && g.bereich(z.buch.relPfad)
+            }.map { it.buch.id }
+        }
+        db.fehltSetzen(fehlend, jetzt)
+        gelistet.filter { !it.vollstaendig }.forEach { log.warn("Lauf in {} unvollständig; nichts als fehlend markiert", it.wurzel.pfad) }
+        return bericht.copy(fehlt = fehlend.size)
+    }
+
+    /**
+     * Ersatz, falls [zuordnenAlle] wirft (E16): jeder Kandidat einzeln; einer, der wieder wirft,
+     * wird übersprungen (null). Schon vergebene IDs stehen in [gesehen].
+     */
+    private fun einzelnZuordnen(
+        kandidaten: List<Kandidat>,
+        zeilen: List<BuchZeile>,
+        bestand: Bestand,
+        gesehen: MutableSet<String>,
+        fp: (Kandidat) -> String,
+    ): List<Zuordnung?> {
+        check(bestand.gesehen === gesehen)
+        return kandidaten.map { k ->
+            try {
+                zuordnenAlle(listOf(k), bestand, fp).single().also { z -> if (z is Zuordnung.Bekannt) gesehen += z.id }
+            } catch (e: IllegalStateException) {
+                log.error("Kandidat {} übersprungen: {}", k.relPfad, e.message)
+                // Seine Pfad-Zeile darf nicht als fehlend gelten.
+                zeilen.firstOrNull { it.wurzelId == k.wurzel.id && it.buch.relPfad == k.relPfad }?.let { gesehen += it.buch.id }
+                null
+            }
+        }
+    }
+
+    /** Bearbeitet einen Kandidaten; null, wenn er in diesem Lauf liegen bleibt (ausgelastet, Fehler). */
+    private suspend fun bearbeiten(a: Arbeit, jetzt: Long, fingerprints: Map<Kandidat, String>): Ergebnis? {
+        val k = a.k
+        val alt = a.alt
+        val altDateien = alt?.let { db.dateien(it.buch.id) }.orEmpty()
+        val summe = k.dateien.sumOf { it.groesse }
+        val dateienGleich = alt != null && gleicheDateien(altDateien, k)
+        val fingerprint = if (dateienGleich && alt?.fingerprint != null && alt.fingerprint.substringBefore(':') == summe.toString()) {
+            alt.fingerprint
+        } else {
+            fingerprints[k] ?: try {
+                fingerprint(k.dateien)
+            } catch (e: IOException) {
+                log.warn("Fingerprint für {} nicht lesbar: {}", k.pfad, e.message)
+                alt?.fingerprint
+            }
+        }
+        val art = when {
+            alt == null -> Art.NEU
+            a.treffer == Treffer.INODE || a.treffer == Treffer.FINGERPRINT -> Art.VERSCHOBEN
+            dateienGleich -> Art.UNVERAENDERT
+            else -> Art.GEAENDERT
+        }
+
+        if (dateienGleich && alt != null) {
+            // Nur Pfad, dev und ino nachführen und `fehlt_seit` löschen.
+            // Eine umbenannte Einzeldatei heisst anders, ist aber dieselbe Datei.
+            val artNach = if (k.istDatei) k.dateien.associate { it.relPfad to altDateien.single().art } else altDateien.associate { it.relPfad to it.art }
+            val zeile = alt.copy(
+                buch = alt.buch.copy(relPfad = k.relPfad, gruppe = k.wurzel.id.toString(), fehlt = false, groesse = summe),
+                wurzelId = k.wurzel.id,
+                dev = k.dev,
+                ino = k.ino,
+                fingerprint = fingerprint,
+                gescannt = jetzt,
+                fehltSeit = null,
+            )
+            val dateien = k.dateien.map { d -> dateiZeile(d, artNach[d.relPfad] ?: dbArt(d, null)) }
+            // Ungültig zählt nur, wer in diesem Lauf extrahiert wurde.
+            return Ergebnis(art, false, Speicherung(zeile, dateien, null, null, ftsText(zeile.buch)))
+        }
+
+        val e = extrahieren(k) ?: return null
+        val id = alt?.buch?.id ?: UUID.randomUUID().toString()
+        val vonHand = alt?.vonHand.orEmpty()
+        val coverInfo = if (Feld.COVER !in vonHand && e.cover != null) {
+            try {
+                cover.speichern(id, e.cover)
+            } catch (ex: IOException) {
+                log.warn("Cover für {} nicht gespeichert: {}", k.pfad, ex.message)
+                null
+            }
+        } else {
+            null
+        }
+        val zeile = uebernehmen(id, alt, k, e, fingerprint, summe, jetzt, coverInfo)
+        val dateien = k.dateien.map { d -> dateiZeile(d, dbArt(d, e.primaer)) }
+        val (spuren, kapitel) = spurenUndKapitel(alt, altDateien, k, e)
+        return Ergebnis(art, e.ungueltig, Speicherung(zeile, dateien, spuren, kapitel, ftsText(zeile.buch)))
+    }
+
+    /** Extrahiert; bei [LeserAusgelastet] mit wachsendem Abstand erneut, bis [ausgelastetGrenzeMs]. */
+    private suspend fun extrahieren(k: Kandidat): Extrakt? {
+        val ende = System.nanoTime() + ausgelastetGrenzeMs * 1_000_000
+        var warten = 100L
+        while (true) {
+            try {
+                return extraktion.extrahieren(k)
+            } catch (e: LeserAusgelastet) {
+                val rest = (ende - System.nanoTime()) / 1_000_000
+                if (rest <= 0) {
+                    log.info("Leser ausgelastet, {} kommt im nächsten Lauf dran", k.pfad)
+                    return null
+                }
+                delay(minOf(warten, rest))
+                warten = minOf(warten * 2, 5_000)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.error("Extraktion von {} fehlgeschlagen, übersprungen", k.pfad, e)
+                return null
+            }
+        }
+    }
+
+    /** Neue Zeile aus [e]; Felder in `von_hand` und alles, was der Scan nicht kennt, kommen aus [alt]. */
+    private fun uebernehmen(
+        id: String,
+        alt: BuchZeile?,
+        k: Kandidat,
+        e: Extrakt,
+        fingerprint: String?,
+        summe: Long,
+        jetzt: Long,
+        coverInfo: CoverInfo?,
+    ): BuchZeile {
+        val m = e.meta
+        val hand = alt?.vonHand.orEmpty()
+        fun <T> feld(name: String, neu: T, altWert: (BuchZeile) -> T): T = if (alt != null && name in hand) altWert(alt) else neu
+        val ab = alt?.buch
+        val buch = Buch(
+            id = id,
+            titel = feld(Feld.TITEL, m.titel ?: k.relPfad.substringAfterLast('/')) { it.buch.titel },
+            untertitel = feld(Feld.UNTERTITEL, m.untertitel) { it.buch.untertitel },
+            autoren = feld(Feld.AUTOREN, m.autoren) { it.buch.autoren },
+            sprecher = feld(Feld.SPRECHER, m.sprecher) { it.buch.sprecher },
+            reihen = feld(Feld.REIHEN, m.reihen) { it.buch.reihen },
+            format = e.format,
+            hinzugefuegt = ab?.hinzugefuegt ?: jetzt,
+            geaendert = ab?.geaendert ?: jetzt,
+            dauer = e.dauer,
+            groesse = summe,
+            beschreibung = feld(Feld.BESCHREIBUNG, m.beschreibung) { it.buch.beschreibung },
+            isbn = feld(Feld.ISBN, m.isbn) { it.buch.isbn },
+            genres = feld(Feld.GENRES, m.genres) { it.buch.genres },
+            gruppe = k.wurzel.id.toString(),
+            relPfad = k.relPfad,
+            fehlt = false,
+            ungueltig = e.ungueltig,
+        )
+        val zeile = BuchZeile(
+            buch = buch,
+            wurzelId = k.wurzel.id,
+            istDatei = k.istDatei,
+            dev = k.dev,
+            ino = k.ino,
+            fingerprint = fingerprint,
+            beschreibungHtml = feld(Feld.BESCHREIBUNG, m.beschreibungHtml) { it.beschreibungHtml },
+            asin = feld(Feld.ASIN, m.asin) { it.asin },
+            sprache = feld(Feld.SPRACHE, m.sprache) { it.sprache },
+            verlag = feld(Feld.VERLAG, m.verlag) { it.verlag },
+            jahr = feld(Feld.JAHR, m.jahr) { it.jahr },
+            tags = feld(Feld.TAGS, m.tags) { it.tags },
+            // Ohne neues Cover bleibt das alte (auch bei einem gerade halb kopierten, ungültigen Buch).
+            cover = coverInfo?.datei ?: alt?.cover,
+            coverHash = coverInfo?.hash ?: alt?.coverHash,
+            gescannt = jetzt,
+            fehltSeit = null,
+            vonHand = hand,
+        )
+        if (alt == null || inhalt(alt) == inhalt(zeile)) return zeile
+        return zeile.copy(buch = zeile.buch.copy(geaendert = jetzt))
+    }
+
+    /**
+     * Ruling 8: Gespeicherte Spuren bleiben (null), solange die Menge der Audiodateien (relpfad +
+     * Grösse) gleich ist; sonst die neu gebildeten. Kapitel kommen neu, ausser die Spuren bleiben in
+     * einer anderen Reihenfolge stehen als neu gebildet: Dann passen neue Kapitel-Offsets nicht, die
+     * alten bleiben.
+     */
+    private fun spurenUndKapitel(alt: BuchZeile?, altDateien: List<DateiZeile>, k: Kandidat, e: Extrakt): Pair<List<SpurZeile>?, List<KapitelZeile>?> {
+        val neueSpuren = e.hoerbuch?.spuren.orEmpty()
+        val neueKapitel = e.hoerbuch?.kapitel.orEmpty()
+        if (alt == null) return neueSpuren to neueKapitel
+        val altAudio = altDateien.filter { it.art == "audio" }.mapTo(HashSet()) { it.relPfad to it.groesse }
+        val neuAudio = k.dateien.filter { it.art == DateiArt.AUDIO }.mapTo(HashSet()) { it.relPfad to it.groesse }
+        if (altAudio != neuAudio) return neueSpuren to neueKapitel
+        val altSpuren = db.spuren(alt.buch.id)
+        if (altSpuren.isEmpty()) return neueSpuren to neueKapitel
+        val gleicheFolge = altSpuren.map { it.datei } == neueSpuren.map { it.datei }
+        return null to (if (gleicheFolge) neueKapitel else null)
+    }
+
+    /**
+     * Ob alle Dateien gleich sind: dieselben relpfade mit gleicher Grösse, mtime und ino. Bei einer
+     * Einzeldatei ist der relpfad ihr Name; eine umbenannte Datei zählt darum ohne Namen als gleich.
+     */
+    private fun gleicheDateien(alt: List<DateiZeile>, k: Kandidat): Boolean {
+        val neu = k.dateien
+        if (alt.size != neu.size) return false
+        fun gleich(a: DateiZeile, d: GefundeneDatei) = a.groesse == d.groesse && a.mtime == d.mtime && a.ino == d.ino
+        if (k.istDatei && neu.size == 1) return gleich(alt.single(), neu.single())
+        val nach = alt.associateBy { it.relPfad }
+        return neu.all { d -> nach[d.relPfad]?.let { gleich(it, d) } ?: false }
+    }
+
+    private fun dateiZeile(d: GefundeneDatei, art: String) = DateiZeile(d.relPfad, d.dev, d.ino, d.groesse, d.mtime, art)
+
+    /** `datei.art` nach Ruling 7; das E-Book neben dem primären ist `ebook_neben`. */
+    private fun dbArt(d: GefundeneDatei, primaer: String?): String = when (d.art) {
+        DateiArt.EBOOK -> if (primaer == null || d.relPfad == primaer) "ebook" else "ebook_neben"
+        DateiArt.AUDIO -> "audio"
+        DateiArt.BILD -> "bild"
+        DateiArt.BEIGABE -> "beigabe"
+        DateiArt.SONST -> "sonst"
+    }
+
+    /** Die Felder, deren Änderung `geaendert` setzt (Metadaten, nicht Pfad oder Scan-Zeit). */
+    private fun inhalt(z: BuchZeile): List<Any?> = with(z.buch) {
+        listOf(
+            titel, untertitel, autoren, sprecher, reihen, format, dauer, beschreibung, isbn, genres, ungueltig,
+            z.beschreibungHtml, z.asin, z.sprache, z.verlag, z.jahr, z.tags, z.coverHash,
+        )
+    }
+
+    /** Ob der gespeicherte Pfad der Zeile noch existiert (ohne Links zu folgen). */
+    private fun existiert(w: Wurzel, z: BuchZeile): Boolean =
+        Files.exists(w.pfad.resolve(z.buch.relPfad), LinkOption.NOFOLLOW_LINKS)
+
+    private fun wirktUnlesbar(w: Wurzel): Boolean =
+        !Files.isDirectory(w.pfad) || !Files.isReadable(w.pfad)
+
+    /** Offline nach Ruling 13: kein lesbarer Ordner, oder leer bei gespeicherten Büchern. */
+    private fun wirktOffline(w: Wurzel, zeilen: List<BuchZeile>): Boolean {
+        if (wirktUnlesbar(w)) return true
+        if (zeilen.none { it.wurzelId == w.id }) return false
+        return try {
+            Files.newDirectoryStream(w.pfad).use { s -> !s.iterator().hasNext() }
+        } catch (e: IOException) {
+            true
+        }
+    }
+}
