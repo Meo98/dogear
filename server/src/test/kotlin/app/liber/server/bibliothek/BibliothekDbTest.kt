@@ -117,6 +117,8 @@ class BibliothekDbTest {
         assertEquals(dateien, db.dateien("neu"))
         assertEquals(listOf("Erika Muster", "Max Beispiel"), db.zeile("neu")?.buch?.autoren)
         assertEquals(emptyList(), db.spuren("alt"))
+        // Die Suche folgt mit (FTS-Zeile hängt an der stabilen Zeilennummer, nicht an der ID).
+        assertEquals(listOf("neu"), db.suchen("\"titel\"*"))
     }
 
     @Test
@@ -207,9 +209,47 @@ class BibliothekDbTest {
     fun ignorierListe() {
         db.ignorieren("Autor/Buch", 2049, 77, "entfernt", 10)
         db.ignorieren("Datei.epub", null, null, "doppelt", 11)
+        // Derselbe Pfad nochmals: ersetzt den Eintrag statt einen zweiten anzulegen.
+        db.ignorieren("Autor/Buch", 2050, 88, "entfernt", 12)
         assertEquals(
-            listOf(IgnoriertEintrag("Autor/Buch", 2049, 77), IgnoriertEintrag("Datei.epub", null, null)),
+            listOf(IgnoriertEintrag("Autor/Buch", 2050, 88), IgnoriertEintrag("Datei.epub", null, null)),
             db.ignoriert(),
         )
+    }
+
+    @Test
+    fun indexeFuerFehlendeUndNamen() {
+        val indexe = synchronized(anfrageDb) {
+            anfrageDb.verbindung.createStatement().use { st ->
+                st.executeQuery("SELECT name FROM sqlite_master WHERE type = 'index'").use { rs ->
+                    buildSet { while (rs.next()) add(rs.getString(1)) }
+                }
+            }
+        }
+        assertTrue(indexe.containsAll(listOf("buch_fehlt_seit", "buch_person_name", "buch_reihe_name")), "Indexe: $indexe")
+    }
+
+    @Test
+    fun ftsBleibtBeiVielenBuechernStimmig() {
+        val w = hoerbuecher()
+        val n = 5000
+        // Nur diese Test-Verbindung: ohne fsync je Commit misst die Zeit den Aufwand der Abfragen, nicht die Platte.
+        synchronized(anfrageDb) { anfrageDb.verbindung.createStatement().use { it.execute("PRAGMA synchronous = OFF") } }
+        val start = System.nanoTime()
+        repeat(2) { runde ->
+            for (i in 0 until n) {
+                db.speichern(zeile(buch("b$i", w)), emptyList(), null, null, FtsText("wort$i runde$runde", "", "", ""))
+            }
+        }
+        val sekunden = (System.nanoTime() - start) / 1e9
+        val fts = synchronized(anfrageDb) {
+            anfrageDb.verbindung.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM buch_fts").use { it.getInt(1) } }
+        }
+        assertEquals(n, fts, "eine FTS-Zeile je Buch")
+        assertEquals(listOf("b4242"), db.suchen("\"wort4242\""))
+        assertEquals(emptyList(), db.suchen("\"runde0\""), "alter Suchtext ist ersetzt")
+        assertEquals(n, db.suchen("\"runde1\"", max = n + 1).size)
+        // Grob: zweimal 5000 Speicherungen brauchen hier ~4 s; mit Tabellenscan je Speichern (quadratisch) waren es ~15 s.
+        assertTrue(sekunden < 10, "2×$n Speicherungen dauerten $sekunden s")
     }
 }

@@ -131,4 +131,26 @@ class DatenbankUmzugTest {
             assertEquals(7, db.verbindung.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { it.getInt(1) } })
         }
     }
+
+    @Test
+    fun abgebrochenerUmzugAuf7LaesstVersion6Stehen() {
+        // Eine fremde Tabelle «buch» ohne fehlt_seit lässt die Migration mittendrin scheitern (Index auf fehlt_seit).
+        val dir = Files.createTempDirectory("liber-v6-kaputt")
+        val pfad = dir.resolve("liber.db")
+        javaClass.getResourceAsStream("/db/liber-v6.db")!!.use { Files.copy(it, pfad) }
+        java.sql.DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
+            c.createStatement().use { it.execute("CREATE TABLE buch (id TEXT PRIMARY KEY)") }
+        }
+
+        assertTrue(runCatching { AnfrageDb(pfad) }.isFailure, "Migration muss scheitern")
+
+        java.sql.DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
+            fun wert(sql: String): String? = c.createStatement().use { st ->
+                st.executeQuery(sql).use { rs -> if (rs.next()) rs.getString(1) else null }
+            }
+            assertEquals("6", wert("PRAGMA user_version"))
+            assertEquals(null, wert("SELECT name FROM sqlite_master WHERE name = 'wurzel'"), "wurzel kam vor dem Fehler und ist zurückgerollt")
+            assertEquals("Momo", wert("SELECT titel FROM anfrage"))
+        }
+    }
 }

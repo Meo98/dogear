@@ -172,12 +172,20 @@ class BibliothekDb(private val db: AnfrageDb) {
                         }
                     }
                 }
-                loeschen("buch_fts", id)
+                // FTS-Zeile über die rowid (= buch.nr) ersetzen; ein DELETE über die Spalte `buch` wäre ein Tabellenscan.
+                val nr = verbindung.prepareStatement("SELECT nr FROM buch WHERE id = ?").use { ps ->
+                    ps.setString(1, id)
+                    ps.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+                }
+                verbindung.prepareStatement("DELETE FROM buch_fts WHERE rowid = ?").use { ps ->
+                    ps.setLong(1, nr)
+                    ps.executeUpdate()
+                }
                 verbindung.prepareStatement(
-                    "INSERT INTO buch_fts (buch, titel, personen, reihe, beschreibung) VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO buch_fts (rowid, buch, titel, personen, reihe, beschreibung) VALUES (?, ?, ?, ?, ?, ?)",
                 ).use { ps ->
-                    ps.setString(1, id); ps.setString(2, fts.titel); ps.setString(3, fts.personen)
-                    ps.setString(4, fts.reihe); ps.setString(5, fts.beschreibung)
+                    ps.setLong(1, nr); ps.setString(2, id); ps.setString(3, fts.titel); ps.setString(4, fts.personen)
+                    ps.setString(5, fts.reihe); ps.setString(6, fts.beschreibung)
                     ps.executeUpdate()
                 }
             }
@@ -205,9 +213,13 @@ class BibliothekDb(private val db: AnfrageDb) {
         }
     }
 
+    /** Setzt [pfad] auf die Ignorierliste; ein schon vorhandener Eintrag zum Pfad wird ersetzt. */
     fun ignorieren(pfad: String, dev: Long?, ino: Long?, grund: String, seit: Long) {
         synchronized(db) {
-            verbindung.prepareStatement("INSERT INTO ignoriert (pfad, dev, ino, grund, seit) VALUES (?, ?, ?, ?, ?)").use { ps ->
+            verbindung.prepareStatement(
+                "INSERT INTO ignoriert (pfad, dev, ino, grund, seit) VALUES (?, ?, ?, ?, ?) " +
+                    "ON CONFLICT (pfad) DO UPDATE SET dev = excluded.dev, ino = excluded.ino, grund = excluded.grund, seit = excluded.seit",
+            ).use { ps ->
                 ps.setString(1, pfad); ps.langOderNull(2, dev); ps.langOderNull(3, ino); ps.setString(4, grund); ps.setLong(5, seit)
                 ps.executeUpdate()
             }
@@ -215,13 +227,15 @@ class BibliothekDb(private val db: AnfrageDb) {
     }
 
     /**
-     * Buch-IDs zum FTS5-Ausdruck [ausdruck] (schon escaped, siehe `Suche.kt`), beste zuerst.
+     * Buch-IDs zum FTS5-Ausdruck [ausdruck] (schon escaped, siehe `Suche.kt`), beste zuerst. Die ID kommt
+     * über `buch.nr` aus `buch`, nicht aus der FTS-Spalte `buch`: so stimmt sie auch nach einer Umschreibung.
      * Gewichte Titel 10, Personen 5, Reihe 3, Beschreibung 1; die erste 0 gehört zur Spalte `buch`
      * (UNINDEXED, zählt in `bm25` trotzdem als Spalte).
      */
     fun suchen(ausdruck: String, max: Int = 200): List<String> = synchronized(db) {
         liste(
-            "SELECT buch FROM buch_fts WHERE buch_fts MATCH ? ORDER BY bm25(buch_fts, 0.0, 10.0, 5.0, 3.0, 1.0) LIMIT ?",
+            "SELECT b.id FROM buch_fts JOIN buch b ON b.nr = buch_fts.rowid WHERE buch_fts MATCH ? " +
+                "ORDER BY bm25(buch_fts, 0.0, 10.0, 5.0, 3.0, 1.0) LIMIT ?",
             ausdruck, max.toLong(),
         ) { rs -> rs.getString(1) }
     }

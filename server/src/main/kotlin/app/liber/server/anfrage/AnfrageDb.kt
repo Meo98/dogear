@@ -232,7 +232,9 @@ class AnfrageDb(pfad: Path) : Closeable {
     /**
      * Version 7: eigene Bibliothek (`BibliothekDb`): Wurzeln, Bücher mit Personen, Reihen, Dateien,
      * Spuren und Kapiteln, Ignorierliste und Volltextsuche. Kindtabellen folgen Löschen und
-     * ID-Umschreibung des Buchs. Bestehende Tabellen bleiben unverändert; alles in einer Transaktion.
+     * ID-Umschreibung des Buchs. `buch.nr` ist die stabile Zeilennummer (Alias der rowid, übersteht VACUUM)
+     * und zugleich die rowid in `buch_fts`; so geht Ersetzen und Suchen ohne Tabellenscan, und die Suche
+     * folgt einer ID-Umschreibung. Bestehende Tabellen bleiben unverändert; alles in einer Transaktion.
      */
     private fun migrierenAuf7(st: java.sql.Statement) {
         val kind = "buch TEXT NOT NULL REFERENCES buch(id) ON DELETE CASCADE ON UPDATE CASCADE"
@@ -242,7 +244,8 @@ class AnfrageDb(pfad: Path) : Closeable {
             st.execute(
                 """
                 CREATE TABLE IF NOT EXISTS buch (
-                    id TEXT PRIMARY KEY,
+                    nr INTEGER PRIMARY KEY,
+                    id TEXT NOT NULL UNIQUE,
                     wurzel INTEGER NOT NULL REFERENCES wurzel(id),
                     relpfad TEXT NOT NULL,
                     ist_datei INTEGER NOT NULL,
@@ -277,10 +280,13 @@ class AnfrageDb(pfad: Path) : Closeable {
             )
             st.execute("CREATE INDEX IF NOT EXISTS buch_dev_ino ON buch(dev, ino)")
             st.execute("CREATE INDEX IF NOT EXISTS buch_fingerprint ON buch(fingerprint)")
+            st.execute("CREATE INDEX IF NOT EXISTS buch_fehlt_seit ON buch(fehlt_seit)")
             st.execute("CREATE TABLE IF NOT EXISTS buch_person ($kind, name TEXT NOT NULL, rolle TEXT NOT NULL, pos INTEGER NOT NULL)")
             st.execute("CREATE INDEX IF NOT EXISTS buch_person_buch ON buch_person(buch)")
+            st.execute("CREATE INDEX IF NOT EXISTS buch_person_name ON buch_person(name)")
             st.execute("CREATE TABLE IF NOT EXISTS buch_reihe ($kind, name TEXT NOT NULL, folge TEXT, pos INTEGER NOT NULL)")
             st.execute("CREATE INDEX IF NOT EXISTS buch_reihe_buch ON buch_reihe(buch)")
+            st.execute("CREATE INDEX IF NOT EXISTS buch_reihe_name ON buch_reihe(name)")
             st.execute(
                 "CREATE TABLE IF NOT EXISTS datei ($kind, relpfad TEXT NOT NULL, dev INTEGER, ino INTEGER, " +
                     "groesse INTEGER NOT NULL, mtime INTEGER NOT NULL, art TEXT NOT NULL, PRIMARY KEY (buch, relpfad))",
@@ -294,7 +300,7 @@ class AnfrageDb(pfad: Path) : Closeable {
                     "titel TEXT NOT NULL, PRIMARY KEY (buch, idx))",
             )
             st.execute(
-                "CREATE TABLE IF NOT EXISTS ignoriert (pfad TEXT NOT NULL, dev INTEGER, ino INTEGER, grund TEXT NOT NULL, seit INTEGER NOT NULL)",
+                "CREATE TABLE IF NOT EXISTS ignoriert (pfad TEXT NOT NULL UNIQUE, dev INTEGER, ino INTEGER, grund TEXT NOT NULL, seit INTEGER NOT NULL)",
             )
             st.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS buch_fts USING fts5(buch UNINDEXED, titel, personen, reihe, beschreibung, " +
