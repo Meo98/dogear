@@ -49,6 +49,7 @@ class AuslieferungTest {
         assertEquals(CSP, r.headers["Content-Security-Policy"], "CSP fehlt bei $wo")
         assertEquals("nosniff", r.headers["X-Content-Type-Options"], "nosniff fehlt bei $wo")
         assertEquals("same-origin", r.headers["Referrer-Policy"], "Referrer-Policy fehlt bei $wo")
+        assertEquals("SAMEORIGIN", r.headers["X-Frame-Options"], "X-Frame-Options fehlt bei $wo")
     }
 
     @Test
@@ -169,6 +170,32 @@ class AuslieferungTest {
             assertFalse(text.contains("root:"), "$pfad lieferte /etc/passwd")
             assertTrue(r.status == HttpStatusCode.NotFound || r.status == HttpStatusCode.BadRequest, "$pfad: ${r.status}")
             assertCsp(r, pfad)
+        }
+    }
+
+    @Test
+    fun punktPunktKodiertIstGenau400() = mitWeb(webDir) {
+        val r = client.get("/..%2f..%2fgeheim.txt")
+        assertEquals(HttpStatusCode.BadRequest, r.status)
+        assertFalse(r.bodyAsText().contains(GEHEIM))
+        assertCsp(r, "400")
+    }
+
+    @Test
+    fun symlinkNachAussenWirdNichtAusgeliefert() {
+        // Eine Datei und ein Ordner im Web-Ordner, die per Symlink nach draussen zeigen.
+        Files.createSymbolicLink(webDir.resolve("link.txt"), wurzel.resolve("geheim.txt"))
+        Files.createSymbolicLink(webDir.resolve("assets/aussen"), wurzel)
+        Files.createSymbolicLink(webDir.resolve("pdfjs/cmaps/aussen.bcmap"), wurzel.resolve("geheim.txt"))
+        // Ein Symlink innerhalb des Web-Ordners bleibt erlaubt.
+        Files.createSymbolicLink(webDir.resolve("assets/innen.js"), webDir.resolve("assets/app-abc123.js"))
+        mitWeb(webDir) {
+            for (pfad in listOf("/link.txt", "/assets/aussen/geheim.txt", "/pdfjs/cmaps/aussen.bcmap")) {
+                val r = client.get(pfad)
+                assertFalse(r.bodyAsText().contains(GEHEIM), "$pfad lieferte die Datei hinter dem Symlink")
+                assertTrue(r.status == HttpStatusCode.NotFound || r.status == HttpStatusCode.Forbidden, "$pfad: ${r.status}")
+            }
+            assertEquals("console.log('liber')", client.get("/assets/innen.js").bodyAsText())
         }
     }
 

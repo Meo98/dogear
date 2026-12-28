@@ -11,6 +11,7 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.application
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -33,10 +34,12 @@ private val SicherheitsHeader = createApplicationPlugin("SicherheitsHeader") {
         call.response.header("Content-Security-Policy", CSP)
         call.response.header("X-Content-Type-Options", "nosniff")
         call.response.header("Referrer-Policy", "same-origin")
+        // Für alte Browser ohne `frame-ancestors`.
+        call.response.header("X-Frame-Options", "SAMEORIGIN")
     }
 }
 
-/** Setzt CSP, `nosniff` und `Referrer-Policy: same-origin` auf jede Antwort des Servers. */
+/** Setzt CSP, `nosniff`, `Referrer-Policy: same-origin` und `X-Frame-Options: SAMEORIGIN` auf jede Antwort des Servers. */
 fun Application.sicherheitsHeader() {
     install(SicherheitsHeader)
 }
@@ -67,19 +70,29 @@ private val WebPfadPruefung = createApplicationPlugin("WebPfadPruefung") {
  * - `/`: alles andere ist ein SPA-Pfad und bekommt `index.html` mit `no-cache`.
  *
  * Fehlt `index.html` (kein oder kaputter Build), wird nichts angehängt und `/` bleibt 404.
+ * Dateien, deren echter Pfad (Symlinks aufgelöst) ausserhalb von [webDir] liegt, werden nie ausgeliefert (403).
  */
 fun Route.webAuslieferung(webDir: Path) {
     if (!Files.isRegularFile(webDir.resolve("index.html"))) return
     application.install(WebPfadPruefung)
-    val dir = webDir.toFile()
+    val wurzel = webDir.toRealPath()
+    val dir = wurzel.toFile()
+    // true = nicht ausliefern: Symlink (Datei oder Ordner im Pfad) zeigt aus dem Web-Ordner hinaus.
+    // Fehlendes bleibt unberührt (404 bzw. index.html), unlesbarer Pfad gilt als ausserhalb.
+    val ausserhalb: (File) -> Boolean = { datei ->
+        datei.exists() && runCatching { !datei.toPath().toRealPath().startsWith(wurzel) }.getOrDefault(true)
+    }
     staticFiles("/assets", dir.resolve("assets"), index = null) {
+        exclude(ausserhalb)
         modify { _, call -> call.response.header(HttpHeaders.CacheControl, "public, max-age=31536000, immutable") }
     }
     staticFiles("/pdfjs", dir.resolve("pdfjs"), index = null) {
+        exclude(ausserhalb)
         modify { _, call -> call.response.header(HttpHeaders.CacheControl, "max-age=86400") }
     }
     staticFiles("/", dir) {
         default("index.html")
+        exclude(ausserhalb)
         modify { _, call -> call.response.header(HttpHeaders.CacheControl, "no-cache") }
     }
 }
