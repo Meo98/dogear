@@ -50,7 +50,7 @@ class NativFortschritteTest {
         val wurzel = db.wurzel(buecherPfad, WurzelArt.BUECHER)
         val quelle = AbsIdQuelle { listOf(AbsItemPfad("li_abs", buecherPfad.resolve("Mit Gegenstueck.epub").toString())) }
         runBlocking {
-            Scanner(db, listOf(wurzel), Extraktion(), CoverAblage(ordner.resolve("state"), ordner.resolve("cache")), absIds = quelle)
+            Scanner(db, listOf(wurzel), Extraktion(), CoverAblage(ordner.resolve("state"), ordner.resolve("cache")), absIds = quelle, absWartenMs = 0)
                 .vollscan()
         }
         lokalId = db.zeilen().single { it.buch.relPfad == "Nur hier.epub" }.buch.id

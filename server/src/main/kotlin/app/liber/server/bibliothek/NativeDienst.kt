@@ -58,7 +58,7 @@ class NativeDienst(
 
     val cover: CoverAblage = CoverAblage(einst.stateDir, einst.cacheDir)
 
-    val scanner: Scanner = Scanner(db, wurzeln, extraktion, cover, absIds = absIds, gesperrt = scanGesperrt)
+    val scanner: Scanner = Scanner(db, wurzeln, extraktion, cover, absIds = absIds, gesperrt = scanGesperrt, absWartenMs = einst.absWartenMs)
 
     val bibliothek: NativeBibliothek = NativeBibliothek(db, wurzeln, cover, scanner, istAdmin)
 

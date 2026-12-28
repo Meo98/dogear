@@ -32,6 +32,8 @@ class ScanSperreTest {
     private val einst = Einstellungen(
         0, "http://abs.test", medien, ordner.resolve("cache"),
         stateDir = ordner.resolve("state"), backend = BackendArt.NATIV,
+        // Wartezeit 0 (Fix-Welle C): ABS meldet hier nichts, das Buch soll trotzdem gleich entstehen.
+        absWartenMs = 0,
     )
     private var dienst: NativeDienst? = null
 

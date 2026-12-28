@@ -60,7 +60,8 @@ class SchattenberichtTest {
     private val hoer: Path = Files.createDirectories(medien.resolve("hoerbuecher"))
     private val anfrageDb = AnfrageDb(ordner.resolve("liber.db"))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val einst = Einstellungen(0, "http://abs.test", medien, ordner.resolve("cache"), stateDir = ordner.resolve("state"))
+    // Wartezeit 0 (Fix-Welle C): Bücher ohne ABS-Item entstehen gleich und erscheinen als «nur nativ».
+    private val einst = Einstellungen(0, "http://abs.test", medien, ordner.resolve("cache"), stateDir = ordner.resolve("state"), absWartenMs = 0)
 
     private val mitAudio: Boolean = if (System.getenv("LIBER_TESTS_STRENG") == "1") {
         true

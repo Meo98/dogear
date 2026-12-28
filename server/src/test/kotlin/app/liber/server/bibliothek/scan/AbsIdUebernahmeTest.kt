@@ -48,7 +48,8 @@ class AbsIdUebernahmeTest {
         ordner.toFile().deleteRecursively()
     }
 
-    private fun scanner(q: AbsIdQuelle? = quelle) = Scanner(db, listOf(buecher), Extraktion(), ablage, absIds = q)
+    // Wartezeit 0 (Fix-Welle C): Ohne ABS-Treffer gibt es hier sofort eine eigene ID; das Warten prüft AbsWartenTest.
+    private fun scanner(q: AbsIdQuelle? = quelle) = Scanner(db, listOf(buecher), Extraktion(), ablage, absIds = q, absWartenMs = 0)
 
     private fun id(rel: String): String = db.zeilen().single { it.buch.relPfad == rel }.buch.id
 
@@ -147,13 +148,14 @@ class AbsIdUebernahmeTest {
     }
 
     @Test
-    fun absWegGibtNeueIdsUndScanLaeuft() = runBlocking {
+    fun absWegLegtNichtsAnUndScanLaeuft() = runBlocking {
+        // Fix-Welle C, I1: Fällt ABS aus, entsteht kein neues Buch mit eigener ID (es kommt im nächsten Lauf).
         epub("Eins.epub")
         epub("Zwei.epub")
         val b = scanner(AbsIdQuelle { throw IOException("Connection refused") }).vollscan()
-        assertEquals(2, b.neu)
-        assertTrue(uuid.matches(id("Eins.epub")))
-        assertTrue(uuid.matches(id("Zwei.epub")))
+        assertEquals(0, b.neu)
+        assertEquals(2, b.zurueckgestellt)
+        assertTrue(db.zeilen().isEmpty())
     }
 
     @Test

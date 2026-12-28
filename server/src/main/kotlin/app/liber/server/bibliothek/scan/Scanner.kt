@@ -1,9 +1,10 @@
 package app.liber.server.bibliothek.scan
 
+import app.liber.server.Einstellungen
 import app.liber.server.backend.AbsIdIndex
 import app.liber.server.backend.AbsIdQuelle
 import app.liber.server.backend.NichtVerfuegbar
-import app.liber.server.backend.absIdIndexLaden
+import app.liber.server.backend.absIdIndexVersuchen
 import app.liber.server.bibliothek.BibliothekDb
 import app.liber.server.bibliothek.Buch
 import app.liber.server.bibliothek.BuchZeile
@@ -61,6 +62,10 @@ data class ScanBericht(
     val uebersprungen: List<String> = emptyList(),
     /** Neue Bücher, die eine ABS-Item-ID übernommen haben (E19); zählt zu [neu]. */
     val uebernommen: Int = 0,
+    /** Neue Kandidaten, die auf ABS warten und in diesem Lauf nicht angelegt wurden (Fix-Welle C, I1). */
+    val zurueckgestellt: Int = 0,
+    /** Bücher mit eigener ID, die nachträglich auf ihre ABS-ID umgeschlüsselt wurden (I1). */
+    val umgeschluesselt: Int = 0,
 )
 
 /** So viele Bücher schreibt der Scanner je Transaktion (E9). */
@@ -104,8 +109,15 @@ private object Feld {
  * und bleibt sonst für den nächsten Lauf liegen (E10): kein Eintrag, nichts ungültig, nichts fehlend.
  *
  * Ein neues Buch übernimmt die ABS-Item-ID aus [absIds], wenn genau ein ABS-Item denselben absoluten
- * Pfad hat und die ID in `liber.db` noch frei ist (E19); sonst bekommt es eine neue. Wiedererkannte
- * Bücher behalten immer ihre ID. Ist [gesperrt] gesetzt (Grund, z. B. kein Admin-Token für die
+ * Pfad hat und die ID in `liber.db` noch frei ist (E19). Damit diese Übernahme nie verloren geht (Fix-Welle C, I1):
+ * - Lässt sich der ABS-Index nicht laden, wird in diesem Lauf kein neues Buch angelegt (später erneut).
+ * - Kennt ABS den Pfad nicht, wartet der Kandidat (`wartet_auf_abs`) und bekommt erst nach [absWartenMs] ab dem
+ *   ersten Sehen eine eigene ID; das gilt für jeden Lauf (Vollscan, Teilscan, Watcher, Anstossen).
+ * - Meldet ABS den Pfad, aber mehrdeutig oder mit einer schon vergebenen ID, gibt es sofort eine eigene ID.
+ * - Ein Vollscan schlüsselt Bücher mit eigener ID (`abs_id_offen`), ohne lokalen Fortschritt, auf die ABS-ID
+ *   um, sobald ABS ihren Pfad eindeutig meldet ([BibliothekDb.umschluesseln], Cover-Ordner zieht mit).
+ * Ohne [absIds] (nur Tests; im Betrieb sperrt [gesperrt] dann jeden Scan) gibt es sofort eigene IDs.
+ * Wiedererkannte Bücher behalten ihre ID. Ist [gesperrt] gesetzt (Grund, z. B. kein Admin-Token für die
  * ID-Übernahme), läuft kein Scan: jeder Lauf und [anstossen] werfen [NichtVerfuegbar] mit diesem Grund.
  */
 class Scanner(
@@ -118,6 +130,7 @@ class Scanner(
     private val ausgelastetGrenzeMs: Long = 60_000,
     private val absIds: AbsIdQuelle? = null,
     private val gesperrt: String? = null,
+    private val absWartenMs: Long = Einstellungen.ABS_WARTEN_VORGABE_MS,
 ) {
     init {
         require(parallel >= 1) { "parallel muss mindestens 1 sein" }
@@ -189,7 +202,7 @@ class Scanner(
                 else -> gelistet += Gelistet(w, lauf.kandidaten, lauf.vollstaendig) { true }
             }
         }
-        laufen(jetzt, zeilen, gelistet, unsicher).copy(uebersprungen = uebersprungen)
+        laufen(jetzt, zeilen, gelistet, unsicher, nachtraeglich = true).copy(uebersprungen = uebersprungen)
     }
 
     /**
@@ -216,7 +229,7 @@ class Scanner(
             return@exklusiv ScanBericht(fehlt = ids.size)
         }
         val lauf = ordnerLauf(wurzel, schluessel)
-        laufen(jetzt, zeilen, listOf(Gelistet(wurzel, lauf.kandidaten, lauf.vollstaendig, imTeilbaum)), unsicher)
+        laufen(jetzt, zeilen, listOf(Gelistet(wurzel, lauf.kandidaten, lauf.vollstaendig, imTeilbaum)), unsicher, nachtraeglich = false)
     }
 
     /** Wirft [NichtVerfuegbar], wenn Scans gesperrt sind ([gesperrt]). */
@@ -244,7 +257,7 @@ class Scanner(
     /** Eine gelistete Wurzel (ganz oder Teilbaum); [bereich] sagt, welche relpfade der Lauf abdeckt. */
     private class Gelistet(val wurzel: Wurzel, val kandidaten: List<Kandidat>, var vollstaendig: Boolean, val bereich: (String) -> Boolean)
 
-    private enum class Art { NEU, GEAENDERT, VERSCHOBEN, UNVERAENDERT }
+    private enum class Art { NEU, GEAENDERT, VERSCHOBEN, UNVERAENDERT, ZURUECKGESTELLT }
 
     /** [speicherung] bzw. [ort] ist das Geschriebene; beide null: nichts zu schreiben. */
     private class Ergebnis(val art: Art, val ungueltig: Boolean, val speicherung: Speicherung? = null, val ort: Ortsangabe? = null)
@@ -257,8 +270,15 @@ class Scanner(
      * schreiben, dann in vollständig gelaufenen Bereichen die nicht gesehenen Bücher als fehlend
      * markieren. Zeilen von Wurzeln in [unsicher] (offline, leer) oder von unvollständig gelisteten
      * Wurzeln gelten als vorhanden, damit kein Kandidat ihre IDs über ino oder Fingerprint nimmt (E15).
+     * Mit [nachtraeglich] (Vollscan) werden danach Bücher mit eigener ID auf ihre ABS-ID umgeschlüsselt (I1).
      */
-    private suspend fun laufen(jetzt: Long, zeilen: List<BuchZeile>, gelistet: List<Gelistet>, unsicher: Set<Long>): ScanBericht {
+    private suspend fun laufen(
+        jetzt: Long,
+        zeilen: List<BuchZeile>,
+        gelistet: List<Gelistet>,
+        unsicher: Set<Long>,
+        nachtraeglich: Boolean,
+    ): ScanBericht {
         val nachWurzel = wurzeln.associateBy { it.id }
         val gelistetNach = gelistet.associateBy { it.wurzel.id }
 
@@ -323,9 +343,11 @@ class Scanner(
             }
         }
 
-        // ABS-IDs nur holen, wenn es neue Bücher gibt (E19); ohne ABS ein leerer Index.
-        val index = if (arbeiten.any { it.alt == null }) absIdIndexLaden(absIds) else AbsIdIndex.LEER
-        val neueIds = NeueIds(index)
+        // ABS-IDs nur holen, wenn es neue Bücher oder (im Vollscan) offene eigene IDs gibt (E19, I1).
+        val brauchtIndex = arbeiten.any { it.alt == null } || (nachtraeglich && zeilen.any { it.absIdOffen })
+        val quelle = absIds
+        val index: AbsIdIndex? = if (quelle != null && brauchtIndex) absIdIndexVersuchen(quelle) else null
+        val neueIds = NeueIds(index, mitQuelle = quelle != null, jetzt)
 
         var bericht = ScanBericht()
         for (stapel in arbeiten.chunked(STAPEL)) {
@@ -340,6 +362,7 @@ class Scanner(
                     Art.GEAENDERT -> bericht.copy(geaendert = bericht.geaendert + 1)
                     Art.VERSCHOBEN -> bericht.copy(verschoben = bericht.verschoben + 1)
                     Art.UNVERAENDERT -> bericht.copy(unveraendert = bericht.unveraendert + 1)
+                    Art.ZURUECKGESTELLT -> bericht.copy(zurueckgestellt = bericht.zurueckgestellt + 1)
                 }
                 if (e.ungueltig) bericht = bericht.copy(ungueltig = bericht.ungueltig + 1)
             }
@@ -353,15 +376,78 @@ class Scanner(
         }
         db.fehltSetzen(fehlend, jetzt)
         gelistet.filter { !it.vollstaendig }.forEach { log.warn("Lauf in {} unvollständig; nichts als fehlend markiert", it.wurzel.pfad) }
+
+        // Warteliste (I1): angelegte Bücher und in vollständig gelisteten Bereichen verschwundene Kandidaten fallen weg.
+        val vollstaendig = gelistet.filter { it.vollstaendig }.associateBy { it.wurzel.id }
+        val verschwunden = db.wartende().filter { (w, rel) ->
+            vollstaendig[w]?.let { g -> g.bereich(rel) && (w to rel) !in schluessel } ?: false
+        }
+        db.wartendeEntfernen(verschwunden)
+        if (quelle != null && index == null && bericht.zurueckgestellt > 0) {
+            log.warn("ABS-Index nicht geladen: {} neue Bücher zurückgestellt, Lauf unvollständig (nächster Lauf erneut)", bericht.zurueckgestellt)
+        } else if (bericht.zurueckgestellt > 0) {
+            log.info("{} neue Bücher warten auf ihr ABS-Item (höchstens {} h)", bericht.zurueckgestellt, absWartenMs / 3_600_000)
+        }
+        val umgeschluesselt = if (nachtraeglich && index != null) nachtraeglichUebernehmen(index) else 0
+
         val uebernommen = neueIds.uebernommen()
         if (bericht.neu > 0) {
-            if (index.groesse > 0 && uebernommen == 0) {
+            if (index != null && index.groesse > 0 && uebernommen == 0) {
                 log.warn("0 von {} neuen Büchern haben eine ABS-ID übernommen, obwohl ABS {} Pfade meldet: Pfade prüfen", bericht.neu, index.groesse)
             } else {
                 log.info("{} von {} neuen Büchern haben eine ABS-ID übernommen", uebernommen, bericht.neu)
             }
         }
-        return bericht.copy(fehlt = fehlend.size, uebernommen = uebernommen)
+        return bericht.copy(fehlt = fehlend.size, uebernommen = uebernommen, umgeschluesselt = umgeschluesselt)
+    }
+
+    /**
+     * Nachträgliche Übernahme (I1): Jedes Buch mit offener ID, dessen Pfad ABS jetzt eindeutig meldet, bekommt die
+     * ABS-ID, wenn sie frei ist und kein lokaler Fortschritt an der eigenen ID hängt (der bliebe sonst zurück).
+     * Meldet ABS genau die eigene ID, gilt sie als bestätigt. Zuerst zieht der Cover-Ordner um, dann die Zeile;
+     * scheitert die Zeile, zieht er zurück. Gibt die Zahl der umgeschlüsselten Bücher.
+     */
+    private fun nachtraeglichUebernehmen(index: AbsIdIndex): Int {
+        var anzahl = 0
+        val nachWurzel = wurzeln.associateBy { it.id }
+        for (z in db.zeilen().filter { it.absIdOffen }) {
+            val w = nachWurzel[z.wurzelId] ?: continue
+            val pfad = w.pfad.resolve(z.buch.relPfad)
+            val real = try {
+                pfad.toRealPath()
+            } catch (e: IOException) {
+                null
+            }
+            val abs = index.ids(listOfNotNull(pfad, real)).singleOrNull() ?: continue
+            val alt = z.buch.id
+            if (abs == alt) {
+                db.absIdBestaetigen(alt)
+                continue
+            }
+            if (db.zeile(abs) != null || db.hatLokalenFortschritt(alt)) {
+                log.info("{} bleibt bei seiner ID: ABS-ID {} vergeben oder lokaler Fortschritt", z.buch.relPfad, abs)
+                continue
+            }
+            try {
+                cover.umbenennen(alt, abs)
+            } catch (e: Exception) {
+                log.warn("Cover von {} nicht umgezogen ({}): ID bleibt", z.buch.relPfad, e.toString())
+                continue
+            }
+            val ok = try {
+                db.umschluesseln(alt, abs)
+            } catch (e: Exception) {
+                log.error("Umschlüsseln von {} gescheitert", z.buch.relPfad, e)
+                false
+            }
+            if (ok) {
+                anzahl++
+                log.info("{} übernimmt nachträglich die ABS-ID {} (vorher {})", z.buch.relPfad, abs, alt)
+            } else {
+                runCatching { cover.umbenennen(abs, alt) }.onFailure { log.error("Cover von {} nicht zurückgezogen", z.buch.relPfad, it) }
+            }
+        }
+        return anzahl
     }
 
     /**
@@ -408,17 +494,30 @@ class Scanner(
         }
     }
 
+    /** Die ID eines neuen Buchs: aus ABS, eigene (UUID, gilt als offen) oder noch keine (warten). */
+    private sealed interface IdWahl {
+        data class Abs(val id: String) : IdWahl
+        data class Eigen(val id: String) : IdWahl
+        data object Warten : IdWahl
+    }
+
     /**
-     * IDs für neue Bücher eines Laufs: die ABS-ID aus [index], wenn eindeutig und weder in `liber.db` noch
-     * schon in diesem Lauf vergeben, sonst eine neue UUID.
+     * IDs für neue Bücher eines Laufs (I1): die ABS-ID aus [index], wenn eindeutig und weder in `liber.db` noch
+     * schon in diesem Lauf vergeben. Kennt ABS den Pfad nicht, wartet der Kandidat bis [absWartenMs] ab dem ersten
+     * Sehen; ist [index] null (ABS nicht geladen), wartet er immer. Ohne Quelle ([mitQuelle] false) sofort eine UUID.
      */
-    private inner class NeueIds(private val index: AbsIdIndex) {
+    private inner class NeueIds(private val index: AbsIdIndex?, private val mitQuelle: Boolean, private val jetzt: Long) {
         private val vergeben = ConcurrentHashMap.newKeySet<String>()
 
         /** Übernommene ABS-IDs, die auch geschrieben wurden. */
         fun uebernommen(): Int = vergeben.count { db.zeile(it) != null }
 
-        fun fuer(k: Kandidat): String {
+        fun fuer(k: Kandidat): IdWahl {
+            if (!mitQuelle) return IdWahl.Eigen(UUID.randomUUID().toString())
+            if (index == null) {
+                db.wartetSeit(k.wurzel.id, k.relPfad, jetzt)
+                return IdWahl.Warten
+            }
             val pfade = listOfNotNull(
                 k.wurzel.pfad.resolve(k.relPfad),
                 try {
@@ -427,13 +526,20 @@ class Scanner(
                     null
                 },
             )
-            val abs = index.idFuer(pfade)
+            val ids = index.ids(pfade)
+            if (ids.isEmpty()) {
+                val seit = db.wartetSeit(k.wurzel.id, k.relPfad, jetzt)
+                if (jetzt - seit < absWartenMs) return IdWahl.Warten
+                log.info("{} hat seit {} h kein ABS-Item: eigene ID", k.relPfad, (jetzt - seit) / 3_600_000)
+                return IdWahl.Eigen(UUID.randomUUID().toString())
+            }
+            val abs = ids.singleOrNull()
             if (abs != null && db.zeile(abs) == null && vergeben.add(abs)) {
                 log.debug("{} übernimmt die ABS-ID {}", k.relPfad, abs)
-                return abs
+                return IdWahl.Abs(abs)
             }
-            if (abs != null) log.info("ABS-ID für {} schon vergeben: neue ID", k.relPfad)
-            return UUID.randomUUID().toString()
+            log.info("ABS-ID für {} mehrdeutig oder schon vergeben: neue ID", k.relPfad)
+            return IdWahl.Eigen(UUID.randomUUID().toString())
         }
     }
 
@@ -475,8 +581,16 @@ class Scanner(
             return Ergebnis(art, false, ort = if (gleich) null else ort)
         }
 
+        // Die ID eines neuen Buchs steht vor dem Lesen fest: Wer auf ABS wartet, wird gar nicht erst gelesen.
+        val wahl = if (alt == null) neueIds.fuer(k) else null
+        if (wahl == IdWahl.Warten) return Ergebnis(Art.ZURUECKGESTELLT, false)
         val e = extrahieren(k) ?: return null
-        val id = alt?.buch?.id ?: neueIds.fuer(k)
+        val id = alt?.buch?.id ?: when (wahl) {
+            is IdWahl.Abs -> wahl.id
+            is IdWahl.Eigen -> wahl.id
+            else -> error("keine ID")
+        }
+        val offenNeu = wahl is IdWahl.Eigen
         val vonHand = alt?.vonHand.orEmpty()
         val coverInfo = if (Feld.COVER !in vonHand && e.cover != null) {
             try {
@@ -488,13 +602,13 @@ class Scanner(
         } else {
             null
         }
-        val zeile = uebernehmen(id, alt, k, e, fingerprint, summe, jetzt, coverInfo)
+        val zeile = uebernehmen(id, alt, k, e, fingerprint, summe, jetzt, coverInfo, offenNeu)
         val dateien = k.dateien.map { d -> dateiZeile(d, dbArt(d, e.primaer)) }
         val (spuren, kapitel) = spurenUndKapitel(alt, altDateien, k, e)
         // In der Schreib-Transaktion gegen die dann gespeicherte Zeile neu bilden: Ein inzwischen von Hand
         // gesetztes Feld bleibt so stehen. Ist ein bekanntes Buch inzwischen weg, wird es nicht neu angelegt.
         val neuBerechnen: (BuchZeile?) -> BuchZeile? = { aktuell ->
-            if (alt != null && aktuell == null) null else uebernehmen(id, aktuell, k, e, fingerprint, summe, jetzt, coverInfo)
+            if (alt != null && aktuell == null) null else uebernehmen(id, aktuell, k, e, fingerprint, summe, jetzt, coverInfo, offenNeu)
         }
         return Ergebnis(art, e.ungueltig, Speicherung(zeile, dateien, spuren, kapitel, ftsText(zeile.buch), neuBerechnen))
     }
@@ -523,7 +637,10 @@ class Scanner(
         }
     }
 
-    /** Neue Zeile aus [e]; Felder in `von_hand` und alles, was der Scan nicht kennt, kommen aus [alt]. */
+    /**
+     * Neue Zeile aus [e]; Felder in `von_hand` und alles, was der Scan nicht kennt, kommen aus [alt].
+     * [offenNeu]: ein neues Buch mit eigener ID (`abs_id_offen`); ein bekanntes behält seinen Stand.
+     */
     private fun uebernehmen(
         id: String,
         alt: BuchZeile?,
@@ -533,6 +650,7 @@ class Scanner(
         summe: Long,
         jetzt: Long,
         coverInfo: CoverInfo?,
+        offenNeu: Boolean,
     ): BuchZeile {
         val m = e.meta
         val hand = alt?.vonHand.orEmpty()
@@ -578,6 +696,7 @@ class Scanner(
             gescannt = jetzt,
             fehltSeit = null,
             vonHand = hand,
+            absIdOffen = alt?.absIdOffen ?: offenNeu,
         )
         if (alt == null || inhalt(alt) == inhalt(zeile)) return zeile
         return zeile.copy(buch = zeile.buch.copy(geaendert = jetzt))

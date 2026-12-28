@@ -54,10 +54,18 @@ data class Einstellungen(
     val hoerbuecherDir: Path = medienDir.resolve("hoerbuecher"),
     /** Uhrzeit des nächtlichen Vollscans (LIBER_SCAN_ZEIT, `HH:mm`, Ortszeit). */
     val scanZeit: LocalTime = SCAN_ZEIT_VORGABE,
+    /**
+     * So lange wartet ein neues Buch, das ABS noch nicht kennt, auf sein ABS-Item, bevor es eine eigene ID bekommt
+     * (LIBER_ABS_WARTEN_H, ganze Stunden ≥ 0; Fix-Welle C, I1).
+     */
+    val absWartenMs: Long = ABS_WARTEN_VORGABE_MS,
 ) {
     companion object {
         /** Vorgabe für [scanZeit]. */
         val SCAN_ZEIT_VORGABE: LocalTime = LocalTime.of(3, 30)
+
+        /** Vorgabe für [absWartenMs]: 24 h. */
+        const val ABS_WARTEN_VORGABE_MS: Long = 24L * 60 * 60 * 1000
 
         fun ausUmgebung(env: Map<String, String>): Einstellungen {
             val medienDir = Paths.get(env["MEDIEN_DIR"] ?: "/srv/medien")
@@ -86,6 +94,7 @@ data class Einstellungen(
                 hoerbuecherDir = env["HOERBUECHER_DIR"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it.trim()) }
                     ?: medienDir.resolve("hoerbuecher"),
                 scanZeit = scanZeit(env["LIBER_SCAN_ZEIT"]),
+                absWartenMs = absWarten(env["LIBER_ABS_WARTEN_H"]),
             )
         }
 
@@ -99,6 +108,17 @@ data class Einstellungen(
                 log.warn("LIBER_BACKEND «{}» leer oder unbekannt (nativ oder abs): nativ", wert)
                 BackendArt.NATIV
             }
+        }
+
+        /** Ganze Stunden ≥ 0 in ms; fehlt der Wert: [ABS_WARTEN_VORGABE_MS]; Ungültiges: Vorgabe mit Warnung. */
+        internal fun absWarten(wert: String?): Long {
+            if (wert == null) return ABS_WARTEN_VORGABE_MS
+            val h = wert.trim().toLongOrNull()?.takeIf { it in 0..24L * 365 }
+            if (h == null) {
+                log.warn("LIBER_ABS_WARTEN_H «{}» ungültig (ganze Stunden ≥ 0): 24 h", wert)
+                return ABS_WARTEN_VORGABE_MS
+            }
+            return h * 60 * 60 * 1000
         }
 
         /** `HH:mm` (24 h); fehlt der Wert: [SCAN_ZEIT_VORGABE]; Ungültiges: Vorgabe mit Warnung. */

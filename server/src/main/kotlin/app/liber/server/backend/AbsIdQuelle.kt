@@ -12,7 +12,7 @@ import java.text.Normalizer
 
 private val log = LoggerFactory.getLogger("app.liber.server.backend.AbsIdQuelle")
 
-/** So lange darf das Holen der ABS-Items dauern; danach scannt der Lauf mit neuen IDs weiter. */
+/** So lange darf das Holen der ABS-Items dauern; danach scannt der Lauf ohne neue Bücher weiter. */
 internal const val ABS_IDS_ZEIT_MS = 120_000L
 
 /** Ein ABS-Item für die ID-Übernahme: seine ID und sein absoluter Pfad (nur intern, geht nie nach aussen). */
@@ -20,7 +20,7 @@ data class AbsItemPfad(val id: String, val pfad: String)
 
 /**
  * Woher der Scanner die ABS-Items für die ID-Übernahme holt (E19). Nur lesend; wirft, wenn ABS nicht
- * erreichbar ist (der Scanner fängt das ab und vergibt dann neue IDs).
+ * erreichbar ist (der Scanner fängt das ab und legt dann in diesem Lauf keine neuen Bücher an).
  */
 fun interface AbsIdQuelle {
     suspend fun items(): List<AbsItemPfad>
@@ -54,10 +54,10 @@ class AbsIdIndex private constructor(private val nachPfad: Map<String, Set<Strin
     val groesse: Int get() = nachPfad.size
 
     /** Die ABS-ID für [pfade] (dieselbe Stelle, z. B. lexikalisch und real aufgelöst), oder null. */
-    fun idFuer(pfade: Collection<Path>): String? {
-        val ids = pfade.flatMapTo(HashSet()) { nachPfad[pfadSchluessel(it)].orEmpty() }
-        return ids.singleOrNull()
-    }
+    fun idFuer(pfade: Collection<Path>): String? = ids(pfade).singleOrNull()
+
+    /** Alle ABS-IDs zu [pfade]; leer = ABS kennt die Stelle nicht, mehr als eine = mehrdeutig. */
+    fun ids(pfade: Collection<Path>): Set<String> = pfade.flatMapTo(HashSet()) { nachPfad[pfadSchluessel(it)].orEmpty() }
 
     companion object {
         val LEER = AbsIdIndex(emptyMap())
@@ -88,15 +88,22 @@ class AbsIdIndex private constructor(private val nachPfad: Map<String, Set<Strin
  */
 suspend fun absIdIndexLaden(quelle: AbsIdQuelle?, zeitMs: Long = ABS_IDS_ZEIT_MS): AbsIdIndex {
     if (quelle == null) return AbsIdIndex.LEER
-    return try {
+    return absIdIndexVersuchen(quelle, zeitMs) ?: AbsIdIndex.LEER
+}
+
+/**
+ * Wie [absIdIndexLaden], aber null bei Ausfall oder Zeitüberschreitung (mit Warnung): Der Scanner legt dann in
+ * diesem Lauf keine neuen Bücher an (Fix-Welle C, I1), damit keine ID-Übernahme verloren geht.
+ */
+suspend fun absIdIndexVersuchen(quelle: AbsIdQuelle, zeitMs: Long = ABS_IDS_ZEIT_MS): AbsIdIndex? =
+    try {
         AbsIdIndex.aus(withTimeout(zeitMs) { quelle.items() })
     } catch (e: TimeoutCancellationException) {
-        log.warn("ABS-Items nicht rechtzeitig geholt ({} ms): neue Bücher bekommen neue IDs", zeitMs)
-        AbsIdIndex.LEER
+        log.warn("ABS-Items nicht rechtzeitig geholt ({} ms): neue Bücher warten auf den nächsten Lauf", zeitMs)
+        null
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        log.warn("ABS nicht erreichbar ({}): neue Bücher bekommen neue IDs", e.toString())
-        AbsIdIndex.LEER
+        log.warn("ABS nicht erreichbar ({}): neue Bücher warten auf den nächsten Lauf", e.toString())
+        null
     }
-}

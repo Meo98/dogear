@@ -98,6 +98,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             if (version < 7) migrierenAuf7(st)
             if (version < 8) migrierenAuf8(st)
             if (version < 9) migrierenAuf9(st)
+            if (version < 10) migrierenAuf10(st)
         }
     }
 
@@ -372,6 +373,40 @@ class AnfrageDb(pfad: Path) : Closeable {
                     "DELETE FROM buch_fts WHERE rowid = old.nr; DELETE FROM buch_tri WHERE rowid = old.nr; END",
             )
             st.execute("PRAGMA user_version = 9")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 10 (Fix-Welle C):
+     * - `wartet_auf_abs`: neue Bücher, für die ABS noch kein Item meldet, mit dem ersten Sichtzeitpunkt. Der Scanner
+     *   legt sie erst an, wenn ABS sie kennt (dann mit der ABS-ID) oder die Wartezeit um ist (dann mit eigener ID).
+     * - `buch.abs_id_offen`: 1 = die ID stammt nicht (sicher) aus ABS; ein späterer Vollscan darf sie auf die
+     *   ABS-ID umschlüsseln. Bestehende Bücher bekommen 1 (Herkunft unbekannt, der nächste Abgleich klärt es).
+     * - `buch.erneut_lesen`: 1 = ungültig nur wegen Zeitüberschreitung/Auslastung; der nächste Lauf liest neu.
+     * Alles in einer Transaktion.
+     */
+    private fun migrierenAuf10(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            st.execute(
+                "CREATE TABLE IF NOT EXISTS wartet_auf_abs (wurzel INTEGER NOT NULL, relpfad TEXT NOT NULL, " +
+                    "erstmals INTEGER NOT NULL, PRIMARY KEY (wurzel, relpfad))",
+            )
+            val spalten = st.executeQuery("PRAGMA table_info(buch)").use { rs ->
+                buildList { while (rs.next()) add(rs.getString("name")) }
+            }
+            if ("abs_id_offen" !in spalten) {
+                st.execute("ALTER TABLE buch ADD COLUMN abs_id_offen INTEGER NOT NULL DEFAULT 0")
+                st.execute("UPDATE buch SET abs_id_offen = 1")
+            }
+            if ("erneut_lesen" !in spalten) st.execute("ALTER TABLE buch ADD COLUMN erneut_lesen INTEGER NOT NULL DEFAULT 0")
+            st.execute("PRAGMA user_version = 10")
             verbindung.commit()
         } catch (e: Exception) {
             verbindung.rollback()

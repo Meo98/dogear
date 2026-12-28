@@ -87,6 +87,24 @@ class CoverAblage(stateDir: Path, cacheDir: Path) {
         }
     }
 
+    /**
+     * Zieht die Originale von [alt] nach [neu] um (ID-Umschreibung, I1); die Vorschauen von [alt] werden verworfen
+     * (sie entstehen neu). Hat [alt] keine Originale, passiert nichts. Wirft, wenn [neu] schon Originale hat.
+     */
+    fun umbenennen(alt: String, neu: String) {
+        pruefeId(alt)
+        pruefeId(neu)
+        val von = originale.resolve(alt)
+        val nach = originale.resolve(neu)
+        synchronized(sperre(von)) {
+            synchronized(sperre(nach)) {
+                if (Files.isDirectory(von)) Files.move(von, nach, StandardCopyOption.ATOMIC_MOVE)
+            }
+        }
+        val cache = vorschauen.resolve(alt)
+        synchronized(sperre(cache)) { cache.toFile().deleteRecursively() }
+    }
+
     private fun sperre(pfad: Path): Any = sperren[Math.floorMod(pfad.toString().hashCode(), SPERREN)]
 
     private fun schreibeAtomar(ordner: Path, name: String, bytes: ByteArray) {

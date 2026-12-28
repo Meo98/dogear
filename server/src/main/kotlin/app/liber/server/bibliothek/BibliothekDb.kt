@@ -37,6 +37,10 @@ data class BuchZeile(
     val gescannt: Long,
     val fehltSeit: Long?,
     val vonHand: Set<String>,
+    /** Die ID stammt nicht (sicher) aus ABS; ein Vollscan darf sie auf die ABS-ID umschlüsseln (Fix-Welle C, I1). */
+    val absIdOffen: Boolean = false,
+    /** Ungültig nur wegen Zeitüberschreitung/Auslastung: der nächste Lauf liest das Buch neu. */
+    val erneutLesen: Boolean = false,
 )
 
 /** Eine Datei eines Buchs; [art] ist `ebook`, `ebook_neben`, `audio`, `bild`, `beigabe` oder `sonst`. */
@@ -356,6 +360,7 @@ class BibliothekDb(private val db: AnfrageDb) {
             "wurzel", "relpfad", "ist_datei", "dev", "ino", "fingerprint", "groesse", "format", "titel", "untertitel",
             "beschreibung_html", "beschreibung", "isbn", "asin", "sprache", "verlag", "jahr", "genres", "tags", "dauer",
             "cover", "cover_hash", "hinzugefuegt", "geaendert", "gescannt", "fehlt_seit", "ungueltig", "von_hand",
+            "abs_id_offen", "erneut_lesen",
         )
         // Upsert statt REPLACE: REPLACE löscht die alte Zeile, und die Kaskade nähme Spuren und Kapitel mit.
         val sql = "INSERT INTO buch (id, ${spalten.joinToString()}) VALUES (?${", ?".repeat(spalten.size)}) " +
@@ -391,6 +396,8 @@ class BibliothekDb(private val db: AnfrageDb) {
             ps.langOderNull(++i, z.fehltSeit)
             ps.setInt(++i, if (b.ungueltig) 1 else 0)
             ps.setString(++i, LiberJson.encodeToString(textListe, z.vonHand.toList()))
+            ps.setInt(++i, if (z.absIdOffen) 1 else 0)
+            ps.setInt(++i, if (z.erneutLesen) 1 else 0)
             ps.executeUpdate()
         }
     }
@@ -464,7 +471,93 @@ class BibliothekDb(private val db: AnfrageDb) {
             gescannt = getLong("gescannt"),
             fehltSeit = fehltSeit,
             vonHand = LiberJson.decodeFromString(textListe, getString("von_hand")).toSet(),
+            absIdOffen = getInt("abs_id_offen") != 0,
+            erneutLesen = getInt("erneut_lesen") != 0,
         )
+    }
+
+    /** true, solange `buch` keine Zeile hat (Hybrid-Weiche, Fix-Welle C, I3). */
+    fun leer(): Boolean = synchronized(db) {
+        verbindung.createStatement().use { st -> st.executeQuery("SELECT NOT EXISTS (SELECT 1 FROM buch)").use { it.next(); it.getInt(1) != 0 } }
+    }
+
+    /**
+     * Seit wann der Kandidat [relPfad] in Wurzel [wurzelId] auf ein ABS-Item wartet; beim ersten Mal wird [jetzt]
+     * gemerkt (Tabelle `wartet_auf_abs`, I1).
+     */
+    fun wartetSeit(wurzelId: Long, relPfad: String, jetzt: Long): Long = synchronized(db) {
+        verbindung.prepareStatement("INSERT OR IGNORE INTO wartet_auf_abs (wurzel, relpfad, erstmals) VALUES (?, ?, ?)").use { ps ->
+            ps.setLong(1, wurzelId); ps.setString(2, relPfad); ps.setLong(3, jetzt)
+            ps.executeUpdate()
+        }
+        liste("SELECT erstmals FROM wartet_auf_abs WHERE wurzel = ? AND relpfad = ?", wurzelId, relPfad) { it.getLong(1) }.single()
+    }
+
+    /** Alle wartenden Kandidaten als (Wurzel, relpfad). */
+    fun wartende(): List<Pair<Long, String>> = synchronized(db) {
+        liste("SELECT wurzel, relpfad FROM wartet_auf_abs ORDER BY wurzel, relpfad") { it.getLong(1) to it.getString(2) }
+    }
+
+    /** Entfernt [eintraege] aus `wartet_auf_abs` und dazu jeden Eintrag, dessen Pfad schon ein Buch hat. */
+    fun wartendeEntfernen(eintraege: Collection<Pair<Long, String>>) = synchronized(db) {
+        transaktion {
+            verbindung.prepareStatement("DELETE FROM wartet_auf_abs WHERE wurzel = ? AND relpfad = ?").use { ps ->
+                for ((w, rel) in eintraege) {
+                    ps.setLong(1, w); ps.setString(2, rel)
+                    ps.executeUpdate()
+                }
+            }
+            verbindung.createStatement().use { st ->
+                st.executeUpdate(
+                    "DELETE FROM wartet_auf_abs WHERE EXISTS (SELECT 1 FROM buch b WHERE b.wurzel = wartet_auf_abs.wurzel " +
+                        "AND b.relpfad = wartet_auf_abs.relpfad)",
+                )
+            }
+        }
+    }
+
+    /** ABS meldet für das Buch [id] genau diese ID: Sie gilt nun als übernommen (`abs_id_offen = 0`). */
+    fun absIdBestaetigen(id: String) = synchronized(db) {
+        verbindung.prepareStatement("UPDATE buch SET abs_id_offen = 0 WHERE id = ?").use { ps ->
+            ps.setString(1, id)
+            ps.executeUpdate()
+        }
+        Unit
+    }
+
+    /** Ob irgendein Benutzer für [buchId] einen lokalen Lesestand hat. */
+    fun hatLokalenFortschritt(buchId: String): Boolean = synchronized(db) {
+        liste("SELECT 1 FROM fortschritt_lokal WHERE buch = ? LIMIT 1", buchId) { 1 }.isNotEmpty()
+    }
+
+    /**
+     * Schlüsselt das Buch [alt] (ID nicht aus ABS, ohne lokalen Fortschritt) auf die ABS-ID [neu] um, in einer
+     * Transaktion: `buch.nr` bleibt (Suche folgt über die rowid), Kindtabellen folgen per Kaskade, die Spalte
+     * `buch_fts.buch` und `anfrage.buch_id` werden nachgeführt (E6). false (nichts geändert), wenn [neu] schon
+     * vergeben ist, [alt] fehlt, seine ID schon übernommen ist oder es lokalen Fortschritt gibt.
+     */
+    fun umschluesseln(alt: String, neu: String): Boolean = synchronized(db) {
+        var ok = false
+        transaktion {
+            val frei = liste("SELECT 1 FROM buch WHERE id = ?", neu) { 1 }.isEmpty()
+            val nr = liste("SELECT nr FROM buch WHERE id = ? AND abs_id_offen = 1", alt) { it.getLong(1) }.singleOrNull()
+            val fortschritt = liste("SELECT 1 FROM fortschritt_lokal WHERE buch = ? LIMIT 1", alt) { 1 }.isNotEmpty()
+            if (!frei || nr == null || fortschritt) return@transaktion
+            verbindung.prepareStatement("UPDATE buch SET id = ?, abs_id_offen = 0 WHERE nr = ?").use { ps ->
+                ps.setString(1, neu); ps.setLong(2, nr)
+                ps.executeUpdate()
+            }
+            verbindung.prepareStatement("UPDATE buch_fts SET buch = ? WHERE rowid = ?").use { ps ->
+                ps.setString(1, neu); ps.setLong(2, nr)
+                ps.executeUpdate()
+            }
+            verbindung.prepareStatement("UPDATE anfrage SET buch_id = ? WHERE buch_id = ?").use { ps ->
+                ps.setString(1, neu); ps.setString(2, alt)
+                ps.executeUpdate()
+            }
+            ok = true
+        }
+        ok
     }
 
     /** Lokaler Lesestand von [benutzer] (ABS-Benutzer-ID) für [buchId]; null = keiner (E19). */
