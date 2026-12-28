@@ -20,7 +20,9 @@ shipped and are listed at the end for completeness.
 | kotlinx-io (core, bytestring) | 0.5.4 | Apache-2.0 | https://github.com/Kotlin/kotlinx-io |
 | Logback (classic, core) | 1.5.12 | EPL-1.0 or LGPL-2.1 (dual) | https://logback.qos.ch |
 | SLF4J API | 2.0.16 | MIT | https://www.slf4j.org |
-| TwelveMonkeys ImageIO (imageio-webp, imageio-core, imageio-metadata, common-lang, common-io, common-image) | 3.12.0 | BSD-3-Clause | https://github.com/haraldk/TwelveMonkeys |
+| TwelveMonkeys ImageIO (imageio-webp, imageio-jpeg, imageio-core, imageio-metadata, common-lang, common-io, common-image) | 3.15.3 | BSD-3-Clause | https://github.com/haraldk/TwelveMonkeys |
+| Apache PDFBox (pdfbox, pdfbox-io, fontbox) | 3.0.8 | Apache-2.0; bundled parts under their own terms (see below) | https://pdfbox.apache.org |
+| Apache Commons Logging (used by PDFBox) | 1.4.0 | Apache-2.0 | https://commons.apache.org/proper/commons-logging/ |
 | Typesafe Config | 1.4.3 | Apache-2.0 | https://github.com/lightbend/config |
 | Jansi | 2.4.1 | Apache-2.0 | https://github.com/fusesource/jansi |
 | SQLite JDBC (org.xerial:sqlite-jdbc, with bundled native SQLite) | 3.55.0.0 | Apache-2.0; parts from Zentus under BSD-2-Clause (see below); SQLite itself is public domain | https://github.com/xerial/sqlite-jdbc |
@@ -30,6 +32,15 @@ shipped and are listed at the end for completeness.
 
 Logback is used unmodified as a separate library; we use it under the EPL-1.0. Its
 source is available at https://github.com/qos-ch/logback.
+
+PDFBox bundles third-party parts whose licenses are listed in the `META-INF/LICENSE`
+file of `pdfbox-3.0.8.jar` (shipped unchanged with the JAR): code from the original
+PDFBox project (BSD-3-Clause), the Adobe Font Metrics of the 14 PDF core fonts and the
+Adobe Glyph List (Adobe, permissive), the Liberation Sans font (SIL Open Font License
+1.1), Unicode data files (Unicode license), parts of TwelveMonkeys ImageIO
+(BSD-3-Clause) and a CMYK ICC profile (CC0-1.0). FontBox and pdfbox-io carry the same
+Apache-2.0 text in their JARs. Their NOTICE files are reproduced below under
+«Apache-2.0 NOTICE files».
 
 SQLite JDBC ships `META-INF/maven/org.xerial/sqlite-jdbc/LICENSE.zentus` for the code it
 took over from the Zentus SQLite JDBC driver; its BSD terms ask binary redistributions to
@@ -290,9 +301,9 @@ remove scripts and `on…` attributes from EPUB documents before they reach the 
 
 Section 4(d) of the Apache License 2.0 requires passing on the NOTICE file of a work
 if it has one. We checked the shipped JAR files, the release APK and the npm packages of the web
-interface for NOTICE files; the only one found is OkHttp's below (pdfjs-dist and the
-other npm packages have none). Netty's project NOTICE applies as well. Both are reproduced
-here:
+interface for NOTICE files; found were those of Apache PDFBox, FontBox, PDFBox io,
+Apache Commons Logging and OkHttp below (pdfjs-dist and the other npm packages have
+none). Netty's project NOTICE applies as well. All are reproduced here:
 
 **Netty** (from https://github.com/netty/netty/blob/4.1/NOTICE.txt):
 
@@ -306,6 +317,64 @@ here:
 
 Netty's NOTICE file also lists the third-party code that Netty itself contains, with
 their licenses; see the link above for the full list.
+
+**Apache PDFBox** ships `META-INF/NOTICE` in `pdfbox-3.0.8.jar`:
+
+> Apache PDFBox
+> Copyright 2002-2026 The Apache Software Foundation
+>
+>
+> This product includes software developed at
+> The Apache Software Foundation (http://www.apache.org/).
+> Based on source code contributed to the original PDFBox project.
+> Copyright (c) 2002-2007, www.pdfbox.org
+>
+> Includes the Adobe Glyph List
+> Copyright 1997, 1998, 2002, 2007, 2010 Adobe Systems Incorporated.
+>
+> Includes the Zapf Dingbats Glyph List
+> Copyright 2002, 2010 Adobe Systems Incorporated.
+>
+> Includes the Bidi Mirroring Glyph Property (BidiMirroring-8.0.0.txt)
+> Copyright 1991-2015 Unicode, Inc.
+>
+> Includes parts of TwelveMonkeys ImageIO
+> Copyright 2008-2016 Harald Kuhr
+>
+> Includes the CMYK ICC-profile (CGATS001Compat-v2-micro.icc)
+> https://github.com/saucecontrol/Compact-ICC-Profiles
+> Released to the public domain under the Creative Commons CC0 license by Clinton Ingram, saucecontrol
+
+**Apache FontBox** ships `META-INF/NOTICE` in `fontbox-3.0.8.jar`:
+
+> Apache FontBox
+> Copyright 2008-2026 The Apache Software Foundation
+>
+>
+> This product includes software developed at
+> The Apache Software Foundation (http://www.apache.org/).
+> Based on source code contributed to the original FontBox project.
+> Copyright (c) 2006-2007, www.fontbox.org
+>
+> Includes the Script Property (Scripts-10.0.0.txt)
+> Copyright 2017 Unicode, Inc.
+
+**Apache PDFBox io** ships `META-INF/NOTICE` in `pdfbox-io-3.0.8.jar`:
+
+> Apache PDFBox io
+> Copyright 2002-2026 The Apache Software Foundation
+>
+>
+> This product includes software developed at
+> The Apache Software Foundation (http://www.apache.org/).
+
+**Apache Commons Logging** ships `META-INF/NOTICE.txt` in `commons-logging-1.4.0.jar`:
+
+> Apache Commons Logging
+> Copyright 2001-2026 The Apache Software Foundation
+>
+> This product includes software developed at
+> The Apache Software Foundation (https://www.apache.org/).
 
 **OkHttp** ships `okhttp3/internal/publicsuffix/NOTICE`:
 
@@ -322,6 +391,7 @@ their licenses; see the link above for the full list.
 | [Audiobookshelf](https://github.com/advplyr/audiobookshelf) | GPL-3.0 | Liber talks to a separately running Audiobookshelf over its HTTP API. No Audiobookshelf code is copied into or linked with Liber. |
 | [Open Library](https://openlibrary.org) | Data CC0 | The server queries the public Open Library API for book suggestions (title, author, subjects). The data is CC0. Covers do not come from Open Library; they still come through Shelfmark. |
 | [readium CLI](https://github.com/readium/cli) (Readium go-toolkit), 0.11.0 in nixpkgs | BSD-3-Clause | The server starts `readium serve` as a local child process (127.0.0.1 only, only for `MEDIEN_DIR`) to serve EPUB files as a Readium Web Publication for the web reader (PDFs are shown with PDF.js). It is not part of this repository; the Nix package takes it from nixpkgs, outside Nix you install it yourself and set `READIUM` to its path. |
+| [FFmpeg](https://ffmpeg.org) (`ffprobe`, `ffmpeg`; `ffmpeg-headless` 9.0.2 in nixpkgs) | LGPL-2.1-or-later; the nixpkgs build also enables GPL and version-3 parts (its `meta.license`: LGPL-2.1-or-later, GPL-2.0-or-later, LGPL-3.0-or-later, GPL-3.0-or-later) | The server calls the external programs `ffprobe` (read audiobook metadata, chapters and duration) and `ffmpeg` (extract embedded covers) as separate processes, without a shell. No FFmpeg code is copied into or linked with Liber. The Nix package takes `ffmpeg-headless` from nixpkgs; outside Nix you install FFmpeg yourself or set `FFPROBE`/`FFMPEG` to the programs. |
 | [unrar](https://www.rarlab.com/) (RARLAB) | UnRAR license (freeware, not open source: extracting allowed, re-creating the RAR compression algorithm not) | The server calls the external `unrar` program to read CBR (RAR) comics. It is not part of this repository or the APK. The Nix package takes `unrar` from nixpkgs as a runtime dependency (the flake allows exactly this one unfree package); outside Nix you install it yourself or set `UNRAR` to its path. |
 
 ## Test-only, not shipped

@@ -11,6 +11,7 @@
   makeWrapper,
   unrar,
   readium,
+  ffmpeg-headless,
   coreutils,
   findutils,
   gnused,
@@ -56,10 +57,10 @@ stdenv.mkDerivation (finalAttrs: {
   gradleBuildTask = ":server:installDist";
 
   # Die Comic-Tests rufen unrar auf, die Live-Tests (ReadiumDienstTest,
-  # PubProxyTest) das echte readium.
+  # PubProxyTest) das echte readium, die Hörbuch-Tests ffprobe/ffmpeg.
   doCheck = true;
   gradleCheckTask = ":server:test";
-  nativeCheckInputs = [unrar readium];
+  nativeCheckInputs = [unrar readium ffmpeg-headless];
   # Ohne UTF-8-Locale kodiert die JVM Dateinamen als ASCII (InvalidPathException
   # beim Umlaut-Test). Der Dienst setzt dasselbe in liber.nix.
   env = {
@@ -67,23 +68,29 @@ stdenv.mkDerivation (finalAttrs: {
     LC_ALL = "C.UTF-8";
     # Ohne READIUM überspringt Gradle die Readium-Live-Tests.
     READIUM = lib.getExe readium;
+    FFPROBE = lib.getExe' ffmpeg-headless "ffprobe";
+    FFMPEG = lib.getExe' ffmpeg-headless "ffmpeg";
+    # Fehlt ein Werkzeug, wird der Test rot statt übersprungen (siehe Voraussetzung.kt).
+    LIBER_TESTS_STRENG = "1";
   };
 
   installPhase = ''
     runHook preInstall
     mkdir -p $out/share $out/bin
     cp -r server/build/install/liber-server $out/share/
-    # Startskript aus installDist; Java, unrar und die Werkzeuge des
+    # Startskript aus installDist; Java, unrar, ffprobe/ffmpeg und die Werkzeuge des
     # Skripts fest verdrahten, damit es auch im kargen systemd-PATH läuft.
     makeWrapper $out/share/liber-server/bin/liber-server $out/bin/liber-server \
       --set JAVA_HOME ${jdk17_headless} \
       --set-default UNRAR ${lib.getExe unrar} \
+      --set-default FFPROBE ${lib.getExe' ffmpeg-headless "ffprobe"} \
+      --set-default FFMPEG ${lib.getExe' ffmpeg-headless "ffmpeg"} \
       --prefix PATH : ${lib.makeBinPath [coreutils findutils gnused]}
     runHook postInstall
   '';
 
   meta = {
-    description = "Liber: Lese-Server vor Audiobookshelf (Comics, EPUB, PDF)";
+    description = "Liber: Lese-Server mit eigener Bibliothek (Comics, EPUB, PDF, Hörbücher)";
     mainProgram = "liber-server";
     platforms = lib.platforms.linux;
     sourceProvenance = with lib.sourceTypes; [

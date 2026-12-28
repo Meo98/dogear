@@ -6,7 +6,8 @@ serialization = "1.7.3"
 coroutines = "1.9.0"
 logback = "1.5.12"
 junit = "4.13.2"
-twelvemonkeys = "3.12.0"
+twelvemonkeys = "3.15.3"
+pdfbox = "3.0.8"
 sqliteJdbc = "3.55.0.0"
 jsoup = "1.24.1"
 composeBom = "2025.06.01"
@@ -49,6 +50,8 @@ logback-classic = { group = "ch.qos.logback", name = "logback-classic", version.
 sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version.ref = "sqliteJdbc" }
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 twelvemonkeys-webp = { group = "com.twelvemonkeys.imageio", name = "imageio-webp", version.ref = "twelvemonkeys" }
+twelvemonkeys-jpeg = { group = "com.twelvemonkeys.imageio", name = "imageio-jpeg", version.ref = "twelvemonkeys" }
+pdfbox = { group = "org.apache.pdfbox", name = "pdfbox", version.ref = "pdfbox" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }

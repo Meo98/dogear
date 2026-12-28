@@ -26,6 +26,10 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.logback.classic)
     implementation(libs.twelvemonkeys.webp)
+    // CMYK-/Adobe-JPEGs, an denen ImageIO sonst scheitert (Cover, Comicseiten).
+    implementation(libs.twelvemonkeys.jpeg)
+    // PDF-Metadaten und Titelseite für die eigene Bibliothek.
+    implementation(libs.pdfbox)
     implementation(libs.sqlite.jdbc)
     // Entschärfen von XHTML/HTML/SVG aus EPUBs im Pub-Proxy.
     implementation(libs.jsoup)
@@ -64,4 +68,8 @@ tasks.test {
     val readium = System.getenv("READIUM")?.takeIf { it.isNotBlank() }
     if (readium != null) systemProperty("liber.readium", readium)
     inputs.property("readium", readium ?: "")
+    // ffprobe/ffmpeg und der strenge Modus (fehlendes Werkzeug = rot) ändern das Ergebnis.
+    for (name in listOf("FFPROBE", "FFMPEG", "LIBER_TESTS_STRENG")) {
+        inputs.property(name, System.getenv(name) ?: "")
+    }
 }

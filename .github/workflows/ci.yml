@@ -42,5 +42,12 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
           restore-keys: ${{ runner.os }}-gradle-
 
+      # ffprobe/ffmpeg für die Hörbuch-Tests; mit LIBER_TESTS_STRENG werden
+      # Tests mit fehlendem Werkzeug rot statt übersprungen.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Tests and debug build
+        env:
+          LIBER_TESTS_STRENG: '1'
         run: ./gradlew :shared:test :server:test :app:testDebugUnitTest :app:assembleDebug --no-daemon
