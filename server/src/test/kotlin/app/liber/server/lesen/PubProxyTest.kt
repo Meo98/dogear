@@ -134,7 +134,8 @@ class PubProxyTest {
             val text = r.bodyAsText()
             assertFalse("127.0.0.1" in text, text)
             assertFalse("/webpub/" in text, text)
-            assertEquals("no-cache", r.headers[HttpHeaders.CacheControl])
+            assertEquals("private, no-cache", r.headers[HttpHeaders.CacheControl])
+            assertNotNull(r.headers[HttpHeaders.ETag])
             assertEquals("application/webpub+json", r.headers[HttpHeaders.ContentType])
             val m = Json.parseToJsonElement(text).jsonObject
             val links = m["links"]!!.jsonArray
@@ -173,7 +174,8 @@ class PubProxyTest {
             assertEquals("bytes", r.headers[HttpHeaders.AcceptRanges])
             assertEquals("4", r.headers[HttpHeaders.ContentLength])
             assertEquals("image/jpeg", r.headers[HttpHeaders.ContentType])
-            assertEquals("private, max-age=3600", r.headers[HttpHeaders.CacheControl])
+            assertEquals("private, no-cache", r.headers[HttpHeaders.CacheControl])
+            assertNotNull(r.headers[HttpHeaders.ETag])
             assertEquals("nosniff", r.headers["X-Content-Type-Options"])
             assertEquals("/webpub/${pubPfad(medien, datei)}/OEBPS/Bild%20%C3%A4.jpg", anReadium.single().url.encodedPath)
         }
@@ -253,6 +255,10 @@ class PubProxyTest {
         val aus = assertNotNull(entschaerfen(ein.toByteArray(Charsets.UTF_8), xml)).toString(Charsets.UTF_8)
         assertTrue("Gut" in aus, aus)
         assertEquals(emptyList(), aktiv(aus, xml), "xml=$xml: $koerper → $aus")
+        // XHTML-Ausgabe muss auch als HTML gelesen harmlos sein (Parser-Unterschiede).
+        if (xml) assertEquals(emptyList(), aktiv(aus, false), "als HTML: $koerper → $aus")
+        // Stabil: ein zweiter Durchgang ändert nichts mehr.
+        assertEquals(aus, entschaerfen(aus.toByteArray(Charsets.UTF_8), xml)!!.toString(Charsets.UTF_8), "nicht stabil: $koerper")
         return aus
     }
 
@@ -332,6 +338,110 @@ class PubProxyTest {
         assertTrue("Über den Fluss" in gut && "viewBox" in gut && "foreignObject" in gut && "data:image/png" in gut, gut)
         assertTrue("p{color:red}" in sauber("<style>p{color:red}</style>", xml = false))
         assertTrue("p{color:red}" in sauber("<style>p{color:red}</style>"))
+    }
+
+    @Test
+    fun mxssImHtmlModus() {
+        // Gemeldete mXSS-Vektoren: jsoup liest <style> als Rohtext, der Browser legt es in MathML ab.
+        for (f in listOf(
+            "<math><mtext><table><mglyph><style><img src=x onerror=BOESE()>",
+            "<form><math><mtext></form><form><mglyph><style></math><img src onerror=BOESE()>",
+            "<svg><style><img src=x onerror=BOESE()></style></svg>",
+            "<math><style><img src=x onerror=BOESE()></style></math>",
+        )) {
+            val aus = sauber(f, xml = false)
+            assertFalse("onerror" in aus.lowercase(), "$f → $aus")
+            assertFalse(Regex("<(math|svg)\\b", RegexOption.IGNORE_CASE).containsMatchIn(aus), "$f → $aus")
+            assertFalse(Regex("<style[^>]*>[^<]*<img", RegexOption.IGNORE_CASE).containsMatchIn(aus), "$f → $aus")
+        }
+    }
+
+    @Test
+    fun entschaerfenBisStabil() {
+        // Schritt, der erst nach zwei Runden stabil wird: Ergebnis ist der stabile Stand.
+        val kuerzen: (ByteArray) -> ByteArray? = { b -> if (b.size > 3) b.copyOf(b.size - 1) else b }
+        assertContentEquals("abc".toByteArray(), bisStabil("abcde".toByteArray(), schritt = kuerzen))
+        // Schritt, der nie stabil wird: null (also 404) statt einer halb entschärften Datei.
+        assertNull(bisStabil("a".toByteArray()) { it + 'x'.code.toByte() })
+        assertNull(bisStabil("a".toByteArray()) { null })
+    }
+
+    @Test
+    fun cdataUndKommentareImXmlModus() {
+        // CDATA wird escapter Text: als HTML gelesen entsteht kein <img>.
+        for (f in listOf(
+            "<p><![CDATA[</p><img src=x onerror=BOESE()>]]></p>",
+            "<style><![CDATA[</style><img src=x onerror=BOESE()>]]></style>",
+            // Escapter Attributwert (kein BOESE, Attribute mit BOESE gelten in aktiv() als wirksam).
+            "<style><b title=\"&lt;/style&gt;&lt;img src=x onerror=alert(1)&gt;\"/></style>",
+        )) {
+            val aus = sauber(f, xml = true)
+            assertFalse("<img" in aus || "CDATA" in aus, "$f → $aus")
+        }
+        // Kommentare fallen weg; was jsoup (wie HTML) nach `--!>` als Element liest, verliert seine Handler.
+        for (f in listOf(
+            "<p><!-- x --!><img src=x onerror=BOESE()> --></p>",
+            "<p><!--</p><img src=x onerror=BOESE()>--></p>",
+        )) {
+            val aus = sauber(f, xml = true)
+            assertFalse("<!--" in aus || Regex("<img[^>]*onerror").containsMatchIn(aus), "$f → $aus")
+        }
+    }
+
+    @Test
+    fun smilAufHrefEntfernt() {
+        for (f in listOf(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><a><animate attributeName=\"href\" values=\"x;javascript:alert(1)\"/><text>Gut</text></a></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a><set attributeName=\"xlink:href\" to=\"x\"/></a></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><a><animateMotion href=\"#a\" attributeName=\"HREF\" values=\"y\"/></a></svg>",
+        )) {
+            val aus = sauber(f, xml = true)
+            assertFalse(Regex("<(animate|set|animateMotion)\\b").containsMatchIn(aus), "$f → $aus")
+        }
+        // Andere Animationen bleiben.
+        assertTrue("<animate" in sauber("<svg xmlns=\"http://www.w3.org/2000/svg\"><rect><animate attributeName=\"x\" values=\"0;1\"/></rect></svg>"))
+    }
+
+    @Test
+    fun readiumZeitlimit() {
+        // Ein «readium», das annimmt, aber nie antwortet: nach dem Zeitlimit 502 statt einer hängenden Anfrage.
+        java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress()).use { stumm ->
+            val datei = epub()
+            val p = PubProxy({ "http://127.0.0.1:${stumm.localPort}/webpub" }, PubProxy.httpClient(zeitlimitMs = 500))
+            mitPub(datei, p) {
+                val start = System.nanoTime()
+                val r = holen("OEBPS/a.css")
+                assertEquals(HttpStatusCode.BadGateway, r.status)
+                assertTrue(System.nanoTime() - start < 10_000_000_000L)
+            }
+        }
+        assertEquals(30_000L, PUB_ZEITLIMIT_MS)
+    }
+
+    @Test
+    fun etagStattMaxAge() {
+        val datei = epub()
+        var jetzt = 1_000_000L
+        val p = PubProxy({ basisUrl }, readiumMock { respond("body{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/css")) }) { jetzt }
+        mitPub(datei, p) {
+            val r = holen("OEBPS/stil.css")
+            assertEquals(HttpStatusCode.OK, r.status)
+            assertEquals("private, no-cache", r.headers[HttpHeaders.CacheControl])
+            val etag = assertNotNull(r.headers[HttpHeaders.ETag])
+            assertNotNull(r.headers[HttpHeaders.LastModified])
+            assertEquals(1, anReadium.size)
+            val wieder = client.get("/api/buch/li_cbr/pub/OEBPS/stil.css") { bearerAuth("TEST-TOKEN"); header(HttpHeaders.IfNoneMatch, etag) }
+            assertEquals(HttpStatusCode.NotModified, wieder.status)
+            assertEquals(1, anReadium.size, "304 ohne readium")
+            // Andere Ressource: anderes ETag.
+            assertTrue(holen("OEBPS/anders.css").headers[HttpHeaders.ETag] != etag)
+            // Buchdatei geändert (nach Ablauf der Zuordnung): neues ETag, kein 304.
+            Files.setLastModifiedTime(datei, java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(datei).toMillis() + 60_000))
+            jetzt += 6 * 60_000
+            val neu = client.get("/api/buch/li_cbr/pub/OEBPS/stil.css") { bearerAuth("TEST-TOKEN"); header(HttpHeaders.IfNoneMatch, etag) }
+            assertEquals(HttpStatusCode.OK, neu.status)
+            assertTrue(neu.headers[HttpHeaders.ETag] != etag)
+        }
     }
 
     @Test

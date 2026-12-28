@@ -4,6 +4,7 @@ import app.liber.shared.BuchFormat
 import app.liber.shared.Fehler
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
@@ -31,7 +32,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
-import org.jsoup.nodes.Comment
+import org.jsoup.nodes.CDataNode
 import org.jsoup.nodes.DataNode
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Entities
@@ -43,11 +44,21 @@ import org.slf4j.LoggerFactory
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.URI
+import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 /** Meldung, wenn `readium` fehlt (503) oder nicht antwortet (502). */
 const val EPUB_WEG = "EPUB im Web gerade nicht verfügbar"
+
+/** Höchstens so lange wartet der Proxy auf Daten von `readium` (Verbindung offen, aber still). */
+const val PUB_ZEITLIMIT_MS = 30_000L
 
 /** Meldung für Skripte aus einem Buch (Endung oder JavaScript-MIME). */
 const val SKRIPT_GESPERRT = "Skripte in Büchern sind gesperrt"
@@ -73,6 +84,7 @@ class UngueltigerPubPfad : Exception("Ungültiger Pfad")
  *   gesetzt) führt der Browser so nichts davon als Skript aus.
  * - XHTML/HTML/SVG werden mit einem echten Parser entschärft ([entschaerfen]): `<script>`, eingebettete
  *   Frames/Objekte, `on…`-Attribute, `javascript:`-URLs, DOCTYPE/Entities und `xml-stylesheet` (XSLT) fallen weg.
+ * - Cache: `private, no-cache` mit ETag/Last-Modified (aus Buchdatei und Pfad), 304 ohne `readium`.
  * - Manifeste und andere JSON-Antworten verlieren alle internen URLs von `readium` und den `self`-Link.
  * - [PUB_CSP] als zweite CSP.
  *
@@ -85,20 +97,29 @@ class PubProxy(
 ) {
     constructor(readium: ReadiumDienst) : this({ readium.basis() })
 
-    /** (Token, Buch-ID) → (pubPfad oder null = kein EPUB, gültig bis). */
-    private val zuordnung = ConcurrentHashMap<Pair<String, String>, Pair<String?, Long>>()
+    /** (Token, Buch-ID) → (Publikation oder null = kein EPUB, gültig bis). */
+    private val zuordnung = ConcurrentHashMap<Pair<String, String>, Pair<Publikation?, Long>>()
+
+    /** Eine EPUB-Datei für `readium serve`: [pfad] ist das Pfadsegment ([pubPfad]), [geaendert]/[groesse] der Buchdatei. */
+    data class Publikation(val pfad: String, val geaendert: Long, val groesse: Long)
 
     /**
-     * Pfadsegment von `readium serve` für das Buch, 5 min je (Token, ID) gemerkt; null, wenn es kein EPUB ist.
+     * Die Publikation des Buchs, 5 min je (Token, ID) gemerkt; null, wenn es kein EPUB ist.
      * [datei] liefert den realen Pfad unter `medienDir` (siehe [buchPfad]).
      */
-    suspend fun pubPfad(token: String, id: String, medienDir: Path, datei: suspend () -> Path): String? {
+    suspend fun pubPfad(token: String, id: String, medienDir: Path, datei: suspend () -> Path): Publikation? {
         val schluessel = token to id
         val jetzt = uhr()
         zuordnung[schluessel]?.let { (pfad, bis) -> if (bis > jetzt) return pfad }
         val real = datei()
         val endung = real.fileName.toString().substringAfterLast('.', "")
-        val pfad = if (BuchFormat.ausEndung(endung) == BuchFormat.EPUB) pubPfad(medienDir, real) else null
+        val pfad = if (BuchFormat.ausEndung(endung) == BuchFormat.EPUB) {
+            withContext(Dispatchers.IO) {
+                Publikation(pubPfad(medienDir, real), Files.getLastModifiedTime(real).toMillis(), Files.size(real))
+            }
+        } else {
+            null
+        }
         if (zuordnung.size >= MAX_EINTRAEGE) {
             zuordnung.entries.removeIf { it.value.second <= jetzt }
             if (zuordnung.size >= MAX_EINTRAEGE) zuordnung.clear()
@@ -108,17 +129,24 @@ class PubProxy(
     }
 
     /** Holt `<basis>/<pubPfad>/<segmente>` und antwortet geprüft (siehe Klassenbeschreibung). */
-    suspend fun ausliefern(call: ApplicationCall, pubPfad: String, segmente: List<String>) {
+    suspend fun ausliefern(call: ApplicationCall, pub: Publikation, segmente: List<String>) {
         if (skriptEndung(segmente.last())) return call.respond(HttpStatusCode.NotFound, Fehler(SKRIPT_GESPERRT))
+        // Ressourcen ändern sich nur mit der Buchdatei (oder mit dieser Liber-Fassung): dann ein neues ETag.
+        val etag = etag(pub, segmente)
+        val bekannt = call.request.header(HttpHeaders.IfNoneMatch)?.split(',')?.map { it.trim() }.orEmpty()
+        if (etag in bekannt || "*" in bekannt) {
+            cacheHeader(call, etag, pub)
+            return call.respond(HttpStatusCode.NotModified)
+        }
         val wurzel = basis() ?: return call.respond(HttpStatusCode.ServiceUnavailable, Fehler(EPUB_WEG))
-        val prefix = "$wurzel/$pubPfad/"
+        val prefix = "$wurzel/${pub.pfad}/"
         val url = prefix + segmente.joinToString("/") { it.encodeURLPathPart() }
         // Markup und JSON werden umgeschrieben, darum nur ganz: Teilstücke liessen sich nicht sicher prüfen.
         val range = call.request.header(HttpHeaders.Range)?.takeUnless { umgeschriebeneEndung(segmente.last()) }
         try {
             http.prepareGet(url) {
                 if (range != null) header(HttpHeaders.Range, range)
-            }.execute { antwort -> antworten(call, antwort, prefix, wurzel, istManifest = segmente == listOf("manifest.json")) }
+            }.execute { antwort -> antworten(call, antwort, prefix, wurzel) { cacheHeader(call, etag, pub) } }
         } catch (e: IOException) {
             if (call.response.isCommitted) throw e
             log.warn("Readium nicht erreichbar: {}", e.toString())
@@ -126,7 +154,8 @@ class PubProxy(
         }
     }
 
-    private suspend fun antworten(call: ApplicationCall, antwort: HttpResponse, prefix: String, wurzel: String, istManifest: Boolean) {
+    /** Antwortet auf [antwort]; [cache] setzt die Cache-Header, nur für Erfolgsantworten. */
+    private suspend fun antworten(call: ApplicationCall, antwort: HttpResponse, prefix: String, wurzel: String, cache: () -> Unit) {
         val status = antwort.status
         when {
             status == HttpStatusCode.NotFound -> return call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
@@ -148,7 +177,7 @@ class PubProxy(
         }
         val typ = ContentType.parse(basisTyp)
         if (art == Art.DATEI) {
-            call.response.header(HttpHeaders.CacheControl, "private, max-age=3600")
+            cache()
             for (name in listOf(HttpHeaders.ContentRange, HttpHeaders.AcceptRanges)) {
                 antwort.headers[name]?.let { call.response.header(name, it) }
             }
@@ -162,16 +191,17 @@ class PubProxy(
         val max = if (art == Art.JSON) MAX_JSON else MAX_MARKUP
         val bytes = lesenBis(antwort.bodyAsChannel(), max)
             ?: return call.respond(HttpStatusCode.BadGateway, Fehler("Datei im Buch zu gross"))
-        call.response.header(HttpHeaders.CacheControl, if (istManifest) "no-cache" else "private, max-age=3600")
         when (art) {
             Art.JSON -> {
                 val text = jsonUmschreiben(bytes.toString(Charsets.UTF_8), prefix, ursprung(wurzel))
                     ?: return call.respond(HttpStatusCode.BadGateway, Fehler(EPUB_WEG))
+                cache()
                 call.respondBytes(text.toByteArray(Charsets.UTF_8), typ)
             }
             Art.MARKUP -> {
                 val sauber = entschaerfen(bytes, xml = basisTyp != "text/html")
                     ?: return call.respond(HttpStatusCode.NotFound, Fehler("Datei im Buch lässt sich im Web nicht anzeigen"))
+                cache()
                 call.respondBytes(sauber, typ.withParameter("charset", "utf-8"))
             }
             Art.DATEI -> error("oben behandelt")
@@ -180,6 +210,19 @@ class PubProxy(
 
     internal enum class Art { MARKUP, JSON, DATEI }
 
+    /** Immer nachfragen (`no-cache`), aber mit ETag/Last-Modified, damit die Antwort meist 304 ist. */
+    private fun cacheHeader(call: ApplicationCall, etag: String, pub: Publikation) {
+        call.response.header(HttpHeaders.CacheControl, "private, no-cache")
+        call.response.header(HttpHeaders.ETag, etag)
+        call.response.header(HttpHeaders.LastModified, HTTP_DATUM.format(Instant.ofEpochMilli(pub.geaendert)))
+    }
+
+    private fun etag(pub: Publikation, segmente: List<String>): String {
+        val roh = listOf(FASSUNG, pub.pfad, pub.geaendert, pub.groesse, segmente.joinToString("/")).joinToString("\u0000")
+        val hash = MessageDigest.getInstance("SHA-256").digest(roh.toByteArray(Charsets.UTF_8))
+        return "\"" + hash.take(12).joinToString("") { "%02x".format(it) } + "\""
+    }
+
     companion object {
         private val log = LoggerFactory.getLogger(PubProxy::class.java)
         private const val DAUER_MS = 5 * 60_000L
@@ -187,9 +230,20 @@ class PubProxy(
         private const val MAX_JSON = 5L * 1024 * 1024
         private const val MAX_MARKUP = 16L * 1024 * 1024
 
-        /** Eigener Client: keine Weiterleitungen, kein Gesamt-Zeitlimit (grosse Bilder), kurze Verbindungsfrist. */
-        fun httpClient(): HttpClient = HttpClient(CIO) {
+        /** Fassung der Umschreibung; erhöhen, wenn sich Entschärfen oder JSON-Umschreiben ändern (neue ETags). */
+        private const val FASSUNG = "2"
+        private val HTTP_DATUM: DateTimeFormatter = DateTimeFormatter.RFC_1123_DATE_TIME.withZone(ZoneOffset.UTC)
+
+        /**
+         * Eigener Client: keine Weiterleitungen, kurze Verbindungsfrist und [zeitlimitMs] ohne Daten von `readium`
+         * (Socket-Zeitlimit; kein Gesamt-Zeitlimit, damit grosse Bilder zu langsamen Geräten durchgehen).
+         */
+        fun httpClient(zeitlimitMs: Long = PUB_ZEITLIMIT_MS): HttpClient = HttpClient(CIO) {
             followRedirects = false
+            install(HttpTimeout) {
+                socketTimeoutMillis = zeitlimitMs
+                connectTimeoutMillis = 5_000
+            }
             engine {
                 requestTimeout = 0
                 endpoint.connectTimeout = 5_000
@@ -260,19 +314,48 @@ private val ENTFERNTE_ATTRIBUTE = setOf("srcdoc", "formaction", "http-equiv")
 private val ERLAUBTE_DATA = Regex("^data:image/(png|jpeg|jpg|gif|webp|avif);", RegexOption.IGNORE_CASE)
 
 /**
+ * Zusätzlich im HTML-Modus samt Inhalt entfernt: Fremdinhalt (`math`, `svg`), in dem jsoup und Browser `<style>`
+ * verschieden lesen (mXSS), und Elemente, deren Inhalt je nach Skript-Schalter Markup oder Rohtext ist.
+ */
+private val ENTFERNTE_ELEMENTE_HTML = setOf("math", "svg", "noscript", "noembed", "noframes", "xmp", "plaintext")
+
+/** SMIL-Animationen, die auf `href`/`xlink:href` zielen, fallen weg (lokale Namen, klein). */
+private val SMIL = setOf("animate", "set", "animatemotion", "animatetransform")
+
+/** So oft wird höchstens entschärft, bis die Ausgabe sich nicht mehr ändert. */
+private const val MAX_DURCHGAENGE = 3
+
+/**
  * Entschärft XHTML/SVG ([xml] = true, XML-Parser: Gross-/Kleinschreibung und Namensräume bleiben) bzw. HTML mit
  * jsoup und serialisiert neu, immer als UTF-8:
  * - Elemente aus [ENTFERNTE_ELEMENTE] fallen samt Inhalt weg, unabhängig von Präfix und Namensraum (auch
- *   `<svg:script>`, `<é:script>`), ebenso `<meta http-equiv>`.
+ *   `<svg:script>`, `<é:script>`), ebenso `<meta http-equiv>` und SMIL-Animationen auf `href`. Im HTML-Modus
+ *   zusätzlich [ENTFERNTE_ELEMENTE_HTML].
  * - Attribute `on…`, `srcdoc`, `formaction` fallen weg (nach lokalem Namen); ebenso jedes Attribut, dessen Wert
  *   (Entities schon aufgelöst, Leer- und Steuerzeichen entfernt) mit `javascript:`, `vbscript:` oder einem
  *   `data:` ausser Rasterbildern beginnt.
- * - DOCTYPE (samt internen Entity-Deklarationen) und Verarbeitungshinweise ausser `<?xml …?>` (also auch
- *   `xml-stylesheet`/XSLT) fallen weg. Benannte Entities löst jsoup schon beim Lesen auf.
+ * - Kommentare, DOCTYPE (samt internen Entity-Deklarationen) und Verarbeitungshinweise ausser `<?xml …?>` (also
+ *   auch `xml-stylesheet`/XSLT) fallen weg; CDATA wird zu escaptem Text. So ist eine XHTML-Ausgabe auch dann
+ *   harmlos, wenn sie jemand als HTML liest. Benannte Entities löst jsoup schon beim Lesen auf.
+ * - Das Ganze läuft, bis ein weiterer Durchgang nichts mehr ändert (höchstens [MAX_DURCHGAENGE]); sonst null.
  *
  * Die CSP bleibt der eigentliche Schutz; das hier ist die zweite Linie. null, wenn jsoup die Datei nicht liest.
  */
-internal fun entschaerfen(bytes: ByteArray, xml: Boolean): ByteArray? {
+internal fun entschaerfen(bytes: ByteArray, xml: Boolean): ByteArray? =
+    bisStabil(bytes) { einmalEntschaerfen(it, xml) }
+
+/** Wendet [schritt] an, bis ein weiterer Schritt nichts mehr ändert; null nach [max] Wiederholungen oder bei null. */
+internal fun bisStabil(bytes: ByteArray, max: Int = MAX_DURCHGAENGE, schritt: (ByteArray) -> ByteArray?): ByteArray? {
+    var aktuell = schritt(bytes) ?: return null
+    repeat(max) {
+        val nochmals = schritt(aktuell) ?: return null
+        if (nochmals.contentEquals(aktuell)) return aktuell
+        aktuell = nochmals
+    }
+    return null
+}
+
+private fun einmalEntschaerfen(bytes: ByteArray, xml: Boolean): ByteArray? {
     val doc = try {
         Jsoup.parse(ByteArrayInputStream(bytes), null, "", if (xml) Parser.xmlParser() else Parser.htmlParser())
     } catch (e: Exception) {
@@ -281,7 +364,10 @@ internal fun entschaerfen(bytes: ByteArray, xml: Boolean): ByteArray? {
     fun lokal(name: String) = name.substringAfterLast(':').lowercase()
     doc.getAllElements().filter { el ->
         val n = lokal(el.tagName())
-        n in ENTFERNTE_ELEMENTE || (n == "meta" && el.attributes().any { lokal(it.key) == "http-equiv" })
+        n in ENTFERNTE_ELEMENTE ||
+            (!xml && n in ENTFERNTE_ELEMENTE_HTML) ||
+            (n == "meta" && el.attributes().any { lokal(it.key) == "http-equiv" }) ||
+            (n in SMIL && el.attributes().any { lokal(it.key) == "attributename" && lokal(it.value.trim()) == "href" })
     }.forEach { if (it.parent() != null) it.remove() }
     for (el in doc.getAllElements()) {
         val weg = el.attributes().filter { a ->
@@ -293,13 +379,18 @@ internal fun entschaerfen(bytes: ByteArray, xml: Boolean): ByteArray? {
         }.map { it.key }
         weg.forEach { el.removeAttr(it) }
     }
-    // Nur Elemente, Text, Kommentare und `<?xml …?>` bleiben: DOCTYPE, Verarbeitungshinweise (`xml-stylesheet`) u. ä. fallen weg.
-    val knoten = mutableListOf<Node>()
+    // Nur Elemente, Text und `<?xml …?>` bleiben; CDATA wird gewöhnlicher (beim Schreiben escapter) Text.
+    val weg = mutableListOf<Node>()
+    val cdata = mutableListOf<CDataNode>()
     doc.traverse { n, _ ->
-        val bleibt = n is Element || n is TextNode || n is DataNode || n is Comment || (n is XmlDeclaration && n.name() == "xml")
-        if (!bleibt) knoten += n
+        when {
+            n is CDataNode -> cdata += n
+            n is Element || n is TextNode || n is DataNode || (n is XmlDeclaration && n.name() == "xml") -> Unit
+            else -> weg += n
+        }
     }
-    knoten.forEach { it.remove() }
+    weg.forEach { it.remove() }
+    cdata.forEach { it.replaceWith(TextNode(it.text())) }
     doc.outputSettings()
         .syntax(if (xml) Document.OutputSettings.Syntax.xml else Document.OutputSettings.Syntax.html)
         .prettyPrint(false)
