@@ -219,6 +219,9 @@ class ReadiumDienst(
     }
 }
 
+/** Pfad ausserhalb von `medienDir` (nach Auflösen von `..` und Symlinks). */
+class PfadVerboten : Exception("Pfad ausserhalb von medienDir")
+
 /**
  * Pfadsegment einer Datei für `readium serve`: base64url ohne Padding (UTF-8) des Pfads relativ zu
  * `medienDir` (beide real aufgelöst). Wirft [PfadVerboten], wenn die Datei nicht unter `medienDir` liegt.

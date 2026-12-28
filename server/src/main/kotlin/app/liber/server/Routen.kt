@@ -2,7 +2,6 @@ package app.liber.server
 
 import app.liber.server.abs.AbsClient
 import app.liber.server.abs.AbsFehler
-import app.liber.server.abs.AbsIch
 import app.liber.server.anfrage.Abgleich
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.anfrage.FALSCHE_VERSION_MELDUNG
@@ -53,13 +52,12 @@ import app.liber.server.lesen.PfadVerboten
 import app.liber.server.lesen.PubProxy
 import app.liber.server.lesen.UngueltigerPubPfad
 import app.liber.server.lesen.pubSegmente
-import app.liber.server.lesen.buchPfad
+import app.liber.server.abs.IchCache
+import app.liber.server.abs.buchPfad
 import app.liber.server.comic.UngueltigesArchiv
 import app.liber.shared.FalscheVersion
 import app.liber.shared.Fehler
 import app.liber.shared.FortschrittSetzen
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -76,14 +74,12 @@ import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
-import io.ktor.server.response.respondBytesWriter
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
-import io.ktor.utils.io.copyTo
 import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
 import kotlinx.coroutines.Dispatchers
@@ -91,7 +87,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
-import java.util.concurrent.ConcurrentHashMap
 
 /** Erlaubte Buch-IDs (ABS vergibt UUIDs bzw. li_…); alles andere geht nicht an ABS weiter. */
 private val BUCH_ID = Regex("[A-Za-z0-9_-]+")
@@ -114,20 +109,6 @@ private const val QUELLEN_WEG = "Quellen gerade nicht erreichbar"
 private const val ANFRAGEN_WEG = "Anfragen gerade nicht verfügbar"
 private const val GENRES_WEG = "Genres gerade nicht verfügbar"
 private const val MAX_LIEBLINGSGENRES = 8
-
-/** ABS-Benutzer je Token, kurz gecacht (ein `/api/me` statt eines pro Aufruf). */
-private class IchCache(private val abs: AbsClient, private val dauerMs: Long = 5 * 60_000) {
-    private val eintraege = ConcurrentHashMap<String, Pair<AbsIch, Long>>()
-
-    suspend fun von(token: String): AbsIch {
-        val jetzt = System.currentTimeMillis()
-        eintraege[token]?.let { (ich, bis) -> if (bis > jetzt) return ich }
-        val ich = abs.ich(token)
-        if (eintraege.size > 1000) eintraege.entries.removeIf { it.value.second <= jetzt }
-        eintraege[token] = ich to (jetzt + dauerMs)
-        return ich
-    }
-}
 
 /** Hängt alle API-Routen an; ABS bleibt Quelle der Wahrheit. */
 fun Application.liber(
@@ -576,46 +557,3 @@ private suspend fun ApplicationCall.genresWeg() =
 
 internal suspend fun ApplicationCall.nichtAngemeldet() =
     respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))
-
-/**
- * CSP für durchgereichte Dateien: öffnet jemand eine davon direkt im Browser, läuft sie ohne Skripte in
- * einem eigenen, undurchsichtigen Ursprung. Bilder, Audio und PDF.js (lädt per fetch) stört das nicht.
- */
-internal const val DATEI_CSP = "sandbox; script-src 'none'; object-src 'none'"
-
-/**
- * Welche Inhaltstypen eine durchgereichte Antwort tragen darf. Wegen `script-src 'self'` darf vom eigenen
- * Ursprung nichts als Skript, HTML oder SVG kommen, was ABS bzw. Shelfmark als Typ angibt.
- */
-internal enum class Durchreiche(val erlaubt: (ContentType) -> Boolean) {
-    /** Rasterbilder (kein SVG). */
-    BILD({ it.contentType == "image" && it.contentSubtype != "svg+xml" }),
-
-    /** Buchformate; heruntergeladen (attachment), nur PDF bleibt inline. */
-    BUCH({
-        it.contentType == "application" &&
-            (it.contentSubtype in setOf("epub+zip", "pdf", "octet-stream") || it.contentSubtype.startsWith("vnd.comicbook"))
-    }),
-    AUDIO({ it.contentType == "audio" }),
-}
-
-/**
- * Streamt den ABS-Body samt Status und Datei-Headern weiter, ohne ihn im Speicher zu halten. Der Typ kommt
- * nur durch, wenn [art] ihn erlaubt, sonst `application/octet-stream`.
- */
-private suspend fun ApplicationCall.durchreichen(antwort: HttpResponse, art: Durchreiche) {
-    for (name in listOf(HttpHeaders.ContentRange, HttpHeaders.AcceptRanges)) {
-        antwort.headers[name]?.let { response.header(name, it) }
-    }
-    val gemeldet = antwort.headers[HttpHeaders.ContentType]
-        ?.let { runCatching { ContentType.parse(it.lowercase()).withoutParameters() }.getOrNull() }
-    val typ = gemeldet?.takeIf(art.erlaubt) ?: ContentType.Application.OctetStream
-    response.header("Content-Security-Policy", DATEI_CSP)
-    if (art == Durchreiche.BUCH && !typ.match(ContentType.Application.Pdf)) {
-        response.header(HttpHeaders.ContentDisposition, "attachment")
-    }
-    val laenge = antwort.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-    respondBytesWriter(contentType = typ, status = antwort.status, contentLength = laenge) {
-        antwort.bodyAsChannel().copyTo(this)
-    }
-}

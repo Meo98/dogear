@@ -1,0 +1,94 @@
+package app.liber.server.backend
+
+import app.liber.server.Einstellungen
+import app.liber.server.abs.AbsBibliothek
+import app.liber.server.abs.AbsClient
+import app.liber.server.abs.AbsFortschritte
+import app.liber.server.abs.AbsKonten
+import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.Buch
+import app.liber.server.bibliothek.Ich
+import app.liber.server.bibliothek.Lesestand
+import app.liber.shared.AnmeldeAntwort
+import app.liber.shared.Fortschritt
+import app.liber.shared.FortschrittSetzen
+import app.liber.shared.HoerbuchInhalt
+import io.ktor.server.application.ApplicationCall
+import java.nio.file.Path
+
+/** Woher Bibliothek und Fortschritt kommen: Audiobookshelf oder Libers eigene Bibliothek. */
+enum class BackendArt { ABS, NATIV }
+
+/** Benutzername oder Passwort falsch (nicht: Anmeldung abgelaufen). */
+class AnmeldungAbgelehnt : Exception()
+
+/** Funktion gerade nicht verfügbar (503, mit [meldung] für den Nutzer). */
+class NichtVerfuegbar(meldung: String) : Exception(meldung)
+
+/** Buch, Datei oder Spur gibt es nicht (404). */
+class NichtGefunden(meldung: String = "Nicht gefunden") : Exception(meldung)
+
+/** Anmeldung und Benutzer zum Token. */
+interface Konten {
+    /** Wirft [AnmeldungAbgelehnt] bei falschen Zugangsdaten. */
+    suspend fun anmelden(benutzer: String, passwort: String): AnmeldeAntwort
+
+    suspend fun ich(token: String): Ich
+}
+
+/** Bücher, Dateien und Streams; jede Methode nur im Namen des [Aufrufer]s. */
+interface Bibliothek {
+    suspend fun buecher(a: Aufrufer): List<Buch>
+
+    suspend fun buch(a: Aufrufer, id: String): Buch
+
+    /** Jedes Wort muss vorkommen, Reihenfolge egal. */
+    suspend fun suchen(a: Aufrufer, q: String): List<Buch>
+
+    suspend fun hoerbuch(a: Aufrufer, id: String): HoerbuchInhalt
+
+    /** Realer Pfad der Buchdatei, geprüft: liegt unter `medienDir`. */
+    suspend fun dateipfad(a: Aufrufer, id: String): Path
+
+    suspend fun coverAusliefern(a: Aufrufer, id: String, call: ApplicationCall)
+
+    /** E-Book-Datei; `Range` kommt aus [call]. */
+    suspend fun dateiAusliefern(a: Aufrufer, id: String, call: ApplicationCall)
+
+    /** Audiodatei der Spur [index]; `Range` kommt aus [call]. */
+    suspend fun spurAusliefern(a: Aufrufer, id: String, index: Int, call: ApplicationCall)
+
+    /** Löscht das Buch samt Dateien; false = keine Berechtigung. */
+    suspend fun loeschen(a: Aufrufer, id: String): Boolean
+
+    suspend fun scanAnstossen(a: Aufrufer)
+}
+
+/** Lesestände des Aufrufers. */
+interface Fortschritte {
+    suspend fun alle(a: Aufrufer): List<Lesestand>
+
+    /** «Weiterlesen», schon sortiert. */
+    suspend fun weiter(a: Aufrufer): List<Buch>
+
+    suspend fun von(a: Aufrufer, id: String): Fortschritt?
+
+    /** Anteil für die Detailansicht: Nur Anmeldefehler gehen weiter, alles andere heisst null. */
+    suspend fun anteilFuerDetail(a: Aufrufer, id: String): Double?
+
+    suspend fun setzen(a: Aufrufer, id: String, f: FortschrittSetzen)
+}
+
+/** Die drei Teile, mit denen die Routen sprechen. */
+class Backend(
+    val art: BackendArt,
+    val konten: Konten,
+    val bibliothek: Bibliothek,
+    val fortschritte: Fortschritte,
+) {
+    companion object {
+        /** Alles über Audiobookshelf, wie bis 0.8.0. */
+        fun abs(abs: AbsClient, einst: Einstellungen): Backend =
+            Backend(BackendArt.ABS, AbsKonten(abs), AbsBibliothek(abs, einst), AbsFortschritte(abs))
+    }
+}

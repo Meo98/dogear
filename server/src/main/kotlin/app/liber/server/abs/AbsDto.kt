@@ -32,10 +32,11 @@ data class AbsMe(
 data class AbsIch(val id: String, val benutzer: String)
 
 @Serializable
-data class AbsBibliotheken(val libraries: List<AbsBibliothek>)
+data class AbsBibliotheken(val libraries: List<AbsLibrary>)
 
+/** Eine ABS-Bibliothek (`/api/libraries`); der Name `AbsBibliothek` gehört der Umsetzung von `Bibliothek`. */
 @Serializable
-data class AbsBibliothek(
+data class AbsLibrary(
     val id: String,
     val name: String = "",
     val mediaType: String,

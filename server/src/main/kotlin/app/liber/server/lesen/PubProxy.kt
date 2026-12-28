@@ -108,7 +108,7 @@ class PubProxy(
 
     /**
      * Die Publikation des Buchs, 5 min je (Token, ID) gemerkt; null, wenn es kein EPUB ist.
-     * [datei] liefert den realen Pfad unter `medienDir` (siehe [buchPfad]).
+     * [datei] liefert den realen Pfad unter `medienDir` (siehe [app.liber.server.abs.buchPfad]).
      */
     suspend fun pubPfad(token: String, id: String, medienDir: Path, datei: suspend () -> Path): Publikation? {
         val schluessel = token to id

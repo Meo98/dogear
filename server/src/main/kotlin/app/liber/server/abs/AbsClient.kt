@@ -114,9 +114,16 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
 
     suspend fun inArbeit(token: String): List<BuchKurz> {
         val anteile = fortschrittProItem(token)
-        return api(token, "/api/me/items-in-progress?limit=1000").body<AbsInArbeit>().libraryItems
-            .map { it.zuKurz(anteile[it.id]) }
+        return inArbeitRoh(token).map { it.zuKurz(anteile[it.id]) }
     }
+
+    /** `GET /api/me/items-in-progress`: Items «Weiterlesen» in der Reihenfolge von ABS, roh. */
+    suspend fun inArbeitRoh(token: String): List<AbsItem> =
+        api(token, "/api/me/items-in-progress?limit=1000").body<AbsInArbeit>().libraryItems
+
+    /** `GET /api/items/{id}?expanded=1`: ein Item, roh. */
+    suspend fun itemRoh(token: String, id: String): AbsItem =
+        api(token, "/api/items/$id?expanded=1").body<AbsItem>()
 
     /** Ein Aufruf `GET /api/me`: Fortschritt je libraryItemId (ebookProgress, wenn > 0, sonst progress). */
     private suspend fun fortschrittProItem(token: String): Map<String, Double> =
