@@ -31,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -39,6 +40,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +60,7 @@ import app.liber.app.daten.ServerApi
 import app.liber.app.ui.EigeneViewModels
 import app.liber.app.ui.Laden
 import app.liber.shared.BuchKurz
+import app.liber.shared.LiberJson
 import app.liber.shared.METADATEN_ANBIETER
 import app.liber.shared.Treffer
 import app.liber.shared.TrefferFeld
@@ -67,10 +71,30 @@ import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Buch und `stand` (ABS-`updatedAt`) des offenen Blatts. */
+@Serializable
 data class AbgleichStart(val buch: BuchKurz, val stand: Long)
+
+/** Für den gespeicherten Zustand (Drehen, Prozesstod): als JSON-Text. */
+internal fun abgleichStartText(start: AbgleichStart): String = LiberJson.encodeToString(AbgleichStart.serializer(), start)
+
+/** Gegenstück zu [abgleichStartText]; ein unlesbarer Text heisst «Blatt zu». */
+internal fun abgleichStartAusText(text: String): AbgleichStart? = try {
+    LiberJson.decodeFromString(AbgleichStart.serializer(), text)
+} catch (e: SerializationException) {
+    null
+} catch (e: IllegalArgumentException) {
+    null
+}
+
+private val AbgleichStartSaver = Saver<AbgleichStart?, String>(
+    save = { it?.let(::abgleichStartText) },
+    restore = { abgleichStartAusText(it) },
+)
 
 /**
  * Öffnet das Abgleich-Blatt wie `abgleichStarten` im Web: holt erst den aktuellen `stand`, dann ist [offen]
@@ -83,8 +107,10 @@ class AbgleichStarter internal constructor(
     private val scope: CoroutineScope,
     private val onFehler: () -> (String) -> Unit,
     private val onRechteVeraltet: () -> () -> Unit,
+    /** Gespeicherter Zustand: das offene Blatt übersteht Drehen und Prozesstod. */
+    private val offenZustand: MutableState<AbgleichStart?>,
 ) {
-    var offen by mutableStateOf<AbgleichStart?>(null)
+    var offen by offenZustand
         private set
 
     private var startet = false
@@ -113,7 +139,8 @@ fun rememberAbgleichStarter(api: ServerApi, onFehler: (String) -> Unit, onRechte
     val scope = rememberCoroutineScope()
     val fehler by rememberUpdatedState(onFehler)
     val veraltet by rememberUpdatedState(onRechteVeraltet)
-    return remember(api, scope) { AbgleichStarter(api, scope, { fehler }, { veraltet }) }
+    val offen = rememberSaveable(stateSaver = AbgleichStartSaver) { mutableStateOf(null) }
+    return remember(api, scope, offen) { AbgleichStarter(api, scope, { fehler }, { veraltet }, offen) }
 }
 
 /**
@@ -132,7 +159,11 @@ fun AbgleichBlatt(
 ) {
     key(start) {
         EigeneViewModels {
-            val vm: AbgleichViewModel = viewModel(factory = AbgleichViewModel.Fabrik(api, start.buch, start.stand, rechte))
+            // Fester Schlüssel je Buch und Stand: nach dem Drehen findet das Blatt sein ViewModel wieder.
+            val vm: AbgleichViewModel = viewModel(
+                key = "abgleich-${start.buch.id}-${start.stand}",
+                factory = AbgleichViewModel.Fabrik(api, start.buch, start.stand, rechte),
+            )
             LaunchedEffect(vm, rechte) { vm.rechteSetzen(rechte) }
             val veraltet by rememberUpdatedState(onRechteVeraltet)
             LaunchedEffect(vm) { vm.rechteVeraltet.collect { veraltet() } }
