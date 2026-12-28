@@ -15,6 +15,7 @@ import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.BibliothekDb
 import app.liber.server.bibliothek.ERSTSCAN_BRAUCHT_TOKEN
 import app.liber.server.bibliothek.NativeDienst
+import app.liber.server.bibliothek.SchattenVergleich
 import app.liber.server.lesen.PubProxy
 import app.liber.server.lesen.ReadiumDienst
 import app.liber.server.quelle.CoverDb
@@ -80,6 +81,8 @@ fun main() {
         log.warn("LIBER_BACKEND=nativ: Hybrid (Anmeldung und Fortschritt über ABS, keine Verwaltung; Nicht-Admins über ABS)")
     }
     nativ?.starten()
+    // Schattenbericht nur mit eigener Bibliothek und Verwaltung (also unter `abs` mit LIBER_SCHATTEN=1).
+    val schatten = nativ?.takeIf { mitVerwaltung }?.let { SchattenVergleich(abs, it.db, it.wurzeln, it.scanner) }
     // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
     val cover = CoverRegister(coverSchluessel(einst.stateDir), anfragen?.let { CoverDb(it) })
     // Angebote ohne eigene Sprachangabe gelten als in der Vorschlagssprache gesucht (ger → de).
@@ -130,7 +133,7 @@ fun main() {
         liber(
             backend, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen, readium?.let { PubProxy(it) },
             verwaltung = verwaltung.takeIf { mitVerwaltung }, rechte = rechte.takeIf { mitVerwaltung },
-            coverVorschau = coverVorschau, abs = abs,
+            coverVorschau = coverVorschau, abs = abs, schatten = schatten,
         )
     }.start(wait = true)
 }

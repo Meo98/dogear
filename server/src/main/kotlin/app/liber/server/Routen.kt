@@ -35,6 +35,7 @@ import app.liber.server.verwaltung.RechteCache
 import app.liber.server.verwaltung.TrefferRegister
 import app.liber.server.verwaltung.VERWALTUNG_WEG
 import app.liber.server.verwaltung.verwaltungRouten
+import app.liber.server.bibliothek.SchattenVergleich
 import app.liber.server.web.CsrfAbgelehnt
 import app.liber.server.web.CsrfSchutz
 import app.liber.server.web.WEB_SITZUNGEN
@@ -132,9 +133,10 @@ internal fun Application.liber(
     rechte: RechteCache? = null,
     coverVorschau: CoverVorschau? = null,
     coverUploads: CoverUploads = CoverUploads(),
+    schatten: SchattenVergleich? = null,
 ) = liber(
     Backend.abs(abs, einst), einst, shelfmark, anfragenDb, abgleich, vorschlaege, webSitzungen, pubProxy,
-    verwaltung, rechte, coverVorschau, coverUploads, abs = abs,
+    verwaltung, rechte, coverVorschau, coverUploads, abs = abs, schatten = schatten,
 )
 
 /** Hängt alle API-Routen an; Bibliothek, Fortschritt und Anmeldung kommen nur über [backend]. */
@@ -160,6 +162,8 @@ fun Application.liber(
     coverUploads: CoverUploads = CoverUploads(),
     /** Nur für die Verwaltung (ABS-Metadaten); null = keine Verwaltung. */
     abs: AbsClient? = null,
+    /** Schattenbericht (`/api/verwaltung/schatten`); null = Schattenbetrieb aus (503). */
+    schatten: SchattenVergleich? = null,
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val bib = backend.bibliothek
@@ -521,7 +525,7 @@ fun Application.liber(
                 }
             }
             if (abs != null && verwaltung != null && rechte != null) {
-                verwaltungRouten(abs, bib, backend.konten, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads)
+                verwaltungRouten(abs, bib, backend.konten, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads, schatten)
             } else {
                 route("/verwaltung/{...}") {
                     handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }

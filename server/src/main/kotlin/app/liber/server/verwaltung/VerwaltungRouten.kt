@@ -10,6 +10,7 @@ import app.liber.server.anfrage.GELOESCHT_MELDUNG
 import app.liber.server.backend.Bibliothek
 import app.liber.server.backend.Konten
 import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.SchattenVergleich
 import app.liber.server.nachAbsLoeschung
 import app.liber.server.nichtAngemeldet
 import app.liber.server.token
@@ -57,6 +58,7 @@ import java.io.ByteArrayOutputStream
 
 /** 403-Text, wenn Liber oder ABS eine Verwaltungsaktion verweigert. */
 internal const val KEINE_BERECHTIGUNG = "Keine Berechtigung"
+internal const val SCHATTEN_AUS = "Schattenbetrieb aus"
 
 internal const val NUR_LESEN = "Prüfmodus: nur lesen"
 
@@ -179,6 +181,8 @@ fun Route.verwaltungRouten(
     treffer: TrefferRegister,
     coverVorschau: CoverVorschau?,
     coverUploads: CoverUploads = CoverUploads(),
+    /** null = kein Schattenbetrieb: `/verwaltung/schatten` antwortet 503 [SCHATTEN_AUS]. */
+    schatten: SchattenVergleich? = null,
 ) {
     // Listen und Scan laufen über die Bibliothek, im Namen des Aufrufers (sein Token).
     fun aufrufer(token: String) = Aufrufer(token, konten::ich)
@@ -205,6 +209,13 @@ fun Route.verwaltungRouten(
                     dateinamenTitel = dateinamenTitel(buecher).map { it.zuEintrag() },
                 ),
             )
+        }
+        // Schattenbericht (Ruling 20): ABS gegen die eigene Bibliothek, nur Admin, nur lesend (auch im Prüfmodus).
+        get("/schatten") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val (token, _) = call.mitRecht { it.admin } ?: return@get
+            val s = schatten ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(SCHATTEN_AUS))
+            call.respond(s.bericht(token))
         }
         // Scan aller Buch-Bibliotheken mit dem Token des Aufrufers (ABS verlangt Admin).
         post("/scan") {

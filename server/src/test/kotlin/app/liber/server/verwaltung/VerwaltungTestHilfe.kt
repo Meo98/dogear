@@ -6,6 +6,7 @@ import app.liber.server.anfrage.Abgleich
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.backend.Backend
 import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.SchattenVergleich
 import app.liber.server.liber
 import app.liber.server.quelle.ShelfmarkClient
 import app.liber.server.vorschlag.Aufloeser
@@ -59,6 +60,7 @@ internal object VerwaltungTestHilfe {
         adminToken: String? = null,
         coverVorschau: CoverVorschau? = null,
         coverUploads: CoverUploads = CoverUploads(),
+        schatten: SchattenVergleich? = null,
         test: suspend ApplicationTestBuilder.() -> Unit,
     ) = testApplication {
         val http = AbsClient.httpClient(MockEngine(handler))
@@ -77,6 +79,7 @@ internal object VerwaltungTestHilfe {
             liber(
                 abs, einst, sm, db, db?.let { Abgleich(it, sm, backend.bibliothek, hintergrund) }, vorschlaege,
                 verwaltung = verwaltung, rechte = rechte, coverVorschau = coverVorschau, coverUploads = coverUploads,
+                schatten = schatten,
             )
         }
         test()

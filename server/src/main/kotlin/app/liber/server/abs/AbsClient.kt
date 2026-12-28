@@ -92,6 +92,10 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
         }
     }
 
+    /** `GET /api/libraries`: alle Bibliotheken samt Ordnern (absolute Pfade, nur intern). */
+    suspend fun bibliotheken(token: String): List<AbsLibrary> =
+        api(token, "/api/libraries").body<AbsBibliotheken>().libraries
+
     /** Alle Items der Buch-Bibliotheken, roh (Grundlage für [buecher] und die Vorschläge). */
     suspend fun itemsRoh(token: String): List<AbsItem> {
         val bibliotheken = api(token, "/api/libraries").body<AbsBibliotheken>().libraries
