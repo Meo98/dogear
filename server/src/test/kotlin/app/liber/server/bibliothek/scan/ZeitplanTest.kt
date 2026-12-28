@@ -20,6 +20,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 
 class ZeitplanTest {
     private val zuerich = ZoneId.of("Europe/Zurich")
@@ -68,6 +69,56 @@ class ZeitplanTest {
 
             withTimeout(10_000) { while (db.zeilen().isEmpty()) delay(50) }
             assertEquals("Start", db.zeilen().single().buch.titel)
+        } finally {
+            scope.cancel()
+            anfrageDb.close()
+            ordner.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun zweimalStartenEinLauf() = runBlocking {
+        val ordner = Files.createTempDirectory("liber-zeitplan")
+        val anfrageDb = AnfrageDb(ordner.resolve("liber.db"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val db = BibliothekDb(anfrageDb)
+            val w = db.wurzel(Files.createDirectories(ordner.resolve("buecher")), WurzelArt.BUECHER)
+            val scanner = Scanner(db, listOf(w), Extraktion(), CoverAblage(ordner.resolve("state"), ordner.resolve("cache")))
+            val plan = Zeitplan(scanner, halbVier, zuerich, scope, startVerzugMs = 60_000)
+            assertSame(plan.starten(), plan.starten())
+        } finally {
+            scope.cancel()
+            anfrageDb.close()
+            ordner.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun uhrsprungLoestLaufAus() = runBlocking {
+        val ordner = Files.createTempDirectory("liber-zeitplan")
+        val anfrageDb = AnfrageDb(ordner.resolve("liber.db"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val db = BibliothekDb(anfrageDb)
+            val pfad = Files.createDirectories(ordner.resolve("buecher"))
+            val w = db.wurzel(pfad, WurzelArt.BUECHER)
+            val scanner = Scanner(db, listOf(w), Extraktion(), CoverAblage(ordner.resolve("state"), ordner.resolve("cache")))
+            val uhr = java.util.concurrent.atomic.AtomicReference(zeit("2026-12-28T01:00"))
+            val plan = Zeitplan(scanner, halbVier, zuerich, scope, startVerzugMs = 0)
+            plan.jetzt = { uhr.get() }
+            plan.abschnittMs = 50
+            plan.starten()
+            // Der Startscan läuft über die leere Wurzel; danach schläft der Plan in 50-ms-Abschnitten.
+            delay(300)
+            TestMedien.epub(pfad.resolve("Nacht.epub"), titel = "Nacht")
+            delay(300)
+            assertEquals(0, db.zeilen().size, "vor 03:30 kein Lauf")
+
+            // Die Uhr springt (Suspend, Zeitkorrektur): der nächste Abschnitt merkt es.
+            uhr.set(zeit("2026-12-28T03:31"))
+            withTimeout(10_000) { while (db.zeilen().isEmpty()) delay(50) }
+            assertEquals("Nacht", db.zeilen().single().buch.titel)
         } finally {
             scope.cancel()
             anfrageDb.close()

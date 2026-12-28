@@ -233,4 +233,81 @@ class WatcherTest {
         Files.write(buecherPfad.resolve("Spaet.epub"), epubBytes("Spaet"))
         assertNull(withTimeoutOrNull(1_000) { stapel.receive() })
     }
+
+    @Test
+    fun registrierFehlerMachtUnvollstaendigMitErsatzscan() = runBlocking {
+        // Wie ein erschöpftes inotify-Limit: dieser eine Ordner lässt sich nicht beobachten.
+        val tief = Files.createDirectories(buecherPfad.resolve("Tief"))
+        val limit = java.util.concurrent.atomic.AtomicBoolean(true)
+        watcher.registrierNaht = { p ->
+            if (limit.get() && p == tief) throw java.io.IOException("User limit of inotify watches reached")
+        }
+        watcher.ersatzMs = 400
+        watcher.starten()
+        assertTrue(watcher.unvollstaendig, "Registrierfehler setzt das Flag")
+
+        // Kein Ereignis kommt an; nur der Ersatzscan findet das Buch.
+        Files.write(tief.resolve("buch.epub"), epubBytes("Ersatz"))
+        withTimeout(10_000) { while (zeile("Tief") == null) delay(50) }
+        assertEquals("Ersatz", zeile("Tief")?.buch?.titel)
+
+        // Geht das Registrieren wieder, löscht der nächste Ersatzlauf das Flag.
+        limit.set(false)
+        withTimeout(10_000) { while (watcher.unvollstaendig) delay(50) }
+    }
+
+    @Test
+    fun entfernteUndNeuAngelegteWurzelWirdWiederBeobachtet() = runBlocking {
+        watcher.wiederholMs = 200
+        watcher.starten()
+        assertTrue(watcher.wurzelBeobachtet(buecher))
+
+        Files.delete(buecherPfad)
+        withTimeout(10_000) { while (watcher.wurzelBeobachtet(buecher)) delay(20) }
+        Files.createDirectories(buecherPfad)
+        withTimeout(10_000) { while (!watcher.wurzelBeobachtet(buecher)) delay(20) }
+
+        Files.write(buecherPfad.resolve("Zurueck.epub"), epubBytes("Zurueck"))
+        stapelMit("Zurueck.epub")
+        assertEquals("Zurueck", zeile("Zurueck.epub")?.buch?.titel)
+    }
+
+    @Test
+    fun fehlendeWurzelBeimStartWirdNachgeholt() = runBlocking {
+        Files.delete(buecherPfad)
+        watcher.wiederholMs = 200
+        watcher.starten()
+        assertFalse(watcher.wurzelBeobachtet(buecher))
+
+        Files.createDirectories(buecherPfad)
+        withTimeout(10_000) { while (!watcher.wurzelBeobachtet(buecher)) delay(20) }
+        Files.write(buecherPfad.resolve("Spaet.epub"), epubBytes("Spaet"))
+        stapelMit("Spaet.epub")
+        Unit
+    }
+
+    @Test
+    fun stoerungImAbarbeitenWirdUeberstanden() = runBlocking {
+        val einmal = java.util.concurrent.atomic.AtomicBoolean(true)
+        watcher.stoerung = { wo -> if (wo == "abarbeiten" && einmal.getAndSet(false)) throw IllegalStateException("Test-Störung") }
+        watcher.starten()
+        Files.write(buecherPfad.resolve("Trotzdem.epub"), epubBytes("Trotzdem"))
+        assertEquals(listOf("Trotzdem.epub"), naechsterStapel())
+        assertFalse(einmal.get(), "die Störung wurde ausgelöst")
+    }
+
+    @Test
+    fun stoerungImHorchenWirdUeberstanden() = runBlocking {
+        val einmal = java.util.concurrent.atomic.AtomicBoolean(true)
+        watcher.stoerung = { wo -> if (wo == "horchen" && einmal.getAndSet(false)) throw IllegalStateException("Test-Störung") }
+        watcher.starten()
+        Files.write(buecherPfad.resolve("Erstes.epub"), epubBytes("Erstes"))
+        // Das erste Ereignis-Bündel kann verloren gehen; der Thread muss aber weiterleben.
+        withTimeoutOrNull(2_000) { stapel.receive() }
+        assertFalse(einmal.get(), "die Störung wurde ausgelöst")
+        assertTrue(Thread.getAllStackTraces().keys.any { it.name == WATCHER_THREAD && it.isAlive }, "Thread lebt weiter")
+        Files.write(buecherPfad.resolve("Zweites.epub"), epubBytes("Zweites"))
+        stapelMit("Zweites.epub")
+        Unit
+    }
 }

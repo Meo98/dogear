@@ -27,6 +27,10 @@ fun naechsterLauf(jetzt: ZonedDateTime, uhrzeit: LocalTime): ZonedDateTime {
 /**
  * Täglicher Vollscan um [uhrzeit] in [zone], dazu einer [startVerzugMs] nach dem Start (Ruling 19). Beide sind
  * inkrementell; gleichzeitige Läufe verhindert die Sperre im [Scanner]. Beendet wird über [scope].
+ *
+ * Geschlafen wird in Abschnitten von höchstens [abschnittMs] (1 h); nach jedem wird die Restzeit an der Wanduhr
+ * neu gemessen. So verschiebt ein Standby oder eine Uhrkorrektur den Lauf höchstens um einen Abschnitt, und ein
+ * verpasster Lauf (Rechner schlief über die Uhrzeit) startet gleich nach dem Aufwachen.
  */
 class Zeitplan(
     private val scanner: Scanner,
@@ -35,15 +39,36 @@ class Zeitplan(
     private val scope: CoroutineScope,
     private val startVerzugMs: Long = 30_000,
 ) {
-    fun starten(): Job = scope.launch(CoroutineName("liber-zeitplan")) {
-        delay(startVerzugMs)
-        scannen("Startscan")
+    /** Test-Naht: die Wanduhr. */
+    internal var jetzt: () -> ZonedDateTime = { ZonedDateTime.now(zone) }
+
+    /** Längster Schlafabschnitt, nach dem die Restzeit neu gemessen wird. */
+    internal var abschnittMs: Long = 3_600_000
+
+    private var job: Job? = null
+
+    /** Startet den Plan; ein zweiter Aufruf, solange er läuft, gibt denselben [Job] zurück. */
+    @Synchronized
+    fun starten(): Job {
+        job?.takeIf { it.isActive }?.let { return it }
+        return scope.launch(CoroutineName("liber-zeitplan")) {
+            delay(startVerzugMs)
+            scannen("Startscan")
+            while (true) {
+                val naechster = naechsterLauf(jetzt(), uhrzeit)
+                log.info("Nächster Vollscan {}", naechster)
+                warten(naechster)
+                scannen("Nächtlicher Vollscan")
+            }
+        }.also { job = it }
+    }
+
+    /** Schläft bis [ziel], in Abschnitten von höchstens [abschnittMs]. */
+    private suspend fun warten(ziel: ZonedDateTime) {
         while (true) {
-            val jetzt = ZonedDateTime.now(zone)
-            val naechster = naechsterLauf(jetzt, uhrzeit)
-            log.info("Nächster Vollscan {}", naechster)
-            delay(Duration.between(jetzt, naechster).toMillis())
-            scannen("Nächtlicher Vollscan")
+            val rest = Duration.between(jetzt(), ziel).toMillis()
+            if (rest <= 0) return
+            delay(minOf(rest, abschnittMs))
         }
     }
 
