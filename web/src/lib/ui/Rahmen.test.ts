@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import Rahmen from './Rahmen.svelte';
 import { route, type Ziel } from '../router';
+import rahmenQuelle from './Rahmen.svelte?raw';
+import { cssRegel } from '../../../test/cssRegel';
 
 const kinder = createRawSnippet(() => ({ render: () => '<p>Inhalt</p>' }));
 
@@ -74,5 +76,14 @@ describe('Rahmen', () => {
     expect(route.ziel).toEqual({ seite: 'suche', q: 'Kafka & Co' });
     expect(new URL(location.href).searchParams.get('q')).toBe('Kafka & Co');
     expect(location.pathname).toBe('/suche');
+  });
+
+  it('suchfeldSchrumpftSchmal', () => {
+    // Bei 390 px war die Leiste 414 px breit (Mindestbreite des <input>), die ganze Seite lief über.
+    // width 0 + flex 1: das Feld nimmt den Rest, trägt aber nichts zur Mindestbreite der Leiste bei.
+    const regel = cssRegel(rahmenQuelle, '.suche');
+    expect(regel['flex']).toBe('1');
+    expect(regel['width']).toBe('0');
+    expect(regel['min-width']).toBe('0');
   });
 });

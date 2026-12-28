@@ -136,6 +136,9 @@
   }
   .suche {
     flex: 1;
+    /* Ohne width/min-width 0 bestimmt die Mindestbreite des <input> die Leiste (390 px: Überlauf). */
+    width: 0;
+    min-width: 0;
     max-width: 40rem;
     height: 3rem;
     padding: 0 1.25rem;
