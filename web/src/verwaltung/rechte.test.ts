@@ -48,19 +48,28 @@ describe('rechte', () => {
   });
 
   it('fehlerHeisstKeine', async () => {
-    await rechteLaden();
+    await expect(rechteLaden()).resolves.toBe(true);
     expect(irgendeinRecht()).toBe(true);
-    // Serverfehler, kein JSON und Netzfehler: jeweils KEINE, ohne Ausnahme nach aussen.
+    // Serverfehler, kein JSON und Netzfehler: jeweils KEINE, ohne Ausnahme nach aussen, und als Ladefehler gemeldet.
     for (const f of [
       () => json(500, { meldung: 'kaputt' }),
       () => new Response('<html>', { status: 200 }),
       () => Promise.reject(new TypeError('Failed to fetch')),
+      () => new Response('<html>Bad Gateway</html>', { status: 502 }),
     ]) {
       verwaltung.rechte = ALLE;
       antwort = f;
-      await expect(rechteLaden()).resolves.toBeUndefined();
+      await expect(rechteLaden()).resolves.toBe(false);
       expect(verwaltung.rechte).toEqual(KEINE);
     }
+  });
+
+  it('verweigertIstKeinLadefehler', async () => {
+    // 403 ist eine Antwort des Servers: wirklich keine Berechtigung, kein «Nochmals».
+    verwaltung.rechte = ALLE;
+    antwort = () => json(403, { meldung: 'Keine Berechtigung' });
+    await expect(rechteLaden()).resolves.toBe(true);
+    expect(verwaltung.rechte).toEqual(KEINE);
   });
 
   it('veralteteAntwortNachZuruecksetzenZaehltNicht', async () => {

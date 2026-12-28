@@ -12,12 +12,18 @@
   import type { EntfernGrund, VerwaltungsEintrag, VerwaltungUebersicht } from '../lib/api/modelle';
 
   const SCAN_GESTARTET = 'Scan gestartet – neue und fehlende Bücher erscheinen nach einigen Minuten.';
+  const SCAN_LAEUFT = 'Scan läuft – Liste in ein paar Sekunden neu laden';
+  const RECHTE_FEHLER = 'Rechte konnten nicht geladen werden';
 
   let uebersicht = $state<VerwaltungUebersicht | null>(null);
   let ladeFehler = $state<string | null>(null);
   /** Rechte beim Öffnen frisch geholt; vorher weder Liste noch Hinweis «Keine Berechtigung». */
   let rechteDa = $state(false);
+  /** Rechte wegen Netz/5xx unbekannt: «Nochmals» statt «Keine Berechtigung». */
+  let rechteFehler = $state(false);
   let scannt = $state(false);
+  /** Nach einem angestossenen Scan: Hinweis mit «Neu laden», bis die Liste neu geladen wurde. */
+  let scanGestartet = $state(false);
 
   let entfernen = $state<VerwaltungsEintrag | null>(null);
   let grund = $state<EntfernGrund>('FEHLT');
@@ -33,6 +39,7 @@
   async function laden() {
     const nr = ++auftrag;
     ladeFehler = null;
+    scanGestartet = false;
     try {
       const u = await api.uebersicht();
       if (nr === auftrag) uebersicht = u;
@@ -42,9 +49,12 @@
   }
 
   async function oeffnen() {
-    await rechteLaden();
+    rechteDa = false;
+    rechteFehler = false;
+    const geladen = await rechteLaden();
+    rechteFehler = !geladen;
     rechteDa = true;
-    if (irgendeinRecht()) await laden();
+    if (geladen && irgendeinRecht()) await laden();
   }
 
   async function scannen() {
@@ -53,6 +63,7 @@
     try {
       await api.scan();
       meldung(SCAN_GESTARTET);
+      scanGestartet = true;
     } catch (e) {
       meldung(aktionsFehler(e, 'Scan fehlgeschlagen'));
     } finally {
@@ -100,6 +111,8 @@
 
   {#if !rechteDa}
     <Laden />
+  {:else if rechteFehler}
+    <Laden fehler={RECHTE_FEHLER} nochmals={() => void oeffnen()} />
   {:else if !irgendeinRecht()}
     <p class="hinweis">Keine Berechtigung</p>
   {:else}
@@ -107,6 +120,12 @@
       <section>
         <h2>Bibliothek scannen</h2>
         <button type="button" class="knopf" disabled={scannt} onclick={() => void scannen()}>Jetzt scannen</button>
+        {#if scanGestartet}
+          <p class="scan-hinweis" role="status">
+            {SCAN_LAEUFT}
+            <button type="button" class="knopf text" onclick={() => void laden()}>Neu laden</button>
+          </p>
+        {/if}
       </section>
     {/if}
 
@@ -129,7 +148,8 @@
           {#if uebersicht.doppelt.length === 0}
             <p class="leer">Keine doppelten Einträge</p>
           {:else}
-            {#each uebersicht.doppelt as gruppe, i (i)}
+            <!-- Schlüssel: erste Buch-ID der Gruppe, damit nach dem Entfernen keine Gruppe den Platz einer anderen erbt. -->
+            {#each uebersicht.doppelt as gruppe (gruppe[0]?.buch.id)}
               <ul class="liste gruppe">
                 {#each gruppe as e (e.buch.id)}{@render zeile(e, 'DOPPELT')}{/each}
               </ul>
@@ -180,6 +200,13 @@
   }
   .kopf a {
     text-decoration: none;
+  }
+  .scan-hinweis {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0.75rem 0 0;
   }
   .hinweis,
   .leer {

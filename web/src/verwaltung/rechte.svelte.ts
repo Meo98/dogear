@@ -19,16 +19,30 @@ export const verwaltung: { rechte: VerwaltungsRechte } = $state({ rechte: KEINE 
 /** Zählt Laden und Zurücksetzen: eine Antwort von vor dem Abmelden zählt nicht mehr. */
 let lauf = 0;
 
-/** Lädt die Rechte; jeder Fehler heisst KEINE (ohne Meldung, die Verwaltung bleibt dann einfach aus). */
-export async function rechteLaden(): Promise<void> {
+/** Netz, Zeitlimit, 5xx oder eine unlesbare Antwort: die Rechte sind unbekannt, nicht verweigert. */
+function istLadefehler(e: unknown): boolean {
+  if (!(e instanceof ApiFehler)) return true;
+  if (e.art === 'nichtErreichbar') return true;
+  return e.art === 'server' && (e.status == null || e.status >= 500);
+}
+
+/**
+ * Lädt die Rechte; jeder Fehler heisst KEINE (ohne Meldung, die Verwaltung bleibt dann einfach aus).
+ * Liefert false bei einem Ladefehler (Netz, 5xx), damit die Verwaltungsseite «Nochmals» statt
+ * «Keine Berechtigung» zeigen kann; eine echte Antwort des Servers (auch 403) liefert true.
+ */
+export async function rechteLaden(): Promise<boolean> {
   const nr = ++lauf;
   let neu: VerwaltungsRechte;
+  let geladen = true;
   try {
     neu = await api.rechte();
-  } catch {
+  } catch (e) {
     neu = KEINE;
+    geladen = !istLadefehler(e);
   }
   if (nr === lauf) verwaltung.rechte = neu;
+  return geladen;
 }
 
 /** Beim Abmelden: die Rechte des alten Kontos vergessen. */

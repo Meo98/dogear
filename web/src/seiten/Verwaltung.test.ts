@@ -131,6 +131,65 @@ describe('Verwaltung', () => {
     expect(anzahl('GET', '/api/verwaltung/uebersicht')).toBe(0);
   });
 
+  it('rechteLadefehlerMitNochmals', async () => {
+    // Netz oder 5xx: nicht «Keine Berechtigung», sondern ein Ladefehler mit «Nochmals».
+    rechte = () => json(500, { meldung: 'kaputt' });
+    zeigen();
+    expect(await screen.findByText('Rechte konnten nicht geladen werden')).toBeTruthy();
+    expect(screen.queryByText('Keine Berechtigung')).toBeNull();
+    expect(anzahl('GET', '/api/verwaltung/uebersicht')).toBe(0);
+
+    rechte = () => json(200, ALLE);
+    await fireEvent.click(screen.getByRole('button', { name: 'Nochmals' }));
+    expect(await screen.findByText('Das Schloss')).toBeTruthy();
+    expect(anzahl('GET', '/api/verwaltung/rechte')).toBe(2);
+    expect(screen.queryByText('Rechte konnten nicht geladen werden')).toBeNull();
+    cleanup();
+
+    // Netzfehler ebenso.
+    rechte = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    zeigen();
+    expect(await screen.findByText('Rechte konnten nicht geladen werden')).toBeTruthy();
+    expect(screen.queryByText('Keine Berechtigung')).toBeNull();
+  });
+
+  it('nachScanHinweisUndNeuLaden', async () => {
+    antwortAuf['POST /api/verwaltung/scan'] = () => new Response(null, { status: 202 });
+    zeigen();
+    expect(screen.queryByText('Scan läuft – Liste in ein paar Sekunden neu laden')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Neu laden' })).toBeNull();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Jetzt scannen' }));
+    expect(await screen.findByText('Scan läuft – Liste in ein paar Sekunden neu laden')).toBeTruthy();
+    expect(anzahl('GET', '/api/verwaltung/uebersicht')).toBe(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Neu laden' }));
+    await vi.waitFor(() => expect(anzahl('GET', '/api/verwaltung/uebersicht')).toBe(2));
+  });
+
+  it('keinScanHinweisBeiFehler', async () => {
+    antwortAuf['POST /api/verwaltung/scan'] = () => json(503, { meldung: 'Prüfmodus: nur lesen' });
+    zeigen();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Jetzt scannen' }));
+    expect(await screen.findByText('Prüfmodus: nur lesen')).toBeTruthy();
+    expect(screen.queryByText('Scan läuft – Liste in ein paar Sekunden neu laden')).toBeNull();
+  });
+
+  it('doppelteGruppenStabilerSchluessel', async () => {
+    const a = [eintrag('li_a1', 'Amerika', 'Kafka/Amerika'), eintrag('li_a2', 'Amerika', 'Kafka/Amerika (1)')];
+    const b = [eintrag('li_b1', 'Der Process', 'Kafka/Process'), eintrag('li_b2', 'Der Process', 'Kafka/Process (1)')];
+    uebersicht = () => json(200, { ...VOLL, doppelt: [a, b] });
+    antwortAuf['POST /api/verwaltung/scan'] = () => new Response(null, { status: 202 });
+    zeigen();
+    const vorher = (await screen.findByText('Kafka/Process (1)')).closest('ul');
+    // Die erste Gruppe ist weg: die Gruppe «Der Process» bleibt dasselbe Element (Schlüssel = erste Buch-ID).
+    uebersicht = () => json(200, { ...VOLL, doppelt: [b] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Jetzt scannen' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Neu laden' }));
+    await vi.waitFor(() => expect(screen.queryByText('Kafka/Amerika')).toBeNull());
+    expect(screen.getByText('Kafka/Process (1)').closest('ul')).toBe(vorher);
+  });
+
   it('entfernenNurNachBestaetigung', async () => {
     antwortAuf['DELETE /api/verwaltung/eintrag/li_f?grund=fehlt'] = () => new Response(null, { status: 204 });
     zeigen();
