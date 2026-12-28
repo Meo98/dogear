@@ -202,3 +202,95 @@ export interface GenreWahl {
 export interface GenreAuswahl {
   schluessel: string[];
 }
+
+// Verwaltung (shared/src/main/kotlin/app/liber/shared/Verwaltung.kt)
+
+/**
+ * Was der angemeldete Benutzer in der Verwaltung darf; abgeleitet aus seinen ABS-Rechten.
+ * `coverImBuchordner`: ABS speichert Cover im Buchordner; dann bietet Liber keine Cover an.
+ * `absWebUrl`: Adresse der ABS-Weboberfläche; null = kein Knopf «In Audiobookshelf öffnen».
+ */
+export interface VerwaltungsRechte {
+  admin: boolean;
+  aendern: boolean;
+  loeschen: boolean;
+  hochladen: boolean;
+  coverImBuchordner: boolean;
+  absWebUrl: string | null;
+}
+
+/** Ein Buch in einer Verwaltungsliste. `pfad` ist der ABS-`relPath` im Bibliotheksordner. */
+export interface VerwaltungsEintrag {
+  buch: BuchKurz;
+  pfad: string;
+  /** ABS findet die Dateien nicht mehr. */
+  fehlt: boolean;
+  /** ABS hält den Eintrag für ungültig. */
+  ungueltig: boolean;
+}
+
+/** Übersicht: fehlende Bücher, Gruppen von Doppelten, Bücher mit Dateinamen als Titel. */
+export interface VerwaltungUebersicht {
+  fehlend: VerwaltungsEintrag[];
+  doppelt: VerwaltungsEintrag[][];
+  dateinamenTitel: VerwaltungsEintrag[];
+}
+
+/** Warum ein Buch entfernt werden darf. */
+export type EntfernGrund = 'FEHLT' | 'DOPPELT';
+
+/** Bearbeitbare Metadaten eines Buchs. `stand` ist ABS-`updatedAt` in ms (gegen gleichzeitiges Ändern). */
+export interface MetadatenStand {
+  buchId: string;
+  titel: string;
+  autoren: string[];
+  reihe: string | null;
+  reihenNummer: string | null;
+  beschreibung: string | null;
+  stand: number;
+}
+
+/** Neue Metadaten; `stand` muss dem gelesenen `MetadatenStand.stand` entsprechen. */
+export interface MetadatenAendern {
+  titel: string;
+  autoren: string[];
+  reihe: string | null;
+  reihenNummer: string | null;
+  beschreibung: string | null;
+  stand: number;
+}
+
+/** Ein Suchtreffer eines Metadaten-Anbieters; ohne URL, nur ob ein Cover da ist. */
+export interface Treffer {
+  trefferId: string;
+  anbieter: string;
+  titel: string;
+  untertitel: string | null;
+  autoren: string | null;
+  jahr: string | null;
+  reihe: string | null;
+  reihenNummer: string | null;
+  beschreibung: string | null;
+  hatCover: boolean;
+}
+
+/** Felder, die aus einem Treffer übernommen werden können. */
+export type TrefferFeld = 'TITEL' | 'AUTOREN' | 'REIHE' | 'BESCHREIBUNG' | 'COVER';
+
+/** Gewählte Felder eines gespeicherten Treffers übernehmen; `stand` wie bei `MetadatenAendern`. */
+export interface TrefferUebernehmen {
+  trefferId: string;
+  felder: TrefferFeld[];
+  stand: number;
+}
+
+/** Metadaten-Anbieter, die ABS selbst abfragt (wie METADATEN_ANBIETER in Kotlin). */
+export const METADATEN_ANBIETER = ['google', 'openlibrary', 'audible.de', 'itunes'] as const;
+
+/** Chip-Texte der Anbieter. */
+export const ANBIETER_NAME: Record<string, string> = {
+  google: 'Google Books',
+  openlibrary: 'Open Library',
+  'audible.de': 'Audible.de',
+  itunes: 'iTunes',
+};

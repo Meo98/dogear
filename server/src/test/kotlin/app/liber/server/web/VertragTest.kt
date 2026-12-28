@@ -21,9 +21,17 @@ import app.liber.shared.GenreWahl
 import app.liber.shared.HoerbuchInhalt
 import app.liber.shared.Kapitel
 import app.liber.shared.LiberJson
+import app.liber.shared.MetadatenAendern
+import app.liber.shared.MetadatenStand
 import app.liber.shared.Spur
 import app.liber.shared.Suchergebnis
+import app.liber.shared.Treffer
+import app.liber.shared.TrefferFeld
+import app.liber.shared.TrefferUebernehmen
 import app.liber.shared.VerlaufEintrag
+import app.liber.shared.VerwaltungUebersicht
+import app.liber.shared.VerwaltungsEintrag
+import app.liber.shared.VerwaltungsRechte
 import app.liber.shared.VorschlagReihe
 import app.liber.shared.Vorschlaege
 import app.liber.shared.WebIch
@@ -164,6 +172,65 @@ class VertragTest {
         ),
         eintrag("GenreWahl", GenreWahl(schluessel = "krimi", name = "Krimi", gewaehlt = true, ausLesen = false)),
         eintrag("GenreAuswahl", GenreAuswahl(listOf("krimi", "fantasy"))),
+        eintrag(
+            "VerwaltungsRechte",
+            VerwaltungsRechte(admin = true, aendern = true, loeschen = false, hochladen = true, coverImBuchordner = false, absWebUrl = null),
+        ),
+        eintrag(
+            "VerwaltungUebersicht",
+            VerwaltungUebersicht(
+                fehlend = listOf(VerwaltungsEintrag(buch = kurz, pfad = "Kafka/Die Verwandlung", fehlt = true, ungueltig = false)),
+                doppelt = listOf(
+                    listOf(
+                        VerwaltungsEintrag(buch = kurz, pfad = "Kafka/Die Verwandlung", fehlt = false, ungueltig = false),
+                        VerwaltungsEintrag(buch = hoerKurz, pfad = "Kafka/Die Verwandlung (2)", fehlt = false, ungueltig = true),
+                    ),
+                ),
+                dateinamenTitel = emptyList(),
+            ),
+        ),
+        eintrag(
+            "MetadatenStand",
+            MetadatenStand(
+                buchId = "li_vertrag-1",
+                titel = "Die Verwandlung",
+                autoren = listOf("Franz Kafka"),
+                reihe = "Kafka-Werke",
+                reihenNummer = "1",
+                beschreibung = null,
+                stand = 1_766_000_600_000,
+            ),
+        ),
+        eintrag(
+            "MetadatenAendern",
+            MetadatenAendern(
+                titel = "Die Verwandlung",
+                autoren = listOf("Franz Kafka", "Max Brod"),
+                reihe = null,
+                reihenNummer = null,
+                beschreibung = "Als Gregor Samsa …",
+                stand = 1_766_000_600_000,
+            ),
+        ),
+        eintrag(
+            "Treffer",
+            Treffer(
+                trefferId = "t1",
+                anbieter = "audible.de",
+                titel = "Der Prozess",
+                untertitel = null,
+                autoren = "Franz Kafka",
+                jahr = "1925",
+                reihe = "Kafka-Werke",
+                reihenNummer = "2",
+                beschreibung = null,
+                hatCover = true,
+            ),
+        ),
+        eintrag(
+            "TrefferUebernehmen",
+            TrefferUebernehmen(trefferId = "t1", felder = listOf(TrefferFeld.TITEL, TrefferFeld.COVER), stand = 1_766_000_600_000),
+        ),
     )
 
     @Test

@@ -46,6 +46,7 @@ function objekt<T>(felder: { [K in keyof Required<T>]: Waechter }): Waechter {
 const buchFormat = eins<M.BuchFormat>(['EPUB', 'PDF', 'CBR', 'CBZ', 'HOERBUCH', 'ANDERES']);
 const art = eins<M.Art>(['BUCH', 'HOERBUCH']);
 const anfrageStand = eins<M.AnfrageStand>(['WARTET', 'LAEDT', 'FERTIG', 'IN_BIBLIOTHEK', 'FEHLGESCHLAGEN']);
+const trefferFeld = eins<M.TrefferFeld>(['TITEL', 'AUTOREN', 'REIHE', 'BESCHREIBUNG', 'COVER']);
 
 const BuchKurz = objekt<M.BuchKurz>({
   id: zeichen,
@@ -66,6 +67,12 @@ const Fund = objekt<M.Fund>({
   beschreibung: oderNull(zeichen),
   reihe: oderNull(zeichen),
   reihenNummer: oderNull(zahl),
+});
+const VerwaltungsEintrag = objekt<M.VerwaltungsEintrag>({
+  buch: BuchKurz,
+  pfad: zeichen,
+  fehlt: wahr,
+  ungueltig: wahr,
 });
 
 /** Ein Wächter je Vertragsdatei; Schlüssel = Dateiname ohne .json = Typname. */
@@ -151,6 +158,49 @@ const waechter: Record<string, Waechter> = {
   }),
   GenreWahl: objekt<M.GenreWahl>({ schluessel: zeichen, name: zeichen, gewaehlt: wahr, ausLesen: wahr }),
   GenreAuswahl: objekt<M.GenreAuswahl>({ schluessel: liste(zeichen) }),
+  VerwaltungsRechte: objekt<M.VerwaltungsRechte>({
+    admin: wahr,
+    aendern: wahr,
+    loeschen: wahr,
+    hochladen: wahr,
+    coverImBuchordner: wahr,
+    absWebUrl: oderNull(zeichen),
+  }),
+  VerwaltungUebersicht: objekt<M.VerwaltungUebersicht>({
+    fehlend: liste(VerwaltungsEintrag),
+    doppelt: liste(liste(VerwaltungsEintrag)),
+    dateinamenTitel: liste(VerwaltungsEintrag),
+  }),
+  MetadatenStand: objekt<M.MetadatenStand>({
+    buchId: zeichen,
+    titel: zeichen,
+    autoren: liste(zeichen),
+    reihe: oderNull(zeichen),
+    reihenNummer: oderNull(zeichen),
+    beschreibung: oderNull(zeichen),
+    stand: ganz,
+  }),
+  MetadatenAendern: objekt<M.MetadatenAendern>({
+    titel: zeichen,
+    autoren: liste(zeichen),
+    reihe: oderNull(zeichen),
+    reihenNummer: oderNull(zeichen),
+    beschreibung: oderNull(zeichen),
+    stand: ganz,
+  }),
+  Treffer: objekt<M.Treffer>({
+    trefferId: zeichen,
+    anbieter: zeichen,
+    titel: zeichen,
+    untertitel: oderNull(zeichen),
+    autoren: oderNull(zeichen),
+    jahr: oderNull(zeichen),
+    reihe: oderNull(zeichen),
+    reihenNummer: oderNull(zeichen),
+    beschreibung: oderNull(zeichen),
+    hatCover: wahr,
+  }),
+  TrefferUebernehmen: objekt<M.TrefferUebernehmen>({ trefferId: zeichen, felder: liste(trefferFeld), stand: ganz }),
 };
 
 const dateien = import.meta.glob<unknown>('../../../test/vertrag/*.json', { eager: true, import: 'default' });
