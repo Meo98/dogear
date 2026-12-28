@@ -7,31 +7,31 @@ import app.liber.shared.FortschrittSetzen
 
 /**
  * Fortschritt im Probebetrieb der eigenen Bibliothek: nichts gespeichert, Setzen antwortet 503.
- * Jede Methode prüft zuerst das Token ([Aufrufer.ich]); die Routen selbst prüfen nur, ob eines da ist.
+ * Jede Methode prüft zuerst Token und Admin-Recht ([nurAdmin], E18); die Routen prüfen nur, ob ein Token da ist.
  */
-object KeineFortschritte : Fortschritte {
+class KeineFortschritte(private val istAdmin: suspend (token: String) -> Boolean) : Fortschritte {
     override suspend fun alle(a: Aufrufer): List<Lesestand> {
-        a.ich()
+        a.nurAdmin(istAdmin)
         return emptyList()
     }
 
     override suspend fun weiter(a: Aufrufer): List<Buch> {
-        a.ich()
+        a.nurAdmin(istAdmin)
         return emptyList()
     }
 
     override suspend fun von(a: Aufrufer, id: String): Fortschritt? {
-        a.ich()
+        a.nurAdmin(istAdmin)
         return null
     }
 
     override suspend fun anteilFuerDetail(a: Aufrufer, id: String): Double? {
-        a.ich()
+        a.nurAdmin(istAdmin)
         return null
     }
 
     override suspend fun setzen(a: Aufrufer, id: String, f: FortschrittSetzen) {
-        a.ich()
+        a.nurAdmin(istAdmin)
         throw NichtVerfuegbar("Fortschritt im Probebetrieb nicht verfügbar")
     }
 }

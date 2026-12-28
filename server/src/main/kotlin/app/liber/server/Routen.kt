@@ -5,6 +5,7 @@ import app.liber.server.abs.AbsFehler
 import app.liber.server.anfrage.Abgleich
 import app.liber.server.backend.AnmeldungAbgelehnt
 import app.liber.server.backend.Backend
+import app.liber.server.backend.KeinZugriff
 import app.liber.server.backend.Konten
 import app.liber.server.backend.NichtGefunden
 import app.liber.server.backend.NichtVerfuegbar
@@ -179,6 +180,9 @@ fun Application.liber(
         }
         exception<NichtGefunden> { call, e ->
             call.respond(HttpStatusCode.NotFound, Fehler(e.message ?: "Nicht gefunden"))
+        }
+        exception<KeinZugriff> { call, e ->
+            call.respond(HttpStatusCode.Forbidden, Fehler(e.message ?: KEINE_BERECHTIGUNG))
         }
         exception<NichtVerfuegbar> { call, e ->
             call.respond(HttpStatusCode.ServiceUnavailable, Fehler(e.message.orEmpty()))

@@ -2,6 +2,7 @@ package app.liber.server.bibliothek
 
 import app.liber.server.Durchreiche
 import app.liber.server.backend.Bibliothek
+import app.liber.server.backend.KeinZugriff
 import app.liber.server.backend.NichtGefunden
 import app.liber.server.backend.NichtVerfuegbar
 import app.liber.server.bibliothek.scan.Scanner
@@ -22,9 +23,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
 import java.nio.file.Path
 
 /** Höchstens so viele Treffer holt die Suche aus dem Index. */
@@ -33,17 +36,30 @@ private const val MAX_TREFFER = 200
 /** Breite der ausgelieferten Cover-Vorschau (Ruling 16). */
 private const val COVER_BREITE = 400
 
+internal const val NUR_ADMINS = "Eigene Bibliothek im Probebetrieb nur für Admins"
+
+/**
+ * E18: Im Probebetrieb (Etappe 1) sieht die eigene Bibliothek nur, wer in ABS Admin ist. Erst das Token
+ * ([Aufrufer.ich], sonst 401), dann das Recht ([KeinZugriff], 403). Rechte je Benutzer kommen in Etappe 2.
+ */
+internal suspend fun Aufrufer.nurAdmin(istAdmin: suspend (String) -> Boolean) {
+    ich()
+    if (!istAdmin(token)) throw KeinZugriff(NUR_ADMINS)
+}
+
 /**
  * Die eigene Bibliothek (Etappe 1, Probebetrieb): Bücher aus der [BibliothekDb], Dateien nur von den
  * gespeicherten Pfaden unter den [wurzeln] (real aufgelöst, kein Symlink hinaus), Cover aus der [CoverAblage].
- * Jede Methode prüft zuerst das Token ([Aufrufer.ich]); die Routen prüfen nur, ob eines da ist.
- * Löschen gibt es im Probebetrieb nicht; ohne [scanner] auch keinen Scan.
+ * Jede Methode prüft zuerst Token und Admin-Recht ([nurAdmin] mit [istAdmin], E18); die Routen prüfen nur,
+ * ob ein Token da ist. Löschen gibt es im Probebetrieb nicht; ohne [scanner] auch keinen Scan.
  */
 class NativeBibliothek(
     private val db: BibliothekDb,
     private val wurzeln: List<Wurzel>,
     private val cover: CoverAblage,
     private val scanner: Scanner?,
+    /** true = das Token gehört einem ABS-Admin (z. B. `RechteCache.von(token).admin`). */
+    private val istAdmin: suspend (token: String) -> Boolean,
 ) : Bibliothek {
 
     /** Für angestossene Scans: lebt so lange wie der Server, ein Fehlschlag reisst nichts mit. */
@@ -52,19 +68,19 @@ class NativeBibliothek(
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
     private suspend fun zeile(a: Aufrufer, id: String): BuchZeile {
-        a.ich()
+        a.nurAdmin(istAdmin)
         return io { db.zeile(id) } ?: throw NichtGefunden()
     }
 
     override suspend fun buecher(a: Aufrufer): List<Buch> {
-        a.ich()
+        a.nurAdmin(istAdmin)
         return io { db.alle() }
     }
 
     override suspend fun buch(a: Aufrufer, id: String): Buch = zeile(a, id).buch
 
     override suspend fun suchen(a: Aufrufer, q: String): List<Buch> {
-        a.ich()
+        a.nurAdmin(istAdmin)
         val ausdruck = ftsAusdruck(q) ?: return emptyList()
         return io {
             val ids = db.suchen(ausdruck, MAX_TREFFER)
@@ -107,15 +123,17 @@ class NativeBibliothek(
             return call.respond(HttpStatusCode.NotModified)
         }
         val vorschau = try {
-            io { cover.vorschau(id, CoverInfo(datei, hash), COVER_BREITE) }
+            // Real aufgelöst: lokalAusliefern verlangt einen realen Pfad.
+            io { cover.vorschau(id, CoverInfo(datei, hash), COVER_BREITE).toRealPath() }
         } catch (e: UngueltigesBild) {
             throw NichtGefunden("Kein Cover") // Original fehlt oder ist kaputt
         } catch (e: IllegalArgumentException) {
             throw NichtGefunden("Kein Cover") // gespeicherter Dateiname oder Hash ungültig
+        } catch (e: FileSystemException) {
+            throw NichtGefunden("Kein Cover") // Cache nicht les- oder schreibbar: kein 502 «Audiobookshelf»
         }
-        call.response.header(HttpHeaders.ETag, etag)
         call.response.header(HttpHeaders.CacheControl, "max-age=86400")
-        call.lokalAusliefern(vorschau, ContentType.Image.JPEG, Durchreiche.BILD)
+        call.lokalAusliefern(vorschau, ContentType.Image.JPEG, Durchreiche.BILD, etag = etag)
     }
 
     override suspend fun dateiAusliefern(a: Aufrufer, id: String, call: ApplicationCall) {
@@ -132,12 +150,12 @@ class NativeBibliothek(
     }
 
     override suspend fun loeschen(a: Aufrufer, id: String): Boolean {
-        a.ich()
+        a.nurAdmin(istAdmin)
         throw NichtVerfuegbar("Im Probebetrieb nicht verfügbar")
     }
 
     override suspend fun scanAnstossen(a: Aufrufer) {
-        a.ich()
+        a.nurAdmin(istAdmin)
         val s = scanner ?: throw NichtVerfuegbar("Scan gerade nicht verfügbar")
         s.anstossen(scanScope)
     }
@@ -159,6 +177,11 @@ class NativeBibliothek(
             real
         } catch (e: NoSuchFileException) {
             throw NichtGefunden("Datei fehlt")
+        } catch (e: NotDirectoryException) {
+            throw NichtGefunden("Datei fehlt")
+        } catch (e: FileSystemException) {
+            // Kein Zugriff, Symlink-Schleife u. ä.: verweigert, nie die globale 502 «Audiobookshelf antwortet nicht».
+            throw PfadVerboten()
         }
     }
 

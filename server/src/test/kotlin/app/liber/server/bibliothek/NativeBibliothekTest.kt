@@ -88,12 +88,21 @@ class NativeBibliothekTest {
     private fun zeile(rel: String): BuchZeile = db.zeilen().single { it.buch.relPfad == rel }
     private fun id(rel: String): String = zeile(rel).buch.id
 
-    /** Nur `TEST-TOKEN` ist angemeldet; alles andere ist «Anmeldung abgelaufen». */
+    /** `TEST-TOKEN` (Admin) und `LESER` (kein Admin) sind angemeldet; alles andere ist «Anmeldung abgelaufen». */
     private class FakeKonten : Konten {
         override suspend fun anmelden(benutzer: String, passwort: String): AnmeldeAntwort = error("unerwartet")
-        override suspend fun ich(token: String): Ich =
-            if (token == "TEST-TOKEN") Ich("u1", "romeo") else throw AbsFehler(401, "abgelaufen")
+        override suspend fun ich(token: String): Ich = when (token) {
+            "TEST-TOKEN" -> Ich("u1", "romeo")
+            "LESER" -> Ich("u2", "leser")
+            else -> throw AbsFehler(401, "abgelaufen")
+        }
     }
+
+    /** E18: nur Admins; gezählt, damit sichtbar ist, dass jede Route fragt. */
+    private val adminFragen = java.util.concurrent.atomic.AtomicInteger()
+    private val istAdmin: suspend (String) -> Boolean = { adminFragen.incrementAndGet(); it == "TEST-TOKEN" }
+
+    private fun bibliothek(s: Scanner? = scanner) = NativeBibliothek(db, wurzeln, ablage, s, istAdmin)
 
     private val anReadium = CopyOnWriteArrayList<HttpRequestData>()
 
@@ -106,7 +115,7 @@ class NativeBibliothekTest {
         val sm = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine { respond("", HttpStatusCode.NotFound) }))
         application {
             liber(
-                Backend(BackendArt.NATIV, FakeKonten(), NativeBibliothek(db, wurzeln, ablage, scanner), KeineFortschritte),
+                Backend(BackendArt.NATIV, FakeKonten(), bibliothek(), KeineFortschritte(istAdmin)),
                 Einstellungen(0, "http://abs.test", medien, ordner.resolve("cache")),
                 sm, null, null, pubProxy = proxy,
             )
@@ -429,5 +438,55 @@ class NativeBibliothekTest {
         val id = id("Bericht.pdf")
         Files.delete(pdfDatei)
         assertEquals(HttpStatusCode.NotFound, holen("/api/buch/$id/datei").status)
+    }
+
+    // --- E18: Probebetrieb nur für Admins -----------------------------------------------------------------
+
+    @Test
+    fun nichtAdmin403AufAllenRouten() = mitServer(readiumProxy()) {
+        val epub = id("Leuchtfeuer.epub")
+        val cbz = id("Heft.cbz")
+        val pfade = listOf(
+            "/api/bibliothek", "/api/bibliothek?typ=hoerbuecher", "/api/suche?q=leucht", "/api/weiter", "/api/verlauf",
+            "/api/buch/$epub", "/api/buch/$epub/cover", "/api/buch/$epub/datei", "/api/buch/$epub/hoerbuch",
+            "/api/buch/$epub/spur/0", "/api/buch/$epub/fortschritt", "/api/buch/$epub/pub/manifest.json",
+            "/api/buch/$cbz/comic", "/api/buch/$cbz/comic/seite/0",
+            // Auch unbekannte IDs verraten nichts (403 vor 404).
+            "/api/buch/li_gibtsnicht", "/api/buch/li_gibtsnicht/datei",
+        )
+        for (pfad in pfade) {
+            val r = holen(pfad, token = "LESER")
+            assertEquals(HttpStatusCode.Forbidden, r.status, pfad)
+            assertEquals("Eigene Bibliothek im Probebetrieb nur für Admins", meldung(r), pfad)
+            // Der Admin kommt auf denselben Routen durch (kein 403).
+            assertTrue(holen(pfad).status != HttpStatusCode.Forbidden, pfad)
+        }
+        val put = client.put("/api/buch/$epub/fortschritt") {
+            bearerAuth("LESER")
+            contentType(ContentType.Application.Json)
+            setBody(LiberJson.encodeToString(FortschrittSetzen.serializer(), FortschrittSetzen(0.5, null)))
+        }
+        assertEquals(HttpStatusCode.Forbidden, put.status)
+        assertEquals(HttpStatusCode.Forbidden, client.delete("/api/buch/$epub") { bearerAuth("LESER") }.status)
+        assertTrue(anReadium.size <= 1, "readium nur für den Admin")
+        // Admin: echte Inhalte.
+        assertEquals(HttpStatusCode.OK, holen("/api/bibliothek").status)
+        assertEquals(HttpStatusCode.OK, holen("/api/buch/$epub/datei").status)
+        assertEquals(HttpStatusCode.OK, holen("/api/buch/$cbz/comic").status)
+    }
+
+    @Test
+    fun scanNurAdmin() = runBlocking {
+        val leser = Aufrufer("LESER") { FakeKonten().ich(it) }
+        val admin = Aufrufer("TEST-TOKEN") { FakeKonten().ich(it) }
+        val fehler = runCatching { bibliothek().scanAnstossen(leser) }.exceptionOrNull()
+        assertTrue(fehler is app.liber.server.backend.KeinZugriff, fehler.toString())
+        val ohneScanner = runCatching { bibliothek(null).scanAnstossen(admin) }.exceptionOrNull()
+        assertTrue(ohneScanner is app.liber.server.backend.NichtVerfuegbar, ohneScanner.toString())
+        bibliothek().scanAnstossen(admin)
+        // Der angestossene Lauf endet (Scanner läuft im Hintergrund; danach ist er wieder frei).
+        val bis = System.currentTimeMillis() + 30_000
+        while (scanner.laeuft.value && System.currentTimeMillis() < bis) Thread.sleep(20)
+        assertEquals(false, scanner.laeuft.value)
     }
 }

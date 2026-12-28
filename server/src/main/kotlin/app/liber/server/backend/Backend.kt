@@ -25,6 +25,9 @@ class AnmeldungAbgelehnt : Exception()
 /** Funktion gerade nicht verfügbar (503, mit [meldung] für den Nutzer). */
 class NichtVerfuegbar(meldung: String) : Exception(meldung)
 
+/** Angemeldet, aber für diese Funktion nicht freigegeben (403, mit [meldung] für den Nutzer). */
+class KeinZugriff(meldung: String) : Exception(meldung)
+
 /** Buch, Datei oder Spur gibt es nicht (404). */
 class NichtGefunden(meldung: String = "Nicht gefunden") : Exception(meldung)
 
