@@ -75,6 +75,7 @@ import app.liber.app.anfragen.AnfragenScreen
 import app.liber.app.anfragen.AnfragenViewModel
 import app.liber.app.verlauf.VerlaufScreen
 import app.liber.app.verlauf.VerlaufViewModel
+import app.liber.app.verwaltung.RechteViewModel
 import app.liber.app.suche.SucheScreen
 import app.liber.app.suche.SucheViewModel
 import app.liber.app.start.GenresScreen
@@ -146,6 +147,8 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     val comicQuelle = remember(api) { ComicQuelle(api, app.downloads) }
     val leseEinstellungen = remember { LeseEinstellungenSpeicher(kontext) }
     val startVm: StartViewModel = viewModel(key = sitzungsSchluessel("start", sitzungId), factory = StartViewModel.Fabrik(api, app.downloads))
+    // Verwaltungsrechte pro Sitzung; lädt sich beim Anlegen selbst (die Oberfläche dazu folgt).
+    viewModel<RechteViewModel>(key = sitzungsSchluessel("rechte", sitzungId), factory = RechteViewModel.Fabrik(api))
     var playerOffen by rememberSaveable { mutableStateOf(false) }
     var downloadsOffen by rememberSaveable { mutableStateOf(false) }
     // Offener Vorschlags-Fund (vom Start) als JSON, damit rememberSaveable ihn speichern kann.

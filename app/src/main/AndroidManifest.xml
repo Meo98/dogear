@@ -11,6 +11,15 @@
     <!-- Downloads laufen als WorkManager-Vordergrundarbeit (Benachrichtigung mit Balken) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
+    <!-- «In Audiobookshelf öffnen»: ABS-App erkennen (Paketsichtbarkeit ab Android 11), sonst Browser -->
+    <queries>
+        <package android:name="com.audiobookshelf.app" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="false"

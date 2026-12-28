@@ -1,6 +1,7 @@
 package app.liber.app.daten
 
 import app.liber.app.offline.Beginn
+import app.liber.shared.EntfernGrund
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -397,4 +399,102 @@ class ServerApiTest {
         assertEquals("""{"schluessel":["krimi","fantasy"]}""", put)
         assertEquals(listOf("GET /api/vorschlaege", "GET /api/genres", "PUT /api/genres"), gesehen)
     }
+
+    // Verwaltung (Teil 7)
+
+    @Test
+    fun `coverHochladenPutMitTyp`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        var methode: String? = null
+        var pfad: String? = null
+        var typ: String? = null
+        var laenge: Long? = null
+        var inhalt: ByteArray? = null
+        val engine = MockEngine { req ->
+            methode = req.method.value
+            pfad = req.url.encodedPath
+            typ = req.body.contentType?.toString()
+            laenge = req.body.contentLength
+            inhalt = (req.body as io.ktor.http.content.OutgoingContent.ByteArrayContent).bytes()
+            respond("", HttpStatusCode.NoContent)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+        val bild = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1, 2)
+
+        api.coverHochladen("li_1", bild, "image/jpeg")
+
+        assertEquals("PUT", methode)
+        assertEquals("/api/verwaltung/buch/li_1/cover", pfad)
+        assertEquals("image/jpeg", typ)
+        assertEquals(5L, laenge)
+        assertContentEquals(bild, inhalt)
+    }
+
+    @Test
+    fun `eintragEntfernenGrundKlein`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val gesehen = mutableListOf<String>()
+        val engine = MockEngine { req ->
+            gesehen += "${req.method.value} ${req.url.encodedPath} ${req.url.parameters["grund"]}"
+            respond("", HttpStatusCode.NoContent)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        api.eintragEntfernen("li_1", EntfernGrund.FEHLT)
+        api.eintragEntfernen("li_2", EntfernGrund.DOPPELT)
+
+        assertEquals(
+            listOf("DELETE /api/verwaltung/eintrag/li_1 fehlt", "DELETE /api/verwaltung/eintrag/li_2 doppelt"),
+            gesehen,
+        )
+    }
+
+    @Test
+    fun `trefferMitParametern`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        var url: io.ktor.http.Url? = null
+        val engine = MockEngine { req ->
+            url = req.url
+            respond(
+                """[{"trefferId":"t1","anbieter":"google","titel":"Die Pest","untertitel":null,"autoren":"Camus",""" +
+                    """"jahr":"1947","reihe":null,"reihenNummer":null,"beschreibung":null,"hatCover":true}]""",
+                HttpStatusCode.OK, json,
+            )
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        val t = api.treffer("li_1", "audible.de", "Käse & ?+x", "Ö/Ä")
+
+        assertEquals("/api/verwaltung/buch/li_1/treffer", url!!.encodedPath)
+        assertEquals("audible.de", url!!.parameters["anbieter"])
+        assertEquals("Käse & ?+x", url!!.parameters["titel"])
+        assertEquals("Ö/Ä", url!!.parameters["autor"])
+        assertEquals(listOf("t1"), t.map { it.trefferId })
+        assertEquals("https://x.test/api/verwaltung/treffer/t1/cover", api.trefferCoverUrl("t1"))
+    }
+
+    @Test
+    fun `verwaltung403WirdKeineBerechtigung`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        var mitBody = true
+        val engine = MockEngine {
+            if (mitBody) respond("""{"meldung":"Keine Berechtigung"}""", HttpStatusCode.Forbidden, json)
+            else respond("", HttpStatusCode.Forbidden)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        assertEquals(ApiFehler.Server("Keine Berechtigung"), assertFailsWith<ApiFehler.Server> { api.scan() })
+        mitBody = false
+        assertEquals(
+            ApiFehler.Server("Keine Berechtigung"),
+            assertFailsWith<ApiFehler.Server> { api.eintragEntfernen("li_1", EntfernGrund.DOPPELT) },
+        )
+        // 403 meldet nicht ab
+        assertEquals("TOKEN", s.zustand.first()?.token)
+    }
 }
+

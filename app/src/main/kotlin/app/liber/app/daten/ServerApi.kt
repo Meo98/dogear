@@ -20,6 +20,13 @@ import app.liber.shared.Vorschlaege
 import app.liber.shared.VerlaufEintrag
 import app.liber.shared.FortschrittSetzen
 import app.liber.shared.HoerbuchInhalt
+import app.liber.shared.EntfernGrund
+import app.liber.shared.MetadatenAendern
+import app.liber.shared.MetadatenStand
+import app.liber.shared.Treffer
+import app.liber.shared.TrefferUebernehmen
+import app.liber.shared.VerwaltungUebersicht
+import app.liber.shared.VerwaltungsRechte
 import app.liber.app.daten.sync.FortschrittServer
 import app.liber.app.offline.Beginn
 import app.liber.app.offline.DownloadQuelle
@@ -45,6 +52,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentLength
 import io.ktor.http.contentType
+import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.encodeURLParameter
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.jvm.javaio.copyTo
@@ -250,6 +258,63 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
 
     suspend fun nochmals(id: Long): Anfrage = lesen(angemeldet("/api/anfragen/$id/nochmals", methode = "POST"))
 
+    // Verwaltung (Teil 7): jede Aktion prüft der Server mit den ABS-Rechten des Kontos.
+
+    suspend fun rechte(): VerwaltungsRechte = lesen(angemeldet("/api/verwaltung/rechte"))
+
+    suspend fun uebersicht(): VerwaltungUebersicht = lesen(angemeldet("/api/verwaltung/uebersicht"))
+
+    /** Stösst den Scan aller Buch-Bibliotheken an (202); ABS scannt im Hintergrund. */
+    suspend fun scan() {
+        angemeldet("/api/verwaltung/scan", methode = "POST")
+    }
+
+    /** Entfernt nur den Eintrag in ABS, nie Dateien; der Server prüft den Grund vorher frisch (409 sonst). */
+    suspend fun eintragEntfernen(id: String, grund: EntfernGrund) {
+        val wert = when (grund) {
+            EntfernGrund.FEHLT -> "fehlt"
+            EntfernGrund.DOPPELT -> "doppelt"
+        }
+        angemeldet("/api/verwaltung/eintrag/${segment(id)}?grund=$wert", methode = "DELETE")
+    }
+
+    suspend fun metadaten(id: String): MetadatenStand = lesen(angemeldet("/api/verwaltung/buch/${segment(id)}/metadaten"))
+
+    suspend fun metadatenSetzen(id: String, m: MetadatenAendern): MetadatenStand =
+        lesen(angemeldet("/api/verwaltung/buch/${segment(id)}/metadaten", methode = "PUT") {
+            contentType(ContentType.Application.Json)
+            setBody(m)
+        })
+
+    /** Rohes Bild als Body (kein Multipart) mit seinem Typ; Grösse und Typ prüft der Server. */
+    suspend fun coverHochladen(id: String, bytes: ByteArray, mime: String) {
+        val typ = try {
+            ContentType.parse(mime)
+        } catch (e: Exception) {
+            ContentType.Application.OctetStream
+        }
+        angemeldet("/api/verwaltung/buch/${segment(id)}/cover", methode = "PUT") {
+            setBody(ByteArrayContent(bytes, typ))
+        }
+    }
+
+    /** Treffer eines Metadaten-Anbieters ([app.liber.shared.METADATEN_ANBIETER]). */
+    suspend fun treffer(id: String, anbieter: String, titel: String, autor: String): List<Treffer> =
+        lesen(angemeldet(
+            "/api/verwaltung/buch/${segment(id)}/treffer?anbieter=${anbieter.encodeURLParameter()}" +
+                "&titel=${titel.encodeURLParameter()}&autor=${autor.encodeURLParameter()}",
+        ))
+
+    suspend fun abgleichen(id: String, t: TrefferUebernehmen): MetadatenStand =
+        lesen(angemeldet("/api/verwaltung/buch/${segment(id)}/abgleich", methode = "POST") {
+            contentType(ContentType.Application.Json)
+            setBody(t)
+        })
+
+    /** Vorschau eines Treffer-Covers; der Server holt es nur von den Anbieter-Hosts. Ladung mit [authHeader]. */
+    suspend fun trefferCoverUrl(trefferId: String): String =
+        "${serverUrl()}/api/verwaltung/treffer/${segment(trefferId)}/cover"
+
     /** Cover eines Suchfunds: [pfad] ist der serverrelative `Fund.coverUrl`; Ladung mit [authHeader]. */
     suspend fun quelleCoverUrl(pfad: String): String = serverUrl() + pfad
 
@@ -257,6 +322,15 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
 
     /** Header für Bild- und Datei-Ladevorgänge ausserhalb dieses Clients. */
     suspend fun authHeader(): Pair<String, String> = HttpHeaders.Authorization to "Bearer ${zustand().token}"
+
+    /**
+     * Ein Pfadsegment kodieren (wie im Web), damit eine ID nie aus ihrem Segment ausbricht. Ein reines
+     * Punktsegment wird doppelt kodiert (%252E): es bleibt ein Segment, der Server antwortet 404.
+     */
+    private fun segment(wert: String): String {
+        val t = wert.encodeURLParameter()
+        return if (t == "." || t == "..") t.replace(".", "%252E") else t
+    }
 
     private suspend fun zustand(): SitzungZustand =
         sitzung.zustand.first() ?: throw ApiFehler.AnmeldungAbgelaufen
@@ -278,6 +352,8 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
 
         /** Zeitlimit für Release-Suchen (OkHttp-Vorgabe wären 10 s). */
         const val LANGE_SUCHE = 150_000L
+
+        const val KEINE_BERECHTIGUNG = "Keine Berechtigung"
 
         /** 502, 503, 504: Server hinter dem Proxy nicht erreichbar. */
         val GATEWAY_FEHLER = 502..504
@@ -353,6 +429,8 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
         if (antwort.status.value in GATEWAY_FEHLER && fehler == null) throw ApiFehler.NichtErreichbar
         val vorhandenId = fehler?.buchId
         if (antwort.status == HttpStatusCode.Conflict && vorhandenId != null) throw ApiFehler.SchonVorhanden(vorhandenId)
+        // 403 ohne eigene Meldung (z. B. vom Proxy): ABS hat das Recht nicht (mehr).
+        if (antwort.status == HttpStatusCode.Forbidden && fehler == null) throw ApiFehler.Server(KEINE_BERECHTIGUNG)
         throw ApiFehler.Server(fehler?.meldung ?: "Fehler ${antwort.status.value}")
     }
 
