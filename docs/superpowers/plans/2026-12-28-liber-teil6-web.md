@@ -1,14 +1,14 @@
-# Dogear Teil 6 – Web-Oberfläche – Implementierungsplan
+# Liber Teil 6 – Web-Oberfläche – Implementierungsplan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Eine Web-Oberfläche, die der Dogear-Server selbst ausliefert und die alles kann, was die App kann, nur ohne Offline-Downloads. Dazu gehören Anmelden, Start, Bibliothek, Detail (mit Löschen und «Falsches Buch»), Suche mit Anfordern und Angebote-Blatt, Meine Anfragen, Verlauf, Comic-, EPUB- und PDF-Leser sowie der Hörbuch-Player. Die Leseposition wird in denselben Formaten wie in der App gespeichert, sodass ein EPUB-Absatz zwischen App und Web genau mitwandert.
+**Goal:** Eine Web-Oberfläche, die der Liber-Server selbst ausliefert und die alles kann, was die App kann, nur ohne Offline-Downloads. Dazu gehören Anmelden, Start, Bibliothek, Detail (mit Löschen und «Falsches Buch»), Suche mit Anfordern und Angebote-Blatt, Meine Anfragen, Verlauf, Comic-, EPUB- und PDF-Leser sowie der Hörbuch-Player. Die Leseposition wird in denselben Formaten wie in der App gespeichert, sodass ein EPUB-Absatz zwischen App und Web genau mitwandert.
 
-**Architecture:** Das Web ist eine statische Svelte-5-SPA (Vite) in `web/`. Der Ktor-Server liefert sie auf demselben Origin aus (`DOGEAR_WEB_DIR`). Darum braucht es kein CORS, und Bilder, Audio und EPUB-Ressourcen laden mit einem HttpOnly-Sitzungscookie statt mit einem Token im Browser. EPUBs öffnet das Readium-TS-Toolkit (`@readium/navigator`). Die Readium Web Publication (Manifest, Ressourcen, Positionsliste) erzeugt das offizielle Readium-CLI aus nixpkgs (`readium serve`, go-toolkit). Der Dogear-Server startet es als Kindprozess nur auf 127.0.0.1 und reicht es unter `/api/buch/{id}/pub/…` durch, mit Anmeldung, Pfadprüfung und Skriptsperre. PDF zeigt PDF.js, Comics zeigen die vorhandenen Server-Seitenbilder, Hörbücher spielt HTML5-Audio mit der Media-Session-API. In der App kommt ein kleiner Zusatz dazu: Sie speichert im Locator zusätzlich die Textstelle (`text`), damit beide Seiten denselben Absatz treffen.
+**Architecture:** Das Web ist eine statische Svelte-5-SPA (Vite) in `web/`. Der Ktor-Server liefert sie auf demselben Origin aus (`LIBER_WEB_DIR`). Darum braucht es kein CORS, und Bilder, Audio und EPUB-Ressourcen laden mit einem HttpOnly-Sitzungscookie statt mit einem Token im Browser. EPUBs öffnet das Readium-TS-Toolkit (`@readium/navigator`). Die Readium Web Publication (Manifest, Ressourcen, Positionsliste) erzeugt das offizielle Readium-CLI aus nixpkgs (`readium serve`, go-toolkit). Der Liber-Server startet es als Kindprozess nur auf 127.0.0.1 und reicht es unter `/api/buch/{id}/pub/…` durch, mit Anmeldung, Pfadprüfung und Skriptsperre. PDF zeigt PDF.js, Comics zeigen die vorhandenen Server-Seitenbilder, Hörbücher spielt HTML5-Audio mit der Media-Session-API. In der App kommt ein kleiner Zusatz dazu: Sie speichert im Locator zusätzlich die Textstelle (`text`), damit beide Seiten denselben Absatz treffen.
 
 **Tech Stack:** Server wie bisher (Ktor 3.0.3, ohne neue Gradle-Abhängigkeit), dazu das Laufzeitprogramm `readium` 0.11.0 (nixpkgs, BSD-3-Clause). Web: Svelte 5, Vite 8, TypeScript, Vitest + @testing-library/svelte + jsdom, `@readium/navigator ~2.19.1` und `@readium/shared ~2.11.0` (BSD-3-Clause), `pdfjs-dist ~6.5.438` (Apache-2.0). Nix: `buildNpmPackage` mit `importNpmLock`.
 
-**Spec:** `docs/superpowers/specs/2026-12-26-buecherei-design.md`. Massgeblich sind die Abschnitte «Web-Oberfläche (SvelteKit, statischer Build)», «Aussehen», «Leseposition genau zwischen Geräten» und «Entscheide nach Builder-Prüfung». Als Vorbild für Verhalten und Texte dient die App in `app/src/main/kotlin/app/dogear/app/`. Teil 7 (Verwaltung) und Teil 8 (KI-Vorlesen) gehören nicht in diesen Teil. Die Web-Struktur (eigene Seiten, Router, API-Client) soll sie aber ohne Umbau aufnehmen können.
+**Spec:** `docs/superpowers/specs/2026-12-26-buecherei-design.md`. Massgeblich sind die Abschnitte «Web-Oberfläche (SvelteKit, statischer Build)», «Aussehen», «Leseposition genau zwischen Geräten» und «Entscheide nach Builder-Prüfung». Als Vorbild für Verhalten und Texte dient die App in `app/src/main/kotlin/app/liber/app/`. Teil 7 (Verwaltung) und Teil 8 (KI-Vorlesen) gehören nicht in diesen Teil. Die Web-Struktur (eigene Seiten, Router, API-Client) soll sie aber ohne Umbau aufnehmen können.
 
 ## Rulings (Claudes Entscheide nach Recherche vom 2026-12-28, vom Betreiber prüfbar)
 
@@ -31,11 +31,11 @@
    - `<img>`, `<audio>` und die Readium-iframes können ohnehin keinen `Authorization`-Header setzen.
    - Der Server legt darum eine eigene Sitzung an:
      - Zufalls-ID mit 32 Byte, base64url.
-     - In `dogear.db` steht nur `sha256(id)` mit dem ABS-Token.
-     - Cookie `__Host-dogear_sitzung`, `HttpOnly; Secure; SameSite=Strict; Path=/`.
+     - In `liber.db` steht nur `sha256(id)` mit dem ABS-Token.
+     - Cookie `__Host-liber_sitzung`, `HttpOnly; Secure; SameSite=Strict; Path=/`.
      - Gültig 30 Tage, gleitend.
      - Abmelden löscht die Zeile.
-   - CSRF-Schutz: Cookie-Anfragen mit `POST/PUT/DELETE` brauchen den Header `X-Dogear-Web: 1`, und ein vorhandener `Origin` muss zum eigenen Host passen. Sonst kommt 403.
+   - CSRF-Schutz: Cookie-Anfragen mit `POST/PUT/DELETE` brauchen den Header `X-Liber-Web: 1`, und ein vorhandener `Origin` muss zum eigenen Host passen. Sonst kommt 403.
    - Bearer-Anfragen der App bleiben unverändert.
 4. **XSS-Härtung.**
    - Strenge CSP auf **allen** Antworten:
@@ -51,7 +51,7 @@
    - **Comic:** `{"typ":"comic","seite":n}` (0-basiert), `anteil = (n+1)/anzahl`, `fertig = true` nur auf der letzten Seite.
    - **Hörbuch:** `sekunden` und `dauer`, `locator = null`, `fertig = true` nur, wenn die letzte Spur zu Ende gespielt hat.
    - **Allgemein:** Nie `fertig = false`. «Von vorn» geht nur als `vonVorn = true`. Online-Schreibvorgänge gehen direkt durch (Spec: Sync-Regel nur für Offline-Nachreichungen).
-   - **PDF:** Das Format des Kotlin-PDF-Navigators (Readium 3.1.2) ermittelt der Spike. Das Web schreibt es identisch und legt den Scrollanteil innerhalb der Seite zusätzlich unter `locations.dogearSeitenAnteil` ab. Kotlin bewahrt unbekannte `locations`-Schlüssel in `otherLocations` und ignoriert diesen.
+   - **PDF:** Das Format des Kotlin-PDF-Navigators (Readium 3.1.2) ermittelt der Spike. Das Web schreibt es identisch und legt den Scrollanteil innerhalb der Seite zusätzlich unter `locations.liberSeitenAnteil` ab. Kotlin bewahrt unbekannte `locations`-Schlüssel in `otherLocations` und ignoriert diesen.
 6. **«Genau derselbe Absatz»: der Locator trägt die Textstelle.**
    - Heute speichert die App `currentLocator`. Der enthält nur `progression`, und das trifft je nach Fenstergrösse und Schrift nur ungefähr dieselbe Seite.
    - Beide Seiten ergänzen darum `text` (`before`/`highlight`/`after`) der ersten sichtbaren Stelle:
@@ -61,7 +61,7 @@
 7. **Nix:**
    - `nix/web.nix` baut mit `buildNpmPackage` + `importNpmLock`. Das braucht keinen Hash, liest `package-lock.json`, und `npmConfigHook = importNpmLock.npmConfigHook` ist Pflicht.
    - Der Gradle-Teil zieht nach `nix/server-jvm.nix` um und bleibt unverändert.
-   - `nix/server.nix` wird zur dünnen Hülle: `makeWrapper` mit `--set-default DOGEAR_WEB_DIR <web>` und `--set-default READIUM <readium>`.
+   - `nix/server.nix` wird zur dünnen Hülle: `makeWrapper` mit `--set-default LIBER_WEB_DIR <web>` und `--set-default READIUM <readium>`.
    - So baut eine Web-Änderung Gradle nicht neu, und das NixOS-Modul (`callPackage …/nix/server.nix`) bleibt unverändert.
 8. **Kein Live-Risiko in Tests und Prüfungen.**
    - Server-Tests laufen mit MockEngine.
@@ -74,9 +74,9 @@
 - Alles aus Teil 1–5b gilt weiter:
   - ABS ist Quelle der Wahrheit.
   - Das Repo ist öffentlich (keine persönlichen Daten, keine Tailnet-Namen, keine Tokens, keine Fotos vom eigenen Bildschirm).
-  - Oberfläche und Code-Kommentare sind deutsch, die Marke heisst Dogear.
+  - Oberfläche und Code-Kommentare sind deutsch, die Marke heisst Liber.
   - Kein Name, kein Logo und keine Farbe von Google.
-- Farben wie in der App (`app/src/main/kotlin/app/dogear/app/ui/Thema.kt`), als CSS-Variablen in `web/src/lib/thema.css`:
+- Farben wie in der App (`app/src/main/kotlin/app/liber/app/ui/Thema.kt`), als CSS-Variablen in `web/src/lib/thema.css`:
 
   | Variable | Hell | Dunkel |
   | --- | --- | --- |
@@ -102,11 +102,11 @@
 - Werkzeuge kommen aus `nix develop` (devShell aus Task 3 mit `nodejs_24` und `readium`), keine globale Installation. `npm` läuft nur in `web/`.
 - Das Web ruft nur Pfade unter `/api/` auf. Neue Server-Routen für das Web liegen unter `/api/web/` (Sitzung) und `/api/buch/{id}/pub/` (Readium).
 - Abhängigkeiten sind exakt gepinnt (`~` bei Readium wegen Brüchen in Minor-Versionen). `package-lock.json` ist eingecheckt (lockfileVersion 3, unter Linux x64 erzeugt).
-- Gerätetests (Handy) macht nur der Controller mit dem Betreiber, mit «Dogear Debug» (`app.dogear.debug`) und `adb -s <handy-seriennummer>`. Die Release-App wird nie angefasst.
+- Gerätetests (Handy) macht nur der Controller mit dem Betreiber, mit «Liber Debug» (`app.liber.debug`) und `adb -s <handy-seriennummer>`. Die Release-App wird nie angefasst.
 - Version am Schluss:
   - App: `versionCode 7`, `versionName "0.7.0"`.
   - Server und Web: `0.7.0` in `build.gradle.kts`, `nix/server.nix`, `nix/server-jvm.nix`, `nix/web.nix` und `web/package.json`.
-  - Der Teil wirkt auf meo erst, wenn der Betreiber `nix flake update dogear` und `fr` ausführt.
+  - Der Teil wirkt auf meo erst, wenn der Betreiber `nix flake update liber` und `fr` ausführt.
 
 ## Review Focus
 
@@ -168,13 +168,13 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
 ### Task 2: Server – Web-Sitzung im Cookie, CSRF-Schutz
 
 **Files:**
-- Create: `server/src/main/kotlin/app/dogear/server/web/WebSitzungen.kt`, `…/web/WebRouten.kt`
+- Create: `server/src/main/kotlin/app/liber/server/web/WebSitzungen.kt`, `…/web/WebRouten.kt`
 - Modify:
   - `…/anfrage/AnfrageDb.kt`: Migration `user_version = 6` mit der Tabelle `web_sitzung(hash TEXT PRIMARY KEY, abs_token TEXT NOT NULL, benutzer TEXT NOT NULL, erstellt INTEGER NOT NULL, zuletzt INTEGER NOT NULL)`.
   - `…/Routen.kt`: `ApplicationCall.token()` wird `suspend` und nimmt nach dem Bearer-Header das Cookie.
   - `…/Main.kt`
-  - `shared/src/main/kotlin/app/dogear/shared/Modelle.kt`
-- Test: `server/src/test/kotlin/app/dogear/server/web/WebSitzungenTest.kt`, `…/web/WebRoutenTest.kt`, `…/anfrage/AnfrageDbTest.kt` (`migrationAuf6BehaeltAnfragen`)
+  - `shared/src/main/kotlin/app/liber/shared/Modelle.kt`
+- Test: `server/src/test/kotlin/app/liber/server/web/WebSitzungenTest.kt`, `…/web/WebRoutenTest.kt`, `…/anfrage/AnfrageDbTest.kt` (`migrationAuf6BehaeltAnfragen`)
 
 **Interfaces:**
 - Produces (shared): `@Serializable data class WebIch(val benutzer: String)`.
@@ -184,16 +184,16 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
     - `fun aufloesen(id: String): WebSitzung?` (`data class WebSitzung(val absToken: String, val benutzer: String)`). null, wenn sie fehlt oder `zuletzt` älter als `GUELTIG_MS = 30 Tage` ist. Sie setzt `zuletzt`, höchstens einmal pro Stunde je Sitzung, und hält einen Speicher-Cache für 60 s.
     - `fun beenden(id: String)`.
     - `fun aufraeumen()` löscht Abgelaufene und läuft bei jedem `anlegen`.
-  - `const val SITZUNG_COOKIE = "__Host-dogear_sitzung"`; Cookie-Attribute `HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=2592000`.
+  - `const val SITZUNG_COOKIE = "__Host-liber_sitzung"`; Cookie-Attribute `HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=2592000`.
   - Routen in `fun Route.webRouten(abs: AbsClient, sitzungen: WebSitzungen?)` unter `/api/web`:
     - `POST /anmelden` (`AnmeldeAnfrage`) → ABS-Login wie `/api/anmelden`, dann Cookie setzen und `WebIch` liefern. Das Token steht **nicht** im Body. Falsche Daten → 401 «Benutzername oder Passwort falsch». Ohne DB → 503 «Web-Anmeldung gerade nicht verfügbar».
     - `POST /abmelden` → Zeile löschen, Cookie mit `Max-Age=0`, 204.
     - `GET /ich` → `WebIch` oder 401.
   - `suspend fun ApplicationCall.token(): String?` nimmt zuerst `Authorization: Bearer`, dann das Cookie über `WebSitzungen.aufloesen`. Alle bestehenden Aufrufe bleiben gleich (`call.token() ?: return@get …`).
   - Route-Plugin `CsrfSchutz` auf `/api`:
-    - Kommt die Anmeldung aus dem Cookie (kein Bearer) und ist die Methode nicht `GET`/`HEAD`, braucht es `X-Dogear-Web: 1`. Sonst 403 «Anfrage abgelehnt».
+    - Kommt die Anmeldung aus dem Cookie (kein Bearer) und ist die Methode nicht `GET`/`HEAD`, braucht es `X-Liber-Web: 1`. Sonst 403 «Anfrage abgelehnt».
     - Gibt es einen `Origin`-Header, muss sein Host gleich dem `Host`-Header sein. Sonst 403.
-    - `POST /api/web/anmelden` braucht ebenfalls `X-Dogear-Web: 1`.
+    - `POST /api/web/anmelden` braucht ebenfalls `X-Liber-Web: 1`.
 
 - [ ] **Step 1: Tests schreiben**:
   - `WebSitzungenTest`:
@@ -220,7 +220,7 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
 
 **Files:**
 - Create:
-  - `web/package.json` (name `dogear-web`, version `0.6.0`, private, scripts `dev`, `build`, `test` = `vitest run`, `check` = `svelte-check`)
+  - `web/package.json` (name `liber-web`, version `0.6.0`, private, scripts `dev`, `build`, `test` = `vitest run`, `check` = `svelte-check`)
   - `web/package-lock.json`, `web/vite.config.ts` (mit Vitest-Konfiguration: `environment: 'jsdom'`, `resolve.conditions: ['browser']`; Dev-Proxy `/api` → `http://127.0.0.1:8099`), `web/tsconfig.json`, `web/svelte.config.js`
   - `web/index.html` (`lang="de"`, nur `<script type="module" src="/src/main.ts">`, kein Inline-Skript oder -Stil)
   - `web/src/main.ts`, `web/src/App.svelte`
@@ -270,9 +270,9 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
 ### Task 4: Server – Web ausliefern, Sicherheits-Header
 
 **Files:**
-- Create: `server/src/main/kotlin/app/dogear/server/web/Auslieferung.kt`
-- Modify: `…/Einstellungen.kt` (`webDir: Path?` aus `DOGEAR_WEB_DIR`, Vorgabe null), `…/Routen.kt`, `…/Main.kt`
-- Test: `server/src/test/kotlin/app/dogear/server/web/AuslieferungTest.kt` (temporärer Ordner mit `index.html`, `assets/app-abc123.js`, `pdfjs/cmaps/x.bcmap`)
+- Create: `server/src/main/kotlin/app/liber/server/web/Auslieferung.kt`
+- Modify: `…/Einstellungen.kt` (`webDir: Path?` aus `LIBER_WEB_DIR`, Vorgabe null), `…/Routen.kt`, `…/Main.kt`
+- Test: `server/src/test/kotlin/app/liber/server/web/AuslieferungTest.kt` (temporärer Ordner mit `index.html`, `assets/app-abc123.js`, `pdfjs/cmaps/x.bcmap`)
 
 **Interfaces:**
 - Produces:
@@ -303,9 +303,9 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
 ### Task 5: Server – Readium-Dienst als Kindprozess
 
 **Files:**
-- Create: `server/src/main/kotlin/app/dogear/server/lesen/ReadiumDienst.kt`
-- Modify: `…/Einstellungen.kt` (`readium: String?` aus `READIUM`, Vorgabe null), `…/Main.kt` (starten, beim Beenden über einen Shutdown-Hook stoppen), `server/build.gradle.kts` (Test-Systemeigenschaft `dogear.readium` aus der Umgebungsvariable `READIUM`, wenn gesetzt)
-- Test: `server/src/test/kotlin/app/dogear/server/lesen/ReadiumDienstTest.kt`, `…/lesen/TestEpub.kt` (baut im Test ein synthetisches EPUB 3 als ZIP: `mimetype` unkomprimiert zuerst, `META-INF/container.xml`, `OEBPS/content.opf`, `OEBPS/nav.xhtml`, `OEBPS/Kapitel 1 – Ä#.xhtml`, `OEBPS/stil.css`, `OEBPS/boese.js`; eigener Text, keine fremden Werke)
+- Create: `server/src/main/kotlin/app/liber/server/lesen/ReadiumDienst.kt`
+- Modify: `…/Einstellungen.kt` (`readium: String?` aus `READIUM`, Vorgabe null), `…/Main.kt` (starten, beim Beenden über einen Shutdown-Hook stoppen), `server/build.gradle.kts` (Test-Systemeigenschaft `liber.readium` aus der Umgebungsvariable `READIUM`, wenn gesetzt)
+- Test: `server/src/test/kotlin/app/liber/server/lesen/ReadiumDienstTest.kt`, `…/lesen/TestEpub.kt` (baut im Test ein synthetisches EPUB 3 als ZIP: `mimetype` unkomprimiert zuerst, `META-INF/container.xml`, `OEBPS/content.opf`, `OEBPS/nav.xhtml`, `OEBPS/Kapitel 1 – Ä#.xhtml`, `OEBPS/stil.css`, `OEBPS/boese.js`; eigener Text, keine fremden Werke)
 
 **Interfaces:**
 - Produces:
@@ -313,12 +313,12 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
     - `suspend fun basis(): String?` liefert `http://127.0.0.1:<port>/webpub` oder null, wenn der Dienst nicht läuft und gerade nicht startbar ist.
     - Beim ersten Aufruf und nach einem Absturz startet er:
       ```
-      <programm> serve --file-directory <medienDir.toRealPath()> --address 127.0.0.1 --port <frei> --cors-allowed-origin https://dogear.invalid
+      <programm> serve --file-directory <medienDir.toRealPath()> --address 127.0.0.1 --port <frei> --cors-allowed-origin https://liber.invalid
       ```
       Der freie Port kommt aus `ServerSocket(0)`, das danach geschlossen wird.
     - Er wartet bis zu 10 s, bis `GET /` eine HTTP-Antwort gibt (jede Statusnummer zählt).
     - Nach einem Fehlstart versucht er es frühestens nach 30 s wieder.
-    - Ausgabe des Kindprozesses geht ins Log (`app.dogear.server.lesen.Readium`), Zeile für Zeile, gekürzt auf 300 Zeichen.
+    - Ausgabe des Kindprozesses geht ins Log (`app.liber.server.lesen.Readium`), Zeile für Zeile, gekürzt auf 300 Zeichen.
     - `fun stoppen()`.
   - `fun pubPfad(medienDir: Path, datei: Path): String`: base64url ohne Padding (UTF-8) des Pfads relativ zu `medienDir.toRealPath()`. `Die_Verwandlung.epub` ergibt `RGllX1ZlcndhbmRsdW5nLmVwdWI`. Liegt die Datei nicht unter `medienDir`, wirft sie `PfadVerboten`.
   - `PfadVerboten` und die Pfadprüfung aus `comicPfad` (Routen.kt) ziehen als `internal suspend fun buchPfad(abs, einst, token, id): Path` in `lesen/BuchPfad.kt` um. Comics nutzen sie weiter.
@@ -328,7 +328,7 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
   - `pubPfadUnterordnerUndUmlaut`
   - `pubPfadAusserhalbVerboten`
   - `ohneProgrammNull`: `programm = "/gibt/es/nicht"` → `basis()` null, kein Absturz, zweiter Aufruf vor 30 s startet nicht neu.
-  - `startetEchtesReadium`: nur wenn `dogear.readium` gesetzt ist (`Assume`). Mit dem synthetischen EPUB liefert `basis()` eine URL, und `GET <basis>/<pubPfad>/manifest.json` enthält das Kapitel in der readingOrder. Erwartet wird etwa `OEBPS/Kapitel%201%20%E2%80%93%20%C3%84%23.xhtml`. Die tatsächliche Schreibweise von readium wird als `const val KAPITEL_HREF` wörtlich in `TestEpub.kt` übernommen. Task 6 und Task 17 vergleichen gegen diese Konstante.
+  - `startetEchtesReadium`: nur wenn `liber.readium` gesetzt ist (`Assume`). Mit dem synthetischen EPUB liefert `basis()` eine URL, und `GET <basis>/<pubPfad>/manifest.json` enthält das Kapitel in der readingOrder. Erwartet wird etwa `OEBPS/Kapitel%201%20%E2%80%93%20%C3%84%23.xhtml`. Die tatsächliche Schreibweise von readium wird als `const val KAPITEL_HREF` wörtlich in `TestEpub.kt` übernommen. Task 6 und Task 17 vergleichen gegen diese Konstante.
   - `nachAbsturzNeuGestartet`: Prozess hart beenden; der nächste `basis()`-Aufruf liefert wieder eine URL.
 - [ ] **Step 2: Rot prüfen**: `READIUM=$(nix build --inputs-from . nixpkgs#readium --print-out-paths)/bin/readium ./gradlew :server:test --tests '*ReadiumDienstTest*'` → FAIL.
 - [ ] **Step 3: Umsetzen** wie unter Interfaces. `ProcessBuilder`, `redirectErrorStream(true)`, Lesethread als Daemon.
@@ -338,9 +338,9 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
 ### Task 6: Server – Pub-Proxy `/api/buch/{id}/pub/…`
 
 **Files:**
-- Create: `server/src/main/kotlin/app/dogear/server/lesen/PubProxy.kt`
+- Create: `server/src/main/kotlin/app/liber/server/lesen/PubProxy.kt`
 - Modify: `…/Routen.kt` (in `route("/buch/{id}")`, mit Token wie die anderen Buch-Routen), `…/Main.kt`
-- Test: `server/src/test/kotlin/app/dogear/server/lesen/PubProxyTest.kt`. Upstream ist eine MockEngine für Readium. Für den Live-Fall wird das synthetische EPUB aus Task 5 genutzt.
+- Test: `server/src/test/kotlin/app/liber/server/lesen/PubProxyTest.kt`. Upstream ist eine MockEngine für Readium. Für den Live-Fall wird das synthetische EPUB aus Task 5 genutzt.
 
 **Interfaces:**
 - Consumes: `ReadiumDienst.basis()`, `pubPfad`, `buchPfad` (Task 5).
@@ -364,27 +364,27 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
   - `nichtEpub404`
   - `ohneAnmeldung401`
   - `ohneReadium503`
-  - `ressourceMitLeerzeichenUmlautUndRaute`: live, wenn `dogear.readium` gesetzt ist. Das synthetische EPUB über den Proxy: Manifest → Href des Kapitels → `GET` darauf liefert 200 und XHTML.
+  - `ressourceMitLeerzeichenUmlautUndRaute`: live, wenn `liber.readium` gesetzt ist. Das synthetische EPUB über den Proxy: Manifest → Href des Kapitels → `GET` darauf liefert 200 und XHTML.
   - `hrefKodierungWieKotlin`: live. Der Kapitel-Href im durchgereichten Manifest ist byte-gleich zur Konstante `KAPITEL_HREF` aus `TestEpub.kt` (Task 5). Das ist die von readium in Task 5 festgehaltene Schreibweise, wörtlich. Dass Kotlin dieselbe Zeichenkette erzeugt, prüft Task 17 (`kapitelHrefWieReadium`).
 - [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*PubProxyTest*'` → FAIL.
 - [ ] **Step 3: Umsetzen** wie unter Interfaces.
 - [ ] **Step 4: Grün prüfen**: Mit und ohne `READIUM` → PASS.
-- [ ] **Step 5: Commit**: `git commit -m "Server: Readium-Publikationen über Dogear durchreichen, Skripte gesperrt"`
+- [ ] **Step 5: Commit**: `git commit -m "Server: Readium-Publikationen über Liber durchreichen, Skripte gesperrt"`
 
 ### Task 7: Nix – Web-Paket, Hülle mit Readium, Prüfserver
 
 **Files:**
-- Create: `nix/web.nix`, `nix/server-jvm.nix` (bisheriger Inhalt von `nix/server.nix`, `pname = "dogear-server-jvm"`; zusätzlich `nativeCheckInputs = [unrar readium]` und `env.READIUM = lib.getExe readium` für die Live-Tests)
+- Create: `nix/web.nix`, `nix/server-jvm.nix` (bisheriger Inhalt von `nix/server.nix`, `pname = "liber-server-jvm"`; zusätzlich `nativeCheckInputs = [unrar readium]` und `env.READIUM = lib.getExe readium` für die Live-Tests)
 - Modify:
   - `nix/server.nix`, neu als Hülle:
     ```nix
     { lib, callPackage, runCommand, makeWrapper, readium }:
     let jvm = callPackage ./server-jvm.nix {}; web = callPackage ./web.nix {};
-    in runCommand "dogear-server-${jvm.version}" {
+    in runCommand "liber-server-${jvm.version}" {
       nativeBuildInputs = [makeWrapper];
       passthru = { inherit jvm web; inherit (jvm) mitmCache; };
       meta = jvm.meta;
-    } ''makeWrapper ${lib.getExe jvm} $out/bin/dogear-server --set-default DOGEAR_WEB_DIR ${web} --set-default READIUM ${lib.getExe readium}''
+    } ''makeWrapper ${lib.getExe jvm} $out/bin/liber-server --set-default LIBER_WEB_DIR ${web} --set-default READIUM ${lib.getExe readium}''
     ```
   - `flake.nix` mit `packages.web` und `packages.server`. Der Hinweis zu `nix build .#server.mitmCache.updateScript` bleibt gültig.
   - `.gitignore` mit `web/node_modules/`, `web/dist/`.
@@ -403,7 +403,7 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
     - Lädt ein natives Rolldown- oder Lightningcss-Binding nicht, kommen `autoPatchelfHook` und `stdenv.cc.cc.lib` dazu.
   - Prüfserver (in README und Plan beschrieben, nicht als Datei):
     ```bash
-    DOGEAR_PORT=8099 STATE_DIR=$SCRATCH/state CACHE_DIR=$SCRATCH/cache SHELFMARK_URL=http://127.0.0.1:9 VORSCHLAG_QUELLEN= MEDIEN_DIR=/srv/medien ./result/bin/dogear-server
+    LIBER_PORT=8099 STATE_DIR=$SCRATCH/state CACHE_DIR=$SCRATCH/cache SHELFMARK_URL=http://127.0.0.1:9 VORSCHLAG_QUELLEN= MEDIEN_DIR=/srv/medien ./result/bin/liber-server
     ```
     ABS ist die echte lokale Instanz (nur lesen, Fortschritt nur an Testbüchern).
 
@@ -411,7 +411,7 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
 - [ ] **Step 2: Umsetzen** wie unter Interfaces.
 - [ ] **Step 3: Grün prüfen**:
   - `nix build .#web` → `result/index.html`.
-  - `nix build .#server` → `result/bin/dogear-server`. `grep -a DOGEAR_WEB_DIR result/bin/dogear-server` zeigt einen Store-Pfad.
+  - `nix build .#server` → `result/bin/liber-server`. `grep -a LIBER_WEB_DIR result/bin/liber-server` zeigt einen Store-Pfad.
   - `nix build .#server.mitmCache.updateScript` baut.
   - Den Prüfserver starten: `curl -s localhost:8099/` liefert HTML mit CSP-Header, und `curl -s localhost:8099/api/status` liefert JSON.
 - [ ] **Step 4: Commit**: `git commit -m "Nix: Web-Paket mit importNpmLock, Server-Hülle mit Readium"`
@@ -420,14 +420,14 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
 
 **Files:**
 - Create: `web/src/lib/api/modelle.ts` (TS-Typen 1:1 zu `shared/…/Modelle.kt`, Namen gleich), `web/src/lib/api/api.ts`, `web/src/lib/api/fehler.ts`, `web/test/vertrag/*.json`
-- Create (Server-Test): `server/src/test/kotlin/app/dogear/server/web/VertragTest.kt` schreibt je DTO ein Beispiel mit `DogearJson` und vergleicht es mit `web/test/vertrag/<Name>.json` (Pfad über `rootProject`-Systemeigenschaft). Mit `-Pvertrag.schreiben` wird neu geschrieben.
+- Create (Server-Test): `server/src/test/kotlin/app/liber/server/web/VertragTest.kt` schreibt je DTO ein Beispiel mit `LiberJson` und vergleicht es mit `web/test/vertrag/<Name>.json` (Pfad über `rootProject`-Systemeigenschaft). Mit `-Pvertrag.schreiben` wird neu geschrieben.
 - Test: `web/src/lib/api/api.test.ts`, `web/src/lib/api/vertrag.test.ts`
 
 **Interfaces:**
 - Produces:
   - `class ApiFehler extends Error` mit `art: 'abgelaufen' | 'nichtErreichbar' | 'server' | 'schonVorhanden'` und `buchId?: string`. Die Regeln sind wie in `ServerApi.pruefen`:
     - 401 → `abgelaufen`.
-    - 502–504 ohne Dogear-`Fehler` → `nichtErreichbar`.
+    - 502–504 ohne Liber-`Fehler` → `nichtErreichbar`.
     - 409 mit `buchId` → `schonVorhanden`.
     - Sonst `server` mit `Fehler.meldung` oder «Fehler <status>».
     - Netzfehler → `nichtErreichbar`.
@@ -441,7 +441,7 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
     - `vorschlaege()`, `verlauf()`, `genres()`, `genresSetzen(schluessel)`
     - `anfragen()`, `nochmals(id)`
     - URL-Helfer `coverUrl(id)`, `seitenUrl(id, i, groesse)`, `spurUrl(id, i)`, `dateiUrl(id)`, `pubManifestUrl(id)` (`/api/buch/<id>/pub/manifest.json`)
-  - Alle Aufrufe: `credentials: 'same-origin'`, Header `X-Dogear-Web: 1`, `Accept: application/json`.
+  - Alle Aufrufe: `credentials: 'same-origin'`, Header `X-Liber-Web: 1`, `Accept: application/json`.
   - `onAbgelaufen(cb)`: Rückruf bei jedem 401, für die Sitzung in Task 9.
 
 - [ ] **Step 1: Tests schreiben**:
@@ -488,7 +488,7 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
     - `melden(f: FortschrittSetzen)` speichert nach 2 s Ruhe.
     - `sofort()`. Bei `pagehide` und `visibilitychange: hidden` gilt `fetch` mit `keepalive: true`.
     - Gleicher `locator`, gleiche `sekunden` und gleicher `anteil` wie zuletzt gespeichert → kein Aufruf.
-    - Schlägt ein Aufruf fehl, bleibt der Stand offen und liegt in `sessionStorage` unter `dogear.offen.<buchId>`. Der nächste Anlass versucht es nochmals.
+    - Schlägt ein Aufruf fehl, bleibt der Stand offen und liegt in `sessionStorage` unter `liber.offen.<buchId>`. Der nächste Anlass versucht es nochmals.
     - Statisch `nachreichen()` sendet nach dem Anmelden alle offenen Stände.
     - `pruefeFremd(lokalAnteil): Promise<Fortschritt | null>`: Wird der Tab nach mehr als `PAUSE_PRUEFEN_AB_MS = 60000` verborgen wieder sichtbar, holt er `api.fortschritt`. Er liefert den Server-Stand, wenn dessen `aktualisiert` jünger als der eigene letzte Save ist und der `locator` bzw. die `sekunden` anders sind.
 
@@ -745,7 +745,7 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
   - `function textstelle(doc: Document, href: string, punkt = {x: 16, y: 16}): Textstelle | null`: `caretPositionFromPoint` bzw. `caretRangeFromPoint`. Ausgehend vom Treffer ist `highlight` = Text bis zum nächsten Satzende, höchstens 120 Zeichen, mindestens bis zum Wortende. `before` sind die 40 Zeichen davor, `after` die 80 danach, innerhalb desselben Blockelements, Leerraum zusammengezogen. Kein Textknoten → null.
   - `LeseEinstellungen = { schriftgroesse: number; thema: 'HELL' | 'SEPIA' | 'DUNKEL' }`:
     - Schritt 0.1, Bereich 0.5–3.0, auf Zehntel gerundet (wie in der App).
-    - Gespeichert in `localStorage['dogear.lesen']`.
+    - Gespeichert in `localStorage['liber.lesen']`.
     - Vorgabe ist das Thema nach `prefers-color-scheme`.
     - `alsPreferences(e)` → `{ fontSize, backgroundColor, textColor }`: Hell `#FFFFFF/#121212`, Sepia `#FAF4E8/#121212`, Dunkel `#000000/#FEFEFE` (Readium-CSS-Vorgaben).
   - `EpubLeser`:
@@ -786,13 +786,13 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
 **Interfaces:**
 - Consumes: `api.dateiUrl` (Range wird vom Server durchgereicht), `Speicherer` (Task 9), PDF-Format aus dem Spike (Task 1, Feld 8).
 - Produces:
-  - `function pdfLocator(seite: number, seiten: number, seitenAnteil: number, href: string): object`. Das Format ist genau das aus dem Spike-Befund, dazu `locations.dogearSeitenAnteil` (0..1, auf 3 Stellen).
+  - `function pdfLocator(seite: number, seiten: number, seitenAnteil: number, href: string): object`. Das Format ist genau das aus dem Spike-Befund, dazu `locations.liberSeitenAnteil` (0..1, auf 3 Stellen).
     - `totalProgression` ergibt sich wie in Kotlin.
     - `anteil = totalProgression`.
     - `fertig = true` ab 0.99 bzw. auf der letzten Seite unten (`seite == seiten && seitenAnteil > 0.9`), sonst null.
   - `function pdfStart(json: string | null, seiten: number): { seite: number; seitenAnteil: number; href: string | null }`:
     - Die Seite kommt aus `locations.position` bzw. dem Fragment `page=N`, begrenzt auf 1..seiten.
-    - Der Anteil kommt aus `dogearSeitenAnteil`, sonst 0.
+    - Der Anteil kommt aus `liberSeitenAnteil`, sonst 0.
     - `href` wird übernommen, damit beim Speichern der App-Href bleibt. Ohne gespeicherten Locator gilt der Href aus dem Spike-Befund.
   - `PdfLeser`:
     - `pdfjs-dist` und `pdfjs-dist/web/pdf_viewer.mjs` werden dynamisch geladen, `globalThis.pdfjsLib` vorher setzen.
@@ -819,8 +819,8 @@ Ziel: Bevor Code im Repo entsteht, ist belegt, dass Ruling 2, 5 und 6 tragen. De
 ### Task 17: App – Textstelle im Locator speichern
 
 **Files:**
-- Modify: `app/src/main/kotlin/app/dogear/app/lesen/readium/LocatorUmwandlung.kt`, `…/lesen/readium/ReadiumReaderScreen.kt` (Zeile ~132: beim Sammeln von `currentLocator` zusätzlich `navigator.firstVisibleElementLocator()` holen, nur EPUB), `…/lesen/readium/ReadiumReaderViewModel.kt` (`locatorGewechselt(neu, sichtbar: Locator? = null)`)
-- Test: `app/src/test/kotlin/app/dogear/app/lesen/readium/LocatorTest.kt`, `…/ReadiumReaderViewModelTest.kt`; neues Fixture `app/src/test/resources/locator/web-verwandlung.json`. Das ist ein `positionChanged`-Locator aus dem Web-Leser (Task 15, Prüfserver), mit `text`.
+- Modify: `app/src/main/kotlin/app/liber/app/lesen/readium/LocatorUmwandlung.kt`, `…/lesen/readium/ReadiumReaderScreen.kt` (Zeile ~132: beim Sammeln von `currentLocator` zusätzlich `navigator.firstVisibleElementLocator()` holen, nur EPUB), `…/lesen/readium/ReadiumReaderViewModel.kt` (`locatorGewechselt(neu, sichtbar: Locator? = null)`)
+- Test: `app/src/test/kotlin/app/liber/app/lesen/readium/LocatorTest.kt`, `…/ReadiumReaderViewModelTest.kt`; neues Fixture `app/src/test/resources/locator/web-verwandlung.json`. Das ist ein `positionChanged`-Locator aus dem Web-Leser (Task 15, Prüfserver), mit `text`.
 
 **Interfaces:**
 - Produces:
@@ -918,8 +918,8 @@ Kein neuer Code ausser Fehlerbehebungen. Jede Fehlerbehebung bekommt einen eigen
   - Prüfen bei 390 px, 1024 px und 1440 px Breite, hell und dunkel: Anmelden, Start, Bibliothek mit Filter, Detail, Suche (Treffer aus der Bibliothek; Quellen zeigen den Hinweis, weil Shelfmark aus ist), Verlauf mit beiden Reitern, Comic (das kleinere CBR: erste Seite schnell, Doppelseite quer), EPUB, PDF, Hörbuch mit Mini-Player.
   - Nicht anklicken: Löschen, «Falsches Buch», Anfordern.
   - Die Konsole zeigt keine CSP-Fehler. Im Netzwerk-Tab gibt es keinen `Authorization`-Header und kein Token, und `document.cookie` ist leer (HttpOnly).
-- [ ] **Step 3 (Controller mit Betreiber, nach `nix flake update dogear` + `fr` auf meo):** Abnahme der Spec «Leseposition genau», nur mit «Die Verwandlung»:
-  - Erst in Dogear Debug auf dem Handy mitten in einem Absatz stoppen, dann im Web öffnen: Derselbe Absatz steht oben.
+- [ ] **Step 3 (Controller mit Betreiber, nach `nix flake update liber` + `fr` auf meo):** Abnahme der Spec «Leseposition genau», nur mit «Die Verwandlung»:
+  - Erst in Liber Debug auf dem Handy mitten in einem Absatz stoppen, dann im Web öffnen: Derselbe Absatz steht oben.
   - Dann umgekehrt, im Web an anderer Stelle stoppen und in der App öffnen.
   - Dasselbe für das PDF (Seite) und einen Comic (Seite) und ein Hörbuch (±5 s).
   - Echtes Anfordern im Web macht nur der Betreiber selbst.
@@ -941,7 +941,7 @@ Kein neuer Code ausser Fehlerbehebungen. Jede Fehlerbehebung bekommt einen eigen
 - [ ] **Step 4: README/README.de**:
   - Status «Teil 6: Web-Oberfläche».
   - «How it works» mit Web, Sitzung im Cookie und Readium-CLI.
-  - Neue Umgebungsvariablen `DOGEAR_WEB_DIR` und `READIUM`, beide im Nix-Paket vorbelegt.
+  - Neue Umgebungsvariablen `LIBER_WEB_DIR` und `READIUM`, beide im Nix-Paket vorbelegt.
   - «Web entwickeln»: `nix develop`, `cd web && npm ci && npm run dev` gegen einen lokalen Server auf 8099.
   - Hinweis: Das Web braucht HTTPS oder `localhost` (Cookie `Secure`).
   - Keine Tailnet-Namen, nur `<server>`-Platzhalter.
