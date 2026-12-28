@@ -49,13 +49,37 @@ data class KapitelZeile(val idx: Int, val start: Double, val ende: Double, val t
 
 data class IgnoriertEintrag(val pfad: String, val dev: Long?, val ino: Long?)
 
-/** Ein Buch zum Schreiben mit [BibliothekDb.speichernStapel]; Felder wie bei [BibliothekDb.speichern]. */
+/**
+ * Ein Buch zum Schreiben mit [BibliothekDb.speichernStapel]; Felder wie bei [BibliothekDb.speichern].
+ * Ist [neuBerechnen] gesetzt, wird die Zeile in der Schreib-Transaktion aus der dann gespeicherten
+ * Zeile (null, wenn es keine gibt) neu gebildet, damit inzwischen von Hand gesetzte Felder nicht
+ * überschrieben werden; null als Ergebnis heisst «nicht schreiben». Der Suchtext folgt dann der
+ * neuen Zeile, [zeile] und [fts] gelten nur ohne [neuBerechnen].
+ */
 data class Speicherung(
     val zeile: BuchZeile,
     val dateien: List<DateiZeile>,
     val spuren: List<SpurZeile>?,
     val kapitel: List<KapitelZeile>?,
     val fts: FtsText,
+    val neuBerechnen: ((BuchZeile?) -> BuchZeile?)? = null,
+)
+
+/**
+ * Nur der Ort eines unveränderten Buchs (Wurzel, relpfad, Art, dev/ino, Fingerprint, Grösse) samt den
+ * Datei-Zeilen; `fehlt_seit` wird gelöscht. Inhalt, Personen, Reihen, Spuren und Suchtext bleiben.
+ */
+data class Ortsangabe(
+    val id: String,
+    val wurzelId: Long,
+    val relPfad: String,
+    val istDatei: Boolean,
+    val dev: Long?,
+    val ino: Long?,
+    val fingerprint: String?,
+    val groesse: Long,
+    val gescannt: Long,
+    val dateien: List<DateiZeile>,
 )
 
 /** Schon normalisierter Suchtext je FTS-Spalte (siehe `buch_fts`). */
@@ -145,7 +169,36 @@ class BibliothekDb(private val db: AnfrageDb) {
         if (liste.isEmpty()) return
         synchronized(db) {
             transaktion {
-                for (s in liste) allesSchreiben(s.zeile, s.dateien, s.spuren, s.kapitel, s.fts)
+                for (s in liste) {
+                    val f = s.neuBerechnen
+                    if (f == null) {
+                        allesSchreiben(s.zeile, s.dateien, s.spuren, s.kapitel, s.fts)
+                    } else {
+                        val z = f(buchZeilen("SELECT * FROM buch WHERE id = ?", s.zeile.buch.id).firstOrNull()) ?: continue
+                        allesSchreiben(z, s.dateien, s.spuren, s.kapitel, ftsText(z.buch))
+                    }
+                }
+            }
+        }
+    }
+
+    /** Führt den Ort unveränderter Bücher nach ([Ortsangabe]), alle in einer Transaktion; fehlende IDs werden übergangen. */
+    fun ortNachfuehrenStapel(liste: List<Ortsangabe>) {
+        if (liste.isEmpty()) return
+        synchronized(db) {
+            transaktion {
+                verbindung.prepareStatement(
+                    "UPDATE buch SET wurzel = ?, relpfad = ?, ist_datei = ?, dev = ?, ino = ?, fingerprint = ?, groesse = ?, " +
+                        "gescannt = ?, fehlt_seit = NULL WHERE id = ?",
+                ).use { ps ->
+                    for (o in liste) {
+                        ps.setLong(1, o.wurzelId); ps.setString(2, o.relPfad); ps.setInt(3, if (o.istDatei) 1 else 0)
+                        ps.langOderNull(4, o.dev); ps.langOderNull(5, o.ino); ps.setString(6, o.fingerprint)
+                        ps.setLong(7, o.groesse); ps.setLong(8, o.gescannt); ps.setString(9, o.id)
+                        if (ps.executeUpdate() == 0) continue
+                        dateienSchreiben(o.id, o.dateien)
+                    }
+                }
             }
         }
     }
@@ -169,16 +222,7 @@ class BibliothekDb(private val db: AnfrageDb) {
                 ps.executeUpdate()
             }
         }
-        loeschen("datei", id)
-        verbindung.prepareStatement(
-            "INSERT INTO datei (buch, relpfad, dev, ino, groesse, mtime, art) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ).use { ps ->
-            for (d in dateien) {
-                ps.setString(1, id); ps.setString(2, d.relPfad); ps.langOderNull(3, d.dev); ps.langOderNull(4, d.ino)
-                ps.setLong(5, d.groesse); ps.setLong(6, d.mtime); ps.setString(7, d.art)
-                ps.executeUpdate()
-            }
-        }
+        dateienSchreiben(id, dateien)
         if (spuren != null) {
             loeschen("spur", id)
             verbindung.prepareStatement("INSERT INTO spur (buch, idx, datei, start, dauer, mime) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
@@ -213,6 +257,19 @@ class BibliothekDb(private val db: AnfrageDb) {
             ps.setLong(1, nr); ps.setString(2, id); ps.setString(3, fts.titel); ps.setString(4, fts.personen)
             ps.setString(5, fts.reihe); ps.setString(6, fts.beschreibung)
             ps.executeUpdate()
+        }
+    }
+
+    private fun dateienSchreiben(id: String, dateien: List<DateiZeile>) {
+        loeschen("datei", id)
+        verbindung.prepareStatement(
+            "INSERT INTO datei (buch, relpfad, dev, ino, groesse, mtime, art) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ).use { ps ->
+            for (d in dateien) {
+                ps.setString(1, id); ps.setString(2, d.relPfad); ps.langOderNull(3, d.dev); ps.langOderNull(4, d.ino)
+                ps.setLong(5, d.groesse); ps.setLong(6, d.mtime); ps.setString(7, d.art)
+                ps.executeUpdate()
+            }
         }
     }
 

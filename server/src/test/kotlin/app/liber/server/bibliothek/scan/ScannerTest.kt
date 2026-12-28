@@ -125,7 +125,7 @@ class ScannerTest {
         assertEquals(2, n.get(), "kein Leser beim zweiten Scan")
         val nachher = db.zeilen()
         assertEquals(vorher.map { it.buch }, nachher.map { it.buch }, "Inhalt und geaendert bleiben")
-        assertTrue(nachher.all { it.gescannt == jetzt })
+        assertEquals(vorher.map { it.gescannt }, nachher.map { it.gescannt }, "ohne Änderung kein Schreiben, auch nicht gescannt")
     }
 
     @Test
@@ -543,5 +543,115 @@ class ScannerTest {
 
         assertEquals(1, n.get())
         assertEquals(1, db.zeilen().size)
+    }
+
+    private fun aenderungen(): Long = synchronized(anfrageDb) {
+        anfrageDb.verbindung.createStatement().use { st -> st.executeQuery("SELECT total_changes()").use { it.getLong(1) } }
+    }
+
+    @Test
+    fun zweiterScanOhneAenderungSchreibtNichts() = runBlocking {
+        epub("Eins.epub")
+        epub("Ordner/Zwei/buch.epub")
+        val s = scanner()
+        s.vollscan()
+        val vorher = aenderungen()
+
+        jetzt += 5_000
+        assertEquals(ScanBericht(unveraendert = 2), s.vollscan())
+
+        assertEquals(vorher, aenderungen(), "kein einziges geschriebenes Feld")
+    }
+
+    @Test
+    fun dateiWirdOrdnerBehaeltIdUndArt() = runBlocking {
+        val p = epub("Buch.epub")
+        val s = scanner()
+        s.vollscan()
+        val id = zeile("Buch.epub").buch.id
+        assertTrue(zeile("Buch.epub").istDatei)
+
+        // Gleicher Name, jetzt als Ordner mit der (verschobenen, also gleichen) Datei darin.
+        val draussen = Files.move(p, ordner.resolve("zwischen.epub"))
+        Files.createDirectories(p)
+        Files.move(draussen, p.resolve("Buch.epub"))
+        s.vollscan()
+
+        val z = zeile("Buch.epub")
+        assertEquals(id, z.buch.id)
+        assertFalse(z.istDatei, "ist jetzt ein Ordner")
+        assertEquals(BuchFormat.EPUB, z.buch.format)
+        assertEquals(listOf("Buch.epub" to "ebook"), db.dateien(id).map { it.relPfad to it.art })
+    }
+
+    @Test
+    fun ordnerWirdDateiBehaeltIdUndArt() = runBlocking {
+        epub("Buch.epub/innen.epub", titel = "Innen")
+        val s = scanner()
+        s.vollscan()
+        val id = zeile("Buch.epub").buch.id
+        assertFalse(zeile("Buch.epub").istDatei)
+
+        val draussen = Files.move(buecherPfad.resolve("Buch.epub/innen.epub"), ordner.resolve("innen.epub"))
+        Files.delete(buecherPfad.resolve("Buch.epub"))
+        Files.move(draussen, buecherPfad.resolve("Buch.epub"))
+        s.vollscan()
+
+        val z = zeile("Buch.epub")
+        assertEquals(id, z.buch.id)
+        assertTrue(z.istDatei, "ist jetzt eine Einzeldatei")
+        assertEquals(listOf("Buch.epub"), db.dateien(id).map { it.relPfad })
+    }
+
+    @Test
+    fun teilscanLeereWurzelMarkiertNichts() = runBlocking {
+        epub("A/Eins/buch.epub")
+        val s = scanner()
+        s.vollscan()
+        // Ausgehängter Mountpoint: die Wurzel ist ein leerer, lesbarer Ordner.
+        Files.move(buecherPfad.resolve("A"), ordner.resolve("A"))
+
+        val uebersprungen = ScanBericht(uebersprungen = listOf(buecher.pfad.toString()))
+        assertEquals(uebersprungen, s.teilscan(buecher, "A", weg = false))
+        assertEquals(uebersprungen, s.teilscan(buecher, "A", weg = true))
+        assertFalse(zeile("A/Eins").buch.fehlt)
+    }
+
+    @Test
+    fun vonHandWaehrendDesScansBleibt() = runBlocking {
+        val p = epub("Eins.epub", titel = "Aus Datei")
+        scanner().vollscan()
+        val id = zeile("Eins.epub").buch.id
+        epub("Eins.epub", titel = "Neu aus Datei", autor = "Bea Muster")
+        spaeter(p)
+
+        // Während der Extraktion setzt jemand den Titel von Hand (spätere Verwaltung).
+        val mitBearbeitung = Extraktion(epub = { pfad ->
+            val z = db.zeile(id)!!
+            vonHandSpeichern(z.copy(buch = z.buch.copy(titel = "Von Hand"), vonHand = setOf("titel")))
+            EpubLeser.lesen(pfad)
+        })
+        scanner(mitBearbeitung).vollscan()
+
+        val z = db.zeile(id)!!
+        assertEquals("Von Hand", z.buch.titel)
+        assertEquals(setOf("titel"), z.vonHand)
+        assertEquals(listOf("Bea Muster"), z.buch.autoren, "übrige Felder aus der Datei")
+    }
+
+    @Test
+    fun anstossenStautNichtAuf() = runBlocking {
+        epub("Eins.epub")
+        val laeufe = AtomicInteger()
+        val langsam = Extraktion(epub = { Thread.sleep(400); EpubLeser.lesen(it) })
+        val s = Scanner(db, listOf(buecher, hoer), langsam, ablage, uhr = { laeufe.incrementAndGet(); jetzt })
+
+        val erster = s.anstossen(this)
+        while (!s.laeuft.value) kotlinx.coroutines.delay(10)
+        val weitere = List(3) { s.anstossen(this) }
+        (weitere + erster).forEach { it.join() }
+
+        assertEquals(1, weitere.toSet().size, "weitere Anstösse warten als ein einziger Scan")
+        assertEquals(2, laeufe.get(), "der laufende und höchstens einer danach")
     }
 }

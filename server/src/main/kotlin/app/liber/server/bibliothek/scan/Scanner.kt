@@ -7,6 +7,7 @@ import app.liber.server.bibliothek.CoverAblage
 import app.liber.server.bibliothek.CoverInfo
 import app.liber.server.bibliothek.DateiZeile
 import app.liber.server.bibliothek.KapitelZeile
+import app.liber.server.bibliothek.Ortsangabe
 import app.liber.server.bibliothek.Speicherung
 import app.liber.server.bibliothek.SpurZeile
 import app.liber.server.bibliothek.Wurzel
@@ -18,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -36,6 +38,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 private val log = LoggerFactory.getLogger("app.liber.server.bibliothek.scan.Scanner")
 
@@ -81,6 +84,15 @@ private object Feld {
  * Ruling 19) und markiert Verschwundene als fehlend, nie gelöscht. Alle Läufe stehen hinter einer
  * [Mutex]; es läuft höchstens einer gleichzeitig.
  *
+ * «Fehlend» (E14) heisst: In einem vollständigen Lauf über die Wurzel bzw. den Teilbaum wurde das
+ * Buch keinem Kandidaten zugeordnet. Für die Wiedererkennung ([Bestand]) zählt ein Buch als fehlend,
+ * wenn sein gespeicherter Pfad nicht mehr existiert; Zeilen offline, leer oder unvollständig
+ * gelisteter Wurzeln zählen dort immer als vorhanden (E15).
+ *
+ * Ein unverändertes Buch wird nicht neu geschrieben; nur wenn sich sein Ort (Pfad, Wurzel, Art,
+ * dev/ino, Fingerprint) geändert hat oder es als fehlend markiert war, wird gezielt dieser Ort
+ * nachgeführt. Ein Lauf ohne Änderungen schreibt also nichts (`gescannt` bleibt dann stehen).
+ *
  * Extrahiert wird auf `Dispatchers.IO` mit höchstens [parallel] Büchern gleichzeitig (E7). Meldet ein
  * Leser [LeserAusgelastet], wartet das Buch mit wachsendem Abstand bis höchstens [ausgelastetGrenzeMs]
  * und bleibt sonst für den nächsten Lauf liegen (E10): kein Eintrag, nichts ungültig, nichts fehlend.
@@ -107,20 +119,40 @@ class Scanner(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val arbeiter = Dispatchers.IO.limitedParallelism(parallel)
 
-    /** Startet einen Vollscan im Hintergrund; Fehler werden geloggt. */
-    fun anstossen(scope: CoroutineScope): Job = scope.launch {
-        try {
-            val b = vollscan()
-            log.info("Scan fertig: {}", b)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            log.error("Scan fehlgeschlagen", e)
+    /** Ein angestossener Vollscan, der noch auf die Sperre wartet (höchstens einer). */
+    private val wartend = AtomicReference<Job?>(null)
+
+    /**
+     * Startet einen Vollscan im Hintergrund; Fehler werden geloggt. Wartet schon ein angestossener
+     * Scan auf seinen Beginn, kommt kein weiterer dazu: Dann gibt es dessen Job zurück. Ein gerade
+     * laufender Scan zählt nicht als wartend, danach folgt also höchstens noch einer.
+     */
+    fun anstossen(scope: CoroutineScope): Job = synchronized(wartend) {
+        wartend.get()?.takeIf { it.isActive }?.let { return it }
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val b = vollscanMit { wartend.compareAndSet(job, null) }
+                log.info("Scan fertig: {}", b)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log.error("Scan fehlgeschlagen", e)
+            } finally {
+                wartend.compareAndSet(job, null)
+            }
         }
+        wartend.set(job)
+        job.start()
+        job
     }
 
     /** Läuft alle Wurzeln ab. */
-    suspend fun vollscan(): ScanBericht = exklusiv {
+    suspend fun vollscan(): ScanBericht = vollscanMit {}
+
+    /** [vollscan]; [beginnt] läuft, sobald der Lauf die Sperre hat. */
+    private suspend fun vollscanMit(beginnt: () -> Unit): ScanBericht = exklusiv {
+        beginnt()
         val jetzt = uhr()
         val zeilen = db.zeilen()
         val mitZeilen = zeilen.mapTo(HashSet()) { it.wurzelId }
@@ -157,8 +189,9 @@ class Scanner(
         val imTeilbaum: (String) -> Boolean = { rel -> rel == schluessel || rel.startsWith("$schluessel/") }
         // Andere Wurzeln, die gerade offline wirken, zählen als vorhanden (E15).
         val unsicher = wurzeln.filter { w -> w.id != wurzel.id && wirktOffline(w, zeilen) }.mapTo(HashSet()) { it.id }
-        if (wirktUnlesbar(wurzel)) {
-            log.warn("Wurzel {} ist offline; Teilscan {} übersprungen", wurzel.pfad, schluessel)
+        // Ein ausgehängter Mountpoint ist oft ein leerer, lesbarer Ordner: dann auch nichts tun (Ruling 13).
+        if (wirktOffline(wurzel, zeilen)) {
+            log.warn("Wurzel {} ist offline oder leer; Teilscan {} übersprungen", wurzel.pfad, schluessel)
             return@exklusiv ScanBericht(uebersprungen = listOf(wurzel.pfad.toString()))
         }
         if (weg) {
@@ -186,7 +219,8 @@ class Scanner(
 
     private enum class Art { NEU, GEAENDERT, VERSCHOBEN, UNVERAENDERT }
 
-    private class Ergebnis(val art: Art, val ungueltig: Boolean, val speicherung: Speicherung)
+    /** [speicherung] bzw. [ort] ist das Geschriebene; beide null: nichts zu schreiben. */
+    private class Ergebnis(val art: Art, val ungueltig: Boolean, val speicherung: Speicherung? = null, val ort: Ortsangabe? = null)
 
     /** Ein zu bearbeitender Kandidat; [alt] ist null bei einem neuen Buch. */
     private class Arbeit(val k: Kandidat, val alt: BuchZeile?, val treffer: Treffer?)
@@ -267,7 +301,8 @@ class Scanner(
             val ergebnisse = coroutineScope {
                 stapel.map { a -> async(arbeiter) { bearbeiten(a, jetzt, fingerprints) } }.awaitAll()
             }.filterNotNull()
-            db.speichernStapel(ergebnisse.map { it.speicherung })
+            stapelweise(ergebnisse.mapNotNull { it.speicherung }, { it.zeile.buch.relPfad }, db::speichernStapel)
+            stapelweise(ergebnisse.mapNotNull { it.ort }, { it.relPfad }, db::ortNachfuehrenStapel)
             for (e in ergebnisse) {
                 bericht = when (e.art) {
                     Art.NEU -> bericht.copy(neu = bericht.neu + 1)
@@ -288,6 +323,26 @@ class Scanner(
         db.fehltSetzen(fehlend, jetzt)
         gelistet.filter { !it.vollstaendig }.forEach { log.warn("Lauf in {} unvollständig; nichts als fehlend markiert", it.wurzel.pfad) }
         return bericht.copy(fehlt = fehlend.size)
+    }
+
+    /**
+     * Schreibt [liste] in einer Transaktion; scheitert das, jedes Element einzeln, damit eine
+     * fehlerhafte Zeile nicht alle anderen aufhält (sie wird geloggt und im nächsten Lauf erneut versucht).
+     */
+    private fun <T> stapelweise(liste: List<T>, name: (T) -> String, schreiben: (List<T>) -> Unit) {
+        if (liste.isEmpty()) return
+        try {
+            schreiben(liste)
+        } catch (e: Exception) {
+            log.warn("Stapel nicht geschrieben ({}), einzeln weiter", e.message)
+            for (x in liste) {
+                try {
+                    schreiben(listOf(x))
+                } catch (e2: Exception) {
+                    log.error("Buch {} nicht geschrieben", name(x), e2)
+                }
+            }
+        }
     }
 
     /**
@@ -320,7 +375,8 @@ class Scanner(
         val alt = a.alt
         val altDateien = alt?.let { db.dateien(it.buch.id) }.orEmpty()
         val summe = k.dateien.sumOf { it.groesse }
-        val dateienGleich = alt != null && gleicheDateien(altDateien, k)
+        // Wechselt ein Buch zwischen Einzeldatei und Ordner, wird es neu gelesen.
+        val dateienGleich = alt != null && alt.istDatei == k.istDatei && gleicheDateien(altDateien, k)
         val fingerprint = if (dateienGleich && alt?.fingerprint != null && alt.fingerprint.substringBefore(':') == summe.toString()) {
             alt.fingerprint
         } else {
@@ -339,21 +395,16 @@ class Scanner(
         }
 
         if (dateienGleich && alt != null) {
-            // Nur Pfad, dev und ino nachführen und `fehlt_seit` löschen.
+            // Nur Pfad, dev und ino nachführen und `fehlt_seit` löschen, und das nur, wenn sich etwas geändert hat.
             // Eine umbenannte Einzeldatei heisst anders, ist aber dieselbe Datei.
             val artNach = if (k.istDatei) k.dateien.associate { it.relPfad to altDateien.single().art } else altDateien.associate { it.relPfad to it.art }
-            val zeile = alt.copy(
-                buch = alt.buch.copy(relPfad = k.relPfad, gruppe = k.wurzel.id.toString(), fehlt = false, groesse = summe),
-                wurzelId = k.wurzel.id,
-                dev = k.dev,
-                ino = k.ino,
-                fingerprint = fingerprint,
-                gescannt = jetzt,
-                fehltSeit = null,
-            )
             val dateien = k.dateien.map { d -> dateiZeile(d, artNach[d.relPfad] ?: dbArt(d, null)) }
+            val ort = Ortsangabe(alt.buch.id, k.wurzel.id, k.relPfad, k.istDatei, k.dev, k.ino, fingerprint, summe, jetzt, dateien)
+            val gleich = alt.wurzelId == ort.wurzelId && alt.buch.relPfad == ort.relPfad && alt.istDatei == ort.istDatei &&
+                alt.dev == ort.dev && alt.ino == ort.ino && alt.fingerprint == ort.fingerprint && alt.buch.groesse == summe &&
+                alt.fehltSeit == null && altDateien.sortedBy { it.relPfad } == dateien.sortedBy { it.relPfad }
             // Ungültig zählt nur, wer in diesem Lauf extrahiert wurde.
-            return Ergebnis(art, false, Speicherung(zeile, dateien, null, null, ftsText(zeile.buch)))
+            return Ergebnis(art, false, ort = if (gleich) null else ort)
         }
 
         val e = extrahieren(k) ?: return null
@@ -372,7 +423,12 @@ class Scanner(
         val zeile = uebernehmen(id, alt, k, e, fingerprint, summe, jetzt, coverInfo)
         val dateien = k.dateien.map { d -> dateiZeile(d, dbArt(d, e.primaer)) }
         val (spuren, kapitel) = spurenUndKapitel(alt, altDateien, k, e)
-        return Ergebnis(art, e.ungueltig, Speicherung(zeile, dateien, spuren, kapitel, ftsText(zeile.buch)))
+        // In der Schreib-Transaktion gegen die dann gespeicherte Zeile neu bilden: Ein inzwischen von Hand
+        // gesetztes Feld bleibt so stehen. Ist ein bekanntes Buch inzwischen weg, wird es nicht neu angelegt.
+        val neuBerechnen: (BuchZeile?) -> BuchZeile? = { aktuell ->
+            if (alt != null && aktuell == null) null else uebernehmen(id, aktuell, k, e, fingerprint, summe, jetzt, coverInfo)
+        }
+        return Ergebnis(art, e.ungueltig, Speicherung(zeile, dateien, spuren, kapitel, ftsText(zeile.buch), neuBerechnen))
     }
 
     /** Extrahiert; bei [LeserAusgelastet] mit wachsendem Abstand erneut, bis [ausgelastetGrenzeMs]. */
@@ -448,8 +504,9 @@ class Scanner(
             jahr = feld(Feld.JAHR, m.jahr) { it.jahr },
             tags = feld(Feld.TAGS, m.tags) { it.tags },
             // Ohne neues Cover bleibt das alte (auch bei einem gerade halb kopierten, ungültigen Buch).
-            cover = coverInfo?.datei ?: alt?.cover,
-            coverHash = coverInfo?.hash ?: alt?.coverHash,
+            // Ein Cover von Hand bleibt immer, auch wenn [coverInfo] vor einer Änderung von Hand entstand.
+            cover = feld(Feld.COVER, coverInfo?.datei ?: alt?.cover) { it.cover },
+            coverHash = feld(Feld.COVER, coverInfo?.hash ?: alt?.coverHash) { it.coverHash },
             gescannt = jetzt,
             fehltSeit = null,
             vonHand = hand,
