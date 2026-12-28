@@ -100,14 +100,14 @@ data class Einstellungen(
 
         private val log get() = LoggerFactory.getLogger("app.liber.server.Einstellungen")
 
-        /** `nativ` oder `abs` (Gross/Klein egal); fehlt der Wert: nativ; leer oder unbekannt: nativ mit Warnung. */
+        /**
+         * `nativ` oder `abs` (Gross/Klein egal); fehlt der Wert oder ist er leer: nativ (E19). Ein unbekannter Wert
+         * (Tippfehler) bricht den Start mit [IllegalArgumentException] ab, statt still ein Backend zu wählen.
+         */
         internal fun backendArt(wert: String?): BackendArt = when (wert?.trim()?.lowercase()) {
-            null, "nativ" -> BackendArt.NATIV
+            null, "", "nativ" -> BackendArt.NATIV
             "abs" -> BackendArt.ABS
-            else -> {
-                log.warn("LIBER_BACKEND «{}» leer oder unbekannt (nativ oder abs): nativ", wert)
-                BackendArt.NATIV
-            }
+            else -> throw IllegalArgumentException("LIBER_BACKEND «$wert» unbekannt: erlaubt sind nativ oder abs")
         }
 
         /** Ganze Stunden ≥ 0 in ms; fehlt der Wert: [ABS_WARTEN_VORGABE_MS]; Ungültiges: Vorgabe mit Warnung. */

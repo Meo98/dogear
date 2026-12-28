@@ -96,9 +96,8 @@ class EinstellungenTest {
     }
 
     @Test
-    fun backendUnbekanntOderLeerWirdNativ() {
-        assertEquals(BackendArt.NATIV, Einstellungen.ausUmgebung(mapOf("LIBER_BACKEND" to "native")).backend)
-        assertEquals(BackendArt.NATIV, Einstellungen.ausUmgebung(mapOf("LIBER_BACKEND" to "audiobookshelf")).backend)
+    fun backendLeerWirdNativ() {
+        // Unbekannte Werte brechen seit Fix-Welle C ab (EinstellungenBackendTest).
         assertEquals(BackendArt.NATIV, Einstellungen.ausUmgebung(mapOf("LIBER_BACKEND" to "")).backend)
         assertEquals(BackendArt.NATIV, Einstellungen.ausUmgebung(mapOf("LIBER_BACKEND" to "  ")).backend)
     }
