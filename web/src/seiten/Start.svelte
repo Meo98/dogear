@@ -17,6 +17,10 @@
   const NACHFRAGE_ABSTAND_MS = 5000;
 
   const wirdBerechnet = (v: Vorschlaege | null) => v != null && v.reihen.length === 0 && v.hinweis === WIRD_BERECHNET;
+  // Hinweis des Servers, wenn die gewählten Genres gerade nichts Neues liefern (Server: KEINE_NEUEN):
+  // dann «anpassen» statt erneut «wählen».
+  const KEINE_NEUEN = 'Zu deinen Genres gibt es gerade keine neuen Vorschläge';
+  const hinweisKnopf = (hinweis: string) => (hinweis === KEINE_NEUEN ? 'Genres anpassen' : 'Genres wählen');
 
   type Weiter = { art: 'laedt' } | { art: 'fehler'; text: string } | { art: 'fertig'; buecher: BuchKurz[] };
 
@@ -149,7 +153,9 @@
         {#if vorschlaege.hinweis}
           <div class="hinweis">
             <p>{vorschlaege.hinweis}</p>
-            <button type="button" class="knopf" onclick={() => gehe({ seite: 'genres' })}>Genres wählen</button>
+            <button type="button" class="knopf" onclick={() => gehe({ seite: 'genres' })}>
+              {hinweisKnopf(vorschlaege.hinweis)}
+            </button>
           </div>
         {/if}
       {/if}

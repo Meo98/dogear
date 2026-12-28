@@ -4,8 +4,9 @@ Liber itself is licensed under the MIT license (see [LICENSE](LICENSE)). It is b
 on the libraries below. The licenses were taken from the Maven POM files of the exact
 versions in use (`gradle/libs.versions.toml` and their resolved runtime dependencies),
 not guessed. Test-only libraries (JUnit, kotlin-test, ktor-client-mock,
-ktor-server-test-host, kotlinx-coroutines-test, Robolectric, work-testing) are not shipped and are listed at the
-end for completeness.
+ktor-server-test-host, kotlinx-coroutines-test, Robolectric, work-testing; for the web
+Vitest, Testing Library, jsdom, svelte-check, TypeScript and the Vite build tools) are not
+shipped and are listed at the end for completeness.
 
 ## Shipped in the server (`nix build .#server`, `:server:installDist`)
 
@@ -94,11 +95,148 @@ Readium also bundles two fonts in the APK (`assets/readium/readium-css/fonts/`):
 AccessibleDfA (Orange) and iA Writer Duospace (based on IBM Plex), both under the SIL
 Open Font License 1.1; their license texts ship next to the font files.
 
+## Shipped in the web interface (`nix build .#web`)
+
+The web interface is built with Vite into static files (`LIBER_WEB_DIR`) that the
+server hands to the browser. The table below is the complete runtime dependency tree
+of `web/package.json` (`npm ls --omit=dev --all`), printed by
+`node web/scripts/lizenzen.mjs`; the license is read from each package's own
+`package.json`.
+
+| Package | Version | License | Link |
+| --- | --- | --- | --- |
+| @jridgewell/gen-mapping | 0.3.13 | MIT | https://github.com/jridgewell/sourcemaps/tree/main/packages/gen-mapping |
+| @jridgewell/remapping | 2.3.5 | MIT | https://github.com/jridgewell/sourcemaps/tree/main/packages/remapping |
+| @jridgewell/resolve-uri | 3.1.3 | MIT | https://github.com/jridgewell/resolve-uri |
+| @jridgewell/sourcemap-codec | 1.6.0 | MIT | https://github.com/jridgewell/sourcemaps/tree/main/packages/sourcemap-codec |
+| @jridgewell/trace-mapping | 0.3.31 | MIT | https://github.com/jridgewell/sourcemaps/tree/main/packages/trace-mapping |
+| @napi-rs/canvas | 1.2.1 | MIT | https://github.com/Brooooooklyn/canvas |
+| @napi-rs/canvas-linux-x64-gnu | 1.2.1 | MIT | https://github.com/Brooooooklyn/canvas |
+| @readium/decorator | 1.4.6 | BSD-3-Clause | https://github.com/readium/ts-toolkit |
+| @readium/guided-navigation | 1.7.0 | BSD-3-Clause | https://github.com/readium/ts-toolkit |
+| @readium/helpers | 1.3.0 | BSD-3-Clause | https://github.com/readium/ts-toolkit |
+| @readium/navigator | 2.19.1 | BSD-3-Clause | https://github.com/readium/ts-toolkit |
+| @readium/navigator-html-injectables | 2.11.3 | BSD-3-Clause | https://github.com/readium/ts-toolkit |
+| @readium/shared | 2.11.0 | BSD-3-Clause | https://github.com/readium/ts-toolkit |
+| @readium/speech | 0.27.0 | BSD-3-Clause | https://readium.org/speech/ |
+| @sveltejs/acorn-typescript | 1.0.13 | MIT | https://github.com/sveltejs/acorn-typescript#readme |
+| @types/estree | 1.0.11 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/estree |
+| acorn | 8.19.2 | MIT | https://github.com/acornjs/acorn |
+| aria-query | 5.3.1 | Apache-2.0 | https://github.com/A11yance/aria-query#readme |
+| axobject-query | 4.1.0 | Apache-2.0 | https://github.com/A11yance/axobject-query#readme |
+| css-selector-generator | 3.9.5 | MIT | https://github.com/fczbkk/css-selector-generator/ |
+| devalue | 6.0.4 | MIT | https://github.com/sveltejs/devalue |
+| esm-env | 1.2.2 | MIT | https://github.com/benmccann/esm-env |
+| esrap | 2.4.2 | MIT | https://github.com/sveltejs/esrap |
+| i18next | 26.7.2 | MIT | https://www.i18next.com |
+| is-reference | 3.0.3 | MIT | https://github.com/Rich-Harris/is-reference#readme |
+| locate-character | 3.0.0 | MIT | https://gitlab.com/Rich-Harris/locate-character#README |
+| magic-string | 0.30.21 | MIT | https://github.com/Rich-Harris/magic-string |
+| pdfjs-dist | 6.5.438 | Apache-2.0 | https://mozilla.github.io/pdf.js/ |
+| svelte | 5.63.0 | MIT | https://svelte.dev |
+| typescript | 6.0.3 | Apache-2.0 | https://www.typescriptlang.org/ |
+| user-agent-data-types | 0.4.3 | MIT | https://github.com/lukewarlow/user-agent-data-types |
+| zimmerframe | 1.1.5 | MIT | https://github.com/sveltejs/zimmerframe |
+
+Not everything in that tree ends up in the files the browser gets. Vite bundles only
+code that is imported. Actually shipped are:
+
+- **Svelte** (runtime only), MIT
+- **Readium TypeScript toolkit**: `@readium/navigator`, `@readium/shared`,
+  `@readium/navigator-html-injectables`, `@readium/helpers`, `@readium/decorator`,
+  `@readium/guided-navigation`, all BSD-3-Clause, https://github.com/readium/ts-toolkit.
+  `@readium/navigator` contains **Readium CSS** 2.0.5 (`@readium/css`, BSD-3-Clause,
+  https://github.com/readium/css; its copyright header stays in the shipped CSS) and
+  `path-browserify` 1.0.1 (MIT).
+  Code copied into the Readium packages: `text-fragments-polyfill` 6.7.0 (Apache-2.0,
+  Copyright 2020 Google LLC, https://github.com/GoogleChromeLabs/text-fragments-polyfill)
+  in `@readium/helpers`; the anchoring code of the Hypothesis client (BSD-2-Clause,
+  https://github.com/hypothesis/client) and `approx-string-match` (MIT, Copyright (c)
+  2020 Robert Knight, https://github.com/robertknight/approx-string-match-js) in
+  `@readium/navigator-html-injectables`.
+- **css-selector-generator** (MIT, Copyright (c) 2018 Riki Fridrich), used by Readium
+- **pdfjs-dist** (PDF.js), Apache-2.0, https://github.com/mozilla/pdf.js, plus its
+  data files in `pdfjs/`, each shipped with its license file next to it:
+  - `cmaps/`: Adobe CMaps (BSD-3-Clause, Adobe Systems), `cmaps/LICENSE`
+  - `standard_fonts/`: Foxit fonts from PDFium (BSD-3-Clause), `LICENSE_FOXIT`;
+    Liberation fonts (GPL-2.0 with the font exception, Red Hat), `LICENSE_LIBERATION`
+  - `wasm/`: JBIG2 decoder from PDFium (BSD-3-Clause), OpenJPEG (BSD-2-Clause), qcms
+    (MIT), QuickJS (MIT), with the PDF.js wrappers (Apache-2.0, BSD-3-Clause, MIT); one
+    `LICENSE_*` file each
+  - `iccs/`: ICC profile (CC0-1.0), `iccs/LICENSE`
+- **Material Symbols** (icons, Outlined), Apache-2.0,
+  https://github.com/google/material-design-icons. A few icons are embedded as SVG
+  paths in `web/src/lib/ui/Symbol.svelte`; no web font is loaded.
+
+Not shipped: the Svelte compiler and its helpers (`acorn`, `@sveltejs/acorn-typescript`,
+`esrap`, `magic-string`, `zimmerframe`, `locate-character`, `is-reference`, `aria-query`,
+`axobject-query`, `devalue`, `esm-env`, `@jridgewell/*`, `@types/estree`) only run at
+build time. `@napi-rs/canvas` is an optional Node.js-only dependency of PDF.js and is
+not bundled. `@readium/speech` with `i18next` (and `typescript`, an optional peer of
+i18next) is not imported and does not end up in the bundle.
+
+The Readium packages carry this license (copied from `@readium/navigator/LICENSE`;
+`@readium/shared` and the other Readium packages have the same text):
+
+> BSD 3-Clause License
+>
+> Copyright (c) 2022, Readium Foundation
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are met:
+>
+> 1. Redistributions of source code must retain the above copyright notice, this
+>    list of conditions and the following disclaimer.
+>
+> 2. Redistributions in binary form must reproduce the above copyright notice,
+>    this list of conditions and the following disclaimer in the documentation
+>    and/or other materials provided with the distribution.
+>
+> 3. Neither the name of the copyright holder nor the names of its
+>    contributors may be used to endorse or promote products derived from
+>    this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+> AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+> FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+> CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+> OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Svelte (Copyright (c) 2016-2026 Svelte Contributors), css-selector-generator,
+approx-string-match and path-browserify are under the MIT license:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+The server side of the web interface uses jsoup (MIT, listed under the server above) to
+remove scripts and `on…` attributes from EPUB documents before they reach the browser.
+
 ## Apache-2.0 NOTICE files
 
 Section 4(d) of the Apache License 2.0 requires passing on the NOTICE file of a work
-if it has one. We checked the shipped JAR files and the release APK for NOTICE files; the only one
-found is OkHttp's below. Netty's project NOTICE applies as well. Both are reproduced
+if it has one. We checked the shipped JAR files, the release APK and the npm packages of the web
+interface for NOTICE files; the only one found is OkHttp's below (pdfjs-dist and the
+other npm packages have none). Netty's project NOTICE applies as well. Both are reproduced
 here:
 
 **Netty** (from https://github.com/netty/netty/blob/4.1/NOTICE.txt):
@@ -128,6 +266,7 @@ their licenses; see the link above for the full list.
 | --- | --- | --- |
 | [Audiobookshelf](https://github.com/advplyr/audiobookshelf) | GPL-3.0 | Liber talks to a separately running Audiobookshelf over its HTTP API. No Audiobookshelf code is copied into or linked with Liber. |
 | [Open Library](https://openlibrary.org) | Data CC0 | The server queries the public Open Library API for book suggestions (title, author, subjects). The data is CC0. Covers do not come from Open Library; they still come through Shelfmark. |
+| [readium CLI](https://github.com/readium/cli) (Readium go-toolkit), 0.11.0 in nixpkgs | BSD-3-Clause | The server starts `readium serve` as a local child process (127.0.0.1 only, only for `MEDIEN_DIR`) to serve EPUB and PDF files as a Readium Web Publication for the web reader. It is not part of this repository; the Nix package takes it from nixpkgs, outside Nix you install it yourself and set `READIUM` to its path. |
 | [unrar](https://www.rarlab.com/) (RARLAB) | UnRAR license (freeware, not open source: extracting allowed, re-creating the RAR compression algorithm not) | The server calls the external `unrar` program to read CBR (RAR) comics. It is not part of this repository or the APK. The Nix package takes `unrar` from nixpkgs as a runtime dependency (the flake allows exactly this one unfree package); outside Nix you install it yourself or set `UNRAR` to its path. |
 
 ## Test-only, not shipped
@@ -140,3 +279,9 @@ their licenses; see the link above for the full list.
 | kotlinx-coroutines-test | 1.9.0 | Apache-2.0 |
 | Robolectric | 4.14.1 | MIT |
 | AndroidX WorkManager Testing (work-testing) | 2.10.0 | Apache-2.0 |
+| Vitest | 5.1.2 | MIT |
+| @testing-library/svelte | 5.4.2 | MIT |
+| jsdom | 31.3.0 | MIT |
+| svelte-check | 4.8.2 | MIT |
+| TypeScript | 6.0.3 | Apache-2.0 |
+| Vite, @sveltejs/vite-plugin-svelte (build tools) | 8.4.6, 7.4.0 | MIT |

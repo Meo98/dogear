@@ -155,12 +155,19 @@ private fun BerechnungAufgegeben(nochmals: () -> Unit) {
     }
 }
 
+/** Hinweis des Servers, wenn die gewählten Genres gerade nichts Neues liefern (Server: KEINE_NEUEN). */
+internal const val HINWEIS_KEINE_NEUEN = "Zu deinen Genres gibt es gerade keine neuen Vorschläge"
+
+/** Beschriftung des Knopfs in der Hinweiskarte: Genres sind schon gewählt → «anpassen», sonst «wählen». */
+internal fun hinweisKnopf(hinweis: String): String =
+    if (hinweis == HINWEIS_KEINE_NEUEN) "Genres anpassen" else "Genres wählen"
+
 @Composable
 private fun HinweisKarte(text: String, onGenres: () -> Unit) {
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(text, style = MaterialTheme.typography.bodyMedium)
-            Button(onClick = onGenres) { Text("Genres wählen") }
+            Button(onClick = onGenres) { Text(hinweisKnopf(text)) }
         }
     }
 }

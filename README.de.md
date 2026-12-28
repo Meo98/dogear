@@ -20,38 +20,34 @@ und nur mit dem eigenen Server dahinter.
 > übernimmt beim ersten Start eine vorhandene `dogear.db` in `STATE_DIR` als `liber.db` und
 > liest weiterhin `DOGEAR_PORT`, wenn `LIBER_PORT` fehlt.
 
-> **Stand: Teil 5b: Startseite mit Vorschlägen (gebaut; der Test am
-> echten Handy steht noch aus).** Start zeigt «Weiterlesen» und Vorschlagsreihen. Die
-> Vorschläge kommen von Open Library (nach Thema, trending, Deutsch zuerst); liefert
-> das nichts, ist Shelfmark/Hardcover die Ausweichquelle (Wort-Suche, kein echter
-> Genre-Filter). Angefordert wird alles über Shelfmark. Neu ausserdem: Angebote
-> werden nach Titel und Autor geprüft (inkl. übersetzter Titel, Umlautfaltung) und
-> bewertet (deutsch zuerst, Format, plausible Grösse), eine deutsche Zusatzsuche läuft
-> nur bei Bedarf; Buch löschen und «Falsches Buch» (Sperre pro Benutzer; Löschen läuft
-> über die ABS-Berechtigung des eigenen Kontos und gilt für alle Konten); Cover
-> überstehen Neustarts; Unterstrich-Titel sind lesbar; fremde Medien-Controller
-> (Widgets) dürfen abspielen, pausieren und spulen; neues Icon. Teil 5:
-> Offline-Downloads und Sync. Teil 3 brachte Suchen und Anfordern über Shelfmark. Teil 2 brachte Hörbücher (Player mit Kapiteln, Tempo, Schlaftimer). Teil 1 (Server + Lesen am Handy: EPUB,
-> PDF, CBR/CBZ) ist fertig. Anmeldung, Bibliothek, Lesefortschritt und die drei
-> Leseansichten laufen. Eine
-> Web-Oberfläche folgt in einem späteren Teil. Der Debug-Build läuft als
-> «Liber Debug» neben der Release-App.
+> **Stand: Teil 6: Web-Oberfläche (gebaut; die Abnahme im Browser über HTTPS
+> steht noch aus).** Der Server liefert jetzt auch eine Web-Oberfläche aus: die
+> Server-Adresse im Browser öffnen und mit dem Audiobookshelf-Konto anmelden. Sie hat
+> Start mit Vorschlägen, Bibliothek, Suchen und Anfragen, Verlauf, Genres, die
+> Detailseite, Leseansichten für EPUB, PDF und Comics und den Hörbuch-Player, mit
+> denselben Lesepositionen wie die App. Teil 5b brachte die Startseite mit
+> Vorschlägen von Open Library und Shelfmark/Hardcover, Teil 5 Offline-Downloads und
+> Sync, Teil 3 Suchen und Anfordern über Shelfmark, Teil 2 Hörbücher (Player mit
+> Kapiteln, Tempo, Schlaftimer), Teil 1 den Server und das Lesen am Handy (EPUB, PDF,
+> CBR/CBZ). Der Debug-Build läuft als «Liber Debug» neben der Release-App.
 > Entwurf: [Spec](docs/superpowers/specs/2026-12-26-buecherei-design.md), Umsetzung:
 > [Teil 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md),
 > [Teil 2](docs/superpowers/plans/2026-12-27-dogear-teil2-hoerbuch.md),
 > [Teil 3](docs/superpowers/plans/2026-12-27-dogear-teil3-suche-anfordern.md),
 > [Teil 5](docs/superpowers/plans/2026-12-27-dogear-teil5-offline.md),
-> [Teil 5b](docs/superpowers/plans/2026-12-27-dogear-teil5b-startseite.md).
+> [Teil 5b](docs/superpowers/plans/2026-12-27-dogear-teil5b-startseite.md),
+> [Teil 6](docs/superpowers/plans/2026-12-28-liber-teil6-web.md).
 
 ## Aufbau
 
 ```
-  Android-App (Kotlin, Jetpack Compose)
-            |
+  Android-App (Kotlin, Jetpack Compose)     Browser (Web-Oberfläche, Svelte)
+            |                                  |  Sitzungs-Cookie
             |  HTTPS, z. B. über VPN oder Tailnet
-            v
+            v                                  v
   Liber-Server (Kotlin, Ktor)  ---- liest ---->  Bücherordner
-            |                                     (CBR/CBZ-Seiten, gerendert und zwischengespeichert)
+            |        |                            (CBR/CBZ-Seiten, gerendert und zwischengespeichert)
+            |        +-- startet lokal: readium-CLI (EPUB/PDF für den Browser)
             |  HTTP-API
             v
   Audiobookshelf  (Bibliothek, Konten, Lesefortschritt)
@@ -63,16 +59,26 @@ und nur mit dem eigenen Server dahinter.
 - **Comics öffnen sofort.** Der Server öffnet CBR/CBZ-Archive selbst und schickt
   Seite für Seite verkleinert, ein 500-MB-Comic muss also nicht erst ganz aufs Handy.
 - **Die Leseposition stimmt genau.** EPUB und PDF speichern einen Readium-Locator in
-  Audiobookshelf, Comics die Seitenzahl.
+  Audiobookshelf, Comics die Seitenzahl. App und Web teilen sie.
+- **Die Web-Oberfläche kommt vom selben Server.** Der Server liefert die gebaute
+  Svelte-App (`LIBER_WEB_DIR`) und dieselbe API aus. Der Browser meldet sich einmal an;
+  das Audiobookshelf-Token behält der Server, der Browser bekommt nur ein
+  Sitzungs-Cookie.
+- **EPUB und PDF im Browser laufen über Readium.** Der Server startet das
+  [`readium`-CLI](https://github.com/readium/cli) als lokalen Kindprozess (nur auf
+  127.0.0.1, nur für `MEDIEN_DIR`) und reicht dessen Readium Web Publication an die
+  Web-Leseansicht weiter, ohne die Skripte aus dem Buch.
 
 ## Voraussetzungen
 
 - Ein laufender Audiobookshelf-Server (geprüft mit 2.38.0)
 - Ein Linux-Rechner für den Liber-Server mit Lesezugriff auf den Bücherordner, dazu
   `unrar` für CBR-Comics (CBZ geht auch ohne)
-- Android 9 oder neuer für die App
+- Android 9 oder neuer für die App, oder ein aktueller Browser für die Web-Oberfläche
+- Für EPUB und PDF im Browser: das `readium`-CLI (das Nix-Paket bringt es mit)
 - Ein Weg vom Handy zum Server, am besten über HTTPS (die App erlaubt kein
-  unverschlüsseltes HTTP). Ein VPN wie Tailscale mit `tailscale serve` passt gut.
+  unverschlüsseltes HTTP). Ein VPN wie Tailscale mit `tailscale serve` passt gut. Die
+  Web-Oberfläche braucht HTTPS oder `localhost`, weil ihr Sitzungs-Cookie `Secure` ist.
 
 ## Server betreiben
 
@@ -93,6 +99,12 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `CACHE_DIR` | `/var/cache/liber` | Zwischenspeicher für gerenderte Comic-Seiten |
 | `STATE_DIR` | `/var/lib/liber` | Anfragen-Datenbank `liber.db` und Cover-Schlüssel; eine alte `dogear.db` wird beim Start übernommen |
 | `UNRAR` | `unrar` | Pfad zum Programm `unrar` |
+| `LIBER_WEB_DIR` | vom Nix-Paket gesetzt | Ordner mit der gebauten Web-Oberfläche (`index.html`, `assets/`, `pdfjs/`); fehlt er, gibt es keine Web-Oberfläche, die API läuft weiter |
+| `READIUM` | vom Nix-Paket gesetzt | Pfad zum Programm `readium`; fehlt er, lassen sich EPUB und PDF nicht im Browser lesen |
+| `LIBER_ORIGIN` | leer | Zusätzlich erlaubte `Origin`-Werte für die Web-Oberfläche (Komma-Liste, z. B. `https://<server>:8924`), nur nötig, wenn ein Proxy den `Host`-Header umschreibt |
+
+Das Nix-Paket (`nix build .#server`) belegt `LIBER_WEB_DIR` und `READIUM` vor; selbst
+gesetzte Werte gewinnen.
 
 ### Unter NixOS
 
@@ -150,7 +162,8 @@ in {
 ```
 
 Danach per HTTPS erreichbar machen, zum Beispiel mit
-`tailscale serve --bg --https=8924 http://127.0.0.1:8095`.
+`tailscale serve --bg --https=8924 http://127.0.0.1:8095`. Die Web-Oberfläche liegt
+dann unter `https://<server>:8924/`.
 
 ### Ohne Nix
 
@@ -159,6 +172,49 @@ Danach per HTTPS erreichbar machen, zum Beispiel mit
 LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
   CACHE_DIR=$HOME/.cache/liber server/build/install/liber-server/bin/liber-server
 ```
+
+Für die Web-Oberfläche diese zusätzlich bauen (`cd web && npm ci && npm run build`)
+und `LIBER_WEB_DIR=$PWD/web/dist` setzen, dazu `READIUM` auf den Pfad des Programms
+`readium`.
+
+## Web-Oberfläche
+
+Die Server-Adresse im Browser öffnen (`https://<server>:8924/`) und mit dem
+Audiobookshelf-Konto anmelden, wie in der App. Die Web-Oberfläche hat:
+
+- Start mit «Weiterlesen» und Vorschlagsreihen, Bibliothek, Verlauf und Genres
+- ein Suchfeld in der oberen Leiste; Suchergebnisse und Anfragen über Shelfmark
+- die Detailseite mit Fortschritt, «Von vorn», Löschen und «Falsches Buch»
+- Leseansichten für EPUB (scrollend oder geblättert), PDF und Comics sowie den
+  Hörbuch-Player
+- dieselben Lese- und Hörpositionen wie die App, gespeichert in Audiobookshelf
+
+Einschränkungen: EPUB-Bücher mit `#` in einem Dateinamen im Buch lassen sich im
+Browser nicht öffnen (eine Grenze des Readium-Web-Toolkits); die Leseansicht sagt das
+dann, solche Bücher in der App lesen. Offline-Downloads gibt es im Browser nicht.
+
+Sicherheit in Kürze:
+
+- Die Sitzung liegt in einem `HttpOnly`-, `Secure`-, `SameSite=Strict`-Cookie
+  (Präfix `__Host-`). Das Audiobookshelf-Token bleibt auf dem Server; der Browser
+  sieht es nie. API-Anfragen von fremden Origins werden abgelehnt, und Änderungen
+  brauchen einen Zusatz-Header, den fremde Seiten nicht schicken können.
+- Jede Antwort trägt eine strenge Content Security Policy (keine Inline-Skripte).
+  Buchinhalte (EPUB/PDF über Readium) kommen mit `script-src 'none'`; Skripte und
+  `on…`-Attribute in EPUB-Dateien entfernt der Server, Skriptdateien liefert er nie aus.
+
+## Web entwickeln
+
+```bash
+nix develop                 # Node.js 24 und readium
+cd web && npm ci
+npm run dev                 # Vite auf http://localhost:5173, /api geht an 127.0.0.1:8099
+```
+
+Daneben einen lokalen Liber-Server auf Port 8099 laufen lassen (z. B. `LIBER_PORT=8099`
+mit den Befehlen oben; `SHELFMARK_URL=http://127.0.0.1:9` hält ihn von einem echten
+Shelfmark fern). `localhost` gilt als sicher, dort klappt das `Secure`-Cookie.
+`npm test` startet Vitest, `npm run check` svelte-check.
 
 ## App bauen
 
@@ -204,6 +260,7 @@ liber.server=https://dein-server.example:8924
 
 ```bash
 ./gradlew :shared:test :server:test :app:testDebugUnitTest
+cd web && npm test && npm run check     # in nix develop
 ```
 
 ## Datenschutz
@@ -230,7 +287,7 @@ Fehlermeldungen, Ideen und Pull Requests sind willkommen, siehe
 - [Readium](https://readium.org): Auf den Kotlin- und TypeScript-Toolkits und dem
   Locator-Modell bauen die Leseansichten von Liber auf.
 - [Thorium Web](https://github.com/edrlab/thorium-web) ist die Vorlage für die
-  geplante Web-Leseansicht.
+  Web-Leseansicht.
 - Die Bibliotheken in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Lizenz

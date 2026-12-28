@@ -116,6 +116,19 @@ describe('Start', () => {
     expect(location.pathname).toBe('/genres');
   });
 
+  it('hinweisKeineNeuenHeisstGenresAnpassen', async () => {
+    vorschlaege = () =>
+      json(200, { reihen: [], erstellt: 1, hinweis: 'Zu deinen Genres gibt es gerade keine neuen Vorschläge' });
+    render(Start);
+    const text = await screen.findByText('Zu deinen Genres gibt es gerade keine neuen Vorschläge');
+    // Genres sind schon gewählt: der Knopf in der Hinweiskarte lädt zum Anpassen ein, nicht zum Wählen.
+    const karte = text.closest('.hinweis') as HTMLElement;
+    expect(within(karte).getByRole('button', { name: 'Genres anpassen' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Genres wählen' })).toBeNull();
+    await fireEvent.click(within(karte).getByRole('button', { name: 'Genres anpassen' }));
+    expect(route.ziel).toEqual({ seite: 'genres' });
+  });
+
   it('fundKlickOeffnetFundDetail', async () => {
     render(Start);
     const fuerDich = await screen.findByRole('region', { name: 'Für dich' });
