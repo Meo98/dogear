@@ -1,0 +1,148 @@
+package app.liber.server.bibliothek
+
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import javax.imageio.ImageIO
+
+/**
+ * Synthetische Testmedien: eigener Text, Bilder aus [BufferedImage], nichts Urheberrechtliches.
+ * Die Dateien entstehen nur in temporären Ordnern der Tests.
+ */
+object TestMedien {
+
+    /** Woher der Leser das Cover nehmen soll. */
+    enum class CoverArt { EPUB3, EPUB2_META, GUIDE, ERSTES_BILD, KEINS }
+
+    /** Das Cover, das [epub] einbettet (blau, hochkant). */
+    val coverBytes: ByteArray by lazy { pngBytes(60, 90) }
+
+    /** Ein Zierbild, das im Manifest vor dem Cover steht, damit der Fallback «erstes Bild» unterscheidbar bleibt. */
+    val zierBytes: ByteArray by lazy { pngBytes(20, 20, 0xCC6633) }
+
+    /** Ein einfarbiges PNG. */
+    fun pngBytes(breite: Int, hoehe: Int, farbe: Int = 0x3366CC): ByteArray {
+        val bild = BufferedImage(breite, hoehe, BufferedImage.TYPE_INT_RGB)
+        val g = bild.createGraphics()
+        g.color = java.awt.Color(farbe)
+        g.fillRect(0, 0, breite, hoehe)
+        g.dispose()
+        return ByteArrayOutputStream().also { ImageIO.write(bild, "png", it) }.toByteArray()
+    }
+
+    /**
+     * Schreibt ein kleines EPUB nach [ziel]. [reihe] ist (Name, Folge); mit [epub3Reihe] als
+     * EPUB3-`belongs-to-collection`, sonst als `calibre:series`. [beschreibung] wird wie bei
+     * Calibre als escapter Text abgelegt.
+     */
+    fun epub(
+        ziel: Path,
+        titel: String = "Das Leuchtfeuer",
+        autor: String? = "Ada Beispiel",
+        reihe: Pair<String, String>? = null,
+        epub3Reihe: Boolean = true,
+        coverArt: CoverArt = CoverArt.EPUB3,
+        isbn: String? = null,
+        beschreibung: String? = "<p>Ein <b>kurzer</b> Text.</p>",
+    ): Path {
+        val meta = StringBuilder()
+        meta.append("<dc:title>${esc(titel)}</dc:title>\n")
+        if (autor != null) meta.append("<dc:creator opf:role=\"aut\">${esc(autor)}</dc:creator>\n")
+        meta.append("<dc:language>de</dc:language>\n")
+        meta.append("<dc:identifier id=\"uid\">liber-test-${titel.hashCode()}</dc:identifier>\n")
+        if (isbn != null) meta.append("<dc:identifier>urn:isbn:${esc(isbn)}</dc:identifier>\n")
+        if (beschreibung != null) meta.append("<dc:description>${esc(beschreibung)}</dc:description>\n")
+        if (reihe != null) {
+            if (epub3Reihe) {
+                meta.append("<meta property=\"belongs-to-collection\" id=\"r1\">${esc(reihe.first)}</meta>\n")
+                meta.append("<meta refines=\"#r1\" property=\"collection-type\">series</meta>\n")
+                meta.append("<meta refines=\"#r1\" property=\"group-position\">${esc(reihe.second)}</meta>\n")
+            } else {
+                meta.append("<meta name=\"calibre:series\" content=\"${esc(reihe.first)}\"/>\n")
+                meta.append("<meta name=\"calibre:series_index\" content=\"${esc(reihe.second)}\"/>\n")
+            }
+        }
+        if (coverArt == CoverArt.EPUB2_META) meta.append("<meta name=\"cover\" content=\"umschlag\"/>\n")
+
+        val manifest = StringBuilder()
+        manifest.append("<item id=\"kap1\" href=\"text/kapitel1.xhtml\" media-type=\"application/xhtml+xml\"/>\n")
+        val mitBild = coverArt != CoverArt.KEINS
+        if (mitBild && coverArt != CoverArt.ERSTES_BILD) {
+            manifest.append("<item id=\"zier\" href=\"bilder/zier.png\" media-type=\"image/png\"/>\n")
+        }
+        if (mitBild) {
+            val eigenschaft = if (coverArt == CoverArt.EPUB3) " properties=\"cover-image\"" else ""
+            manifest.append("<item id=\"umschlag\" href=\"bilder/umschlag%20vorne.png\" media-type=\"image/png\"$eigenschaft/>\n")
+        }
+        if (coverArt == CoverArt.GUIDE) {
+            manifest.append("<item id=\"umschlagseite\" href=\"text/umschlag.xhtml\" media-type=\"application/xhtml+xml\"/>\n")
+        }
+        val guide = if (coverArt == CoverArt.GUIDE) {
+            "<guide><reference type=\"cover\" title=\"Umschlag\" href=\"text/umschlag.xhtml\"/></guide>"
+        } else {
+            ""
+        }
+
+        val opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+$meta</metadata>
+<manifest>
+$manifest</manifest>
+<spine><itemref idref="kap1"/></spine>
+$guide
+</package>
+"""
+        val container = """<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+<rootfiles><rootfile full-path="OEBPS/inhalt.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>
+"""
+        val kapitel = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Eins</title></head>
+<body><p>Am Ufer stand ein Turm, und nachts brannte dort ein Licht.</p></body></html>
+"""
+        val umschlagSeite = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Umschlag</title></head>
+<body><div><img src="../bilder/umschlag%20vorne.png" alt="Umschlag"/></div></body></html>
+"""
+        val eintraege = buildList {
+            add("META-INF/container.xml" to container.toByteArray())
+            add("OEBPS/inhalt.opf" to opf.toByteArray())
+            add("OEBPS/text/kapitel1.xhtml" to kapitel.toByteArray())
+            if (mitBild) add("OEBPS/bilder/umschlag vorne.png" to coverBytes)
+            if (mitBild && coverArt != CoverArt.ERSTES_BILD) add("OEBPS/bilder/zier.png" to zierBytes)
+            if (coverArt == CoverArt.GUIDE) add("OEBPS/text/umschlag.xhtml" to umschlagSeite.toByteArray())
+        }
+        return zip(ziel, eintraege)
+    }
+
+    /** Schreibt ein EPUB-artiges ZIP: `mimetype` zuerst und unkomprimiert, dann [eintraege]. */
+    fun zip(ziel: Path, eintraege: List<Pair<String, ByteArray>>): Path {
+        Files.createDirectories(ziel.toAbsolutePath().parent)
+        ZipOutputStream(Files.newOutputStream(ziel)).use { zip ->
+            val mime = "application/epub+zip".toByteArray()
+            val eintrag = ZipEntry("mimetype").apply {
+                method = ZipEntry.STORED
+                size = mime.size.toLong()
+                crc = CRC32().also { it.update(mime) }.value
+            }
+            zip.putNextEntry(eintrag)
+            zip.write(mime)
+            zip.closeEntry()
+            for ((name, daten) in eintraege) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(daten)
+                zip.closeEntry()
+            }
+        }
+        return ziel
+    }
+
+    private fun esc(s: String): String =
+        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
