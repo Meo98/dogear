@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { Fortschritt } from '../../lib/api/modelle';
 import pdfLeserQuelle from './PdfLeser.svelte?raw';
 import { cssRegel } from '../../../test/cssRegel';
@@ -13,6 +13,9 @@ const pdf = vi.hoisted(() => ({
   viewer: null as { currentPageNumber: number } | null,
   seiten: 10,
   globalBeimLaden: undefined as unknown,
+  linkOptionen: [] as Record<string, unknown>[],
+  /** Lage der Seite (getBoundingClientRect) für seitenAnteil(); null = leeres div. */
+  seitenLage: null as { top: number; height: number } | null,
 }));
 
 vi.mock('pdfjs-dist', () => ({
@@ -41,6 +44,9 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => {
     EventBus,
     LinkTarget: { NONE: 0, SELF: 1, BLANK: 2 },
     PDFLinkService: class {
+      constructor(o: Record<string, unknown>) {
+        pdf.linkOptionen.push(o);
+      }
       setViewer() {}
       setDocument() {}
     },
@@ -63,7 +69,10 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => {
         this.currentPageNumber = p.pageNumber;
       }
       getPageView() {
-        return { div: document.createElement('div') };
+        const div = document.createElement('div');
+        const lage = pdf.seitenLage;
+        if (lage) div.getBoundingClientRect = () => ({ top: lage.top, height: lage.height }) as DOMRect;
+        return { div };
       }
     },
   };
@@ -90,6 +99,8 @@ beforeEach(() => {
   pdf.viewerOptionen = [];
   pdf.spruenge = [];
   pdf.seiten = 10;
+  pdf.linkOptionen = [];
+  pdf.seitenLage = null;
   fortschritt = () => json(200, stand(KOTLIN_SEITE_7));
   puts = [];
   vi.stubGlobal(
@@ -183,4 +194,40 @@ describe('PdfLeser Leiste', () => {
     // breite Polster von .knopf (1,5rem je Seite).
     expect(cssRegel(pdfLeserQuelle, '.zoom .knopf')['padding']).toBe('0 0.75rem');
   });
+
+  it('linksNachAussenInNeuemTabOhneOpener', async () => {
+    render(PdfLeser, { id: 'p1', titel: 'Die Verwandlung' });
+    await waitFor(() => expect(pdf.linkOptionen).toHaveLength(1));
+    expect(pdf.linkOptionen[0]).toMatchObject({ externalLinkTarget: 2, externalLinkRel: 'noopener noreferrer nofollow' });
+  });
+
+  it('viewerHoertBeimAbbauAuf', async () => {
+    // abortSignal entfernt die Listener des Viewers (Scroll, Resize, Textauswahl) beim Verlassen.
+    const { unmount } = render(PdfLeser, { id: 'p1', titel: 'Die Verwandlung' });
+    await waitFor(() => expect(pdf.viewerOptionen).toHaveLength(1));
+    const signal = pdf.viewerOptionen[0].abortSignal as AbortSignal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal.aborted).toBe(false);
+    unmount();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('driftAufDerStartseiteSchreibtNicht', async () => {
+    // Gemischte Seitengrössen: PDF.js setzt die echten Masse erst nach und nach, die Startseite
+    // rutscht ohne Zutun. Auf derselben Seite zählt das erst nach einer Bedienung als Bewegung.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(PdfLeser, { id: 'p1', titel: 'Die Verwandlung' });
+    await waitFor(() => expect(pdf.spruenge).toHaveLength(1));
+    pdf.viewer!.currentPageNumber = 7;
+    pdf.seitenLage = { top: -400, height: 1000 };
+    pdf.bus!.dispatch('updateviewarea');
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(puts).toEqual([]);
+    await fireEvent.wheel(screen.getByTestId('behaelter'), { deltaY: 100 });
+    pdf.bus!.dispatch('updateviewarea');
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(puts).toHaveLength(1);
+    expect(JSON.parse(JSON.parse(puts[0]).locator).locations.liberSeitenAnteil).toBe(0.4);
+  });
 });
+

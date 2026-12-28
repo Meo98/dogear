@@ -36,6 +36,10 @@
   let ladeAufgabe: PDFDocumentLoadingTask | null = null;
   let viewer: PDFViewer | null = null;
   let bus: EventBus | null = null;
+  /** Beendet die Listener des Viewers (Scroll, Resize, Textauswahl) beim Abbau. */
+  let viewerAbbruch: AbortController | null = null;
+  /** Seit dem Startsprung bedient (Rad, Zeiger, Taste)? Vorher ist ein Rutschen auf der Startseite Layout. */
+  let bedient = false;
   let speicherer: Speicherer | null = null;
   /** Href des gespeicherten Locators; bleibt beim Speichern erhalten. */
   let href: string | null = null;
@@ -106,9 +110,11 @@
       externalLinkRel: 'noopener noreferrer nofollow',
     });
     // Ohne scriptingManager bleibt enableScripting des Viewers false: kein JavaScript aus dem PDF.
+    viewerAbbruch = new AbortController();
     const v = new ansicht.PDFViewer({
       container: behaelter,
       eventBus,
+      abortSignal: viewerAbbruch.signal,
       linkService: links,
       annotationMode: pdfjs.AnnotationMode.ENABLE,
       removePageBorders: false,
@@ -128,6 +134,7 @@
         behaelter.scrollTop += r.top - behaelter.getBoundingClientRect().top + start.seitenAnteil * r.height;
       }
       ruhe = { seite: start.seite, anteil: start.seitenAnteil };
+      bedient = false;
       speicherer = new Speicherer(id, stand.s ? { start: stand.s } : {});
       bereit = true;
     });
@@ -156,7 +163,9 @@
     const n = viewer.currentPageNumber;
     const anteil = seitenAnteil(n);
     if (ruhe) {
-      if (n === ruhe.seite && Math.abs(anteil - ruhe.anteil) < RUHE_ANTEIL) return;
+      // Auf der Startseite: ohne Bedienung ist eine Verschiebung Layout-Drift (gemischte Seitengrössen
+      // werden erst nach und nach gemessen), keine Bewegung. Nicht schreiben.
+      if (n === ruhe.seite && (!bedient || Math.abs(anteil - ruhe.anteil) < RUHE_ANTEIL)) return;
       ruhe = null;
     }
     seite = n;
@@ -170,6 +179,8 @@
     speicherer = null;
     viewer?.setDocument(null as unknown as PDFDocumentProxy);
     viewer = null;
+    viewerAbbruch?.abort();
+    viewerAbbruch = null;
     bus = null;
     const aufgabe = ladeAufgabe;
     ladeAufgabe = null;
@@ -203,6 +214,8 @@
     if (breite && viewer && bus) viewer.currentScaleValue = 'page-width';
   }
 
+  const bedienung = () => (bedient = true);
+
   /** C14: ohne vorherigen Eintrag der App (direkt geöffnete Adresse) zur Detailseite. */
   const zurueck = () => zurueckOder({ seite: 'buch', id });
 </script>
@@ -231,7 +244,17 @@
   {:else}
     <div class="flaeche">
       <!-- PDF.js verlangt einen absolut positionierten Behälter mit dem Viewer darin. -->
-      <div class="behaelter" data-testid="behaelter" bind:this={behaelter} tabindex="-1">
+      <div
+        class="behaelter"
+        data-testid="behaelter"
+        bind:this={behaelter}
+        tabindex="-1"
+        role="presentation"
+        onwheel={bedienung}
+        onpointerdown={bedienung}
+        ontouchstart={bedienung}
+        onkeydown={bedienung}
+      >
         <div class="pdfViewer"></div>
       </div>
     </div>
