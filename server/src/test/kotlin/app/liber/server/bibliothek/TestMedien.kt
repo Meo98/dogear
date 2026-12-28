@@ -223,6 +223,73 @@ $guide
         return ziel
     }
 
+    /** Das Cover, das [audio] mit `mitBild` als `attached_pic` einbettet. */
+    val audioBildBytes: ByteArray by lazy { pngBytes(24, 24, 0x884422) }
+
+    /**
+     * Schreibt eine stille Audiodatei (8 kHz mono) nach [ziel], Format nach Endung (`.mp3`, `.m4b`, …).
+     * [tags] landen als `-metadata k=v` (bei MP4 ohne Bild auch eigene Schlüssel wie `narrator`), [kapitel] als
+     * `FFMETADATA1`-Kapitel (Start in Sekunden, Titel; Ende = nächster Start bzw. [sekunden]).
+     * Mit [mitBild] kommt [audioBildBytes] als `attached_pic` dazu. Läuft `ffmpeg` (aus `FFMPEG`).
+     */
+    fun audio(
+        ziel: Path,
+        sekunden: Double = 2.0,
+        tags: Map<String, String> = emptyMap(),
+        kapitel: List<Pair<Double, String>> = emptyList(),
+        mitBild: Boolean = false,
+    ): Path {
+        val ordner = ziel.toAbsolutePath().parent
+        Files.createDirectories(ordner)
+        val hilfe = Files.createTempDirectory("liber-audio")
+        try {
+            val befehl = mutableListOf(Werkzeuge.ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono")
+            var eingaenge = 1
+            var kapitelEingang = -1
+            if (kapitel.isNotEmpty()) {
+                val text = StringBuilder(";FFMETADATA1\n")
+                kapitel.forEachIndexed { i, (start, titel) ->
+                    val ende = kapitel.getOrNull(i + 1)?.first ?: sekunden
+                    text.append("[CHAPTER]\nTIMEBASE=1/1000\n")
+                    text.append("START=${(start * 1000).toLong()}\nEND=${(ende * 1000).toLong()}\n")
+                    text.append("title=${titel.replace(Regex("([=;#\\\\\n])"), "\\\\$1")}\n")
+                }
+                val datei = hilfe.resolve("kapitel.txt")
+                Files.writeString(datei, text)
+                befehl += listOf("-i", datei.toString())
+                kapitelEingang = eingaenge++
+            }
+            var bildEingang = -1
+            if (mitBild) {
+                val datei = hilfe.resolve("bild.png")
+                Files.write(datei, audioBildBytes)
+                befehl += listOf("-i", datei.toString())
+                bildEingang = eingaenge++
+            }
+            befehl += listOf("-map", "0:a")
+            if (bildEingang >= 0) befehl += listOf("-map", "$bildEingang:v", "-c:v", "copy", "-disposition:v:0", "attached_pic")
+            befehl += if (kapitelEingang >= 0) {
+                listOf("-map_metadata", "$kapitelEingang", "-map_chapters", "$kapitelEingang")
+            } else {
+                listOf("-map_metadata", "-1")
+            }
+            befehl += listOf("-t", sekunden.toString())
+            val endung = ziel.fileName.toString().substringAfterLast('.').lowercase()
+            // Eigene MP4-Schlüssel (narrator, series) nur mit `use_metadata_tags`; dann schreibt der Muxer aber
+            // kein `covr`-Bild mehr, darum bei MP4 mit Bild nur die iTunes-Standardtags.
+            if (endung in setOf("m4a", "m4b", "mp4") && !mitBild) befehl += listOf("-movflags", "use_metadata_tags")
+            for ((k, v) in tags) befehl += listOf("-metadata", "$k=$v")
+            befehl += listOf("--", ziel.toAbsolutePath().toString())
+            val prozess = ProcessBuilder(befehl).redirectErrorStream(true).start()
+            val ausgabe = prozess.inputStream.readAllBytes().toString(Charsets.UTF_8)
+            check(prozess.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) { "ffmpeg hängt" }
+            check(prozess.exitValue() == 0) { "ffmpeg endete mit ${prozess.exitValue()}: $ausgabe" }
+        } finally {
+            hilfe.toFile().deleteRecursively()
+        }
+        return ziel
+    }
+
     private fun esc(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }

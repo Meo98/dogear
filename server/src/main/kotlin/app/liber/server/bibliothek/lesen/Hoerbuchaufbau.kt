@@ -1,0 +1,140 @@
+package app.liber.server.bibliothek.lesen
+
+import app.liber.server.bibliothek.KapitelZeile
+import app.liber.server.bibliothek.Reihe
+import app.liber.server.bibliothek.SpurZeile
+import app.liber.server.bibliothek.scan.GefundeneDatei
+import app.liber.server.comic.NATUERLICHE_REIHENFOLGE
+
+/**
+ * Spuren, Kapitel, Gesamtdauer und Metadaten eines Hörbuchs aus seinen geprobten Audiodateien.
+ * [kapitel] ist leer, wenn nach Ruling 9 nichts gespeichert wird.
+ */
+data class Hoerbuchaufbau(
+    val spuren: List<SpurZeile>,
+    val kapitel: List<KapitelZeile>,
+    val dauer: Double,
+    val meta: Metadaten,
+)
+
+/** Kapitel kürzer als das gelten beim Aneinanderhängen als Rest des Nachbarteils (wie ABS #3361). */
+private const val MIN_KAPITEL_SEKUNDEN = 0.1
+
+/**
+ * Baut ein Hörbuch aus [dateien]:
+ * - Reihenfolge nach Ruling 8 ([spurfolge]); `start` ist die Summe der vorigen Dauern, `idx` ab 0.
+ * - Kapitel nach Ruling 9: eine Datei → ihre eingebetteten Kapitel; mehrere Dateien, die alle
+ *   Kapitel haben → aneinandergehängt mit Offset; sonst keine.
+ * - Metadaten aus den Tags der ersten Spur ([metaAusTags]).
+ */
+fun hoerbuchBauen(dateien: List<Pair<GefundeneDatei, AudioProbe>>): Hoerbuchaufbau {
+    val folge = spurfolge(dateien)
+    val spuren = ArrayList<SpurZeile>(folge.size)
+    var start = 0.0
+    for ((i, paar) in folge.withIndex()) {
+        val (datei, probe) = paar
+        spuren += SpurZeile(i, datei.relPfad, start, probe.dauer, audioMime(datei.relPfad.substringAfterLast('.', "")))
+        start += probe.dauer
+    }
+    return Hoerbuchaufbau(
+        spuren = spuren,
+        kapitel = kapitelBauen(folge.map { it.second }),
+        dauer = start,
+        meta = folge.firstOrNull()?.let { metaAusTags(it.second.tags) } ?: Metadaten(),
+    )
+}
+
+/**
+ * Ruling 8: nach Disc-Tag, dann Track-Tag, sonst natürliche Sortierung des relativen Pfads, nie mtime.
+ * Wie ABS (`runSmartTrackOrder`) zählt der Disc-Tag nur, wenn jede Datei einen hat und die Nummern
+ * lückenlos aufsteigen; der Track-Tag nur, wenn jede Datei einen hat und er (je Disc) eindeutig ist.
+ * Sonst entscheidet allein der Pfad. Gleichstände löst immer der Pfad.
+ */
+internal fun spurfolge(dateien: List<Pair<GefundeneDatei, AudioProbe>>): List<Pair<GefundeneDatei, AudioProbe>> {
+    val pfad = compareBy(NATUERLICHE_REIHENFOLGE) { p: Pair<GefundeneDatei, AudioProbe> -> p.first.relPfad }
+    val probes = dateien.map { it.second }
+
+    val discs = probes.map { it.disc }
+    val mitDisc = discs.all { it != null } && lueckenlos(discs.filterNotNull().distinct().sorted())
+    val discSchluessel: (AudioProbe) -> Int = { if (mitDisc) it.disc!! else 0 }
+
+    val mitTrack = probes.all { it.track != null } &&
+        probes.groupBy(discSchluessel).values.all { gruppe -> gruppe.map { it.track }.toSet().size == gruppe.size }
+
+    var vergleich: Comparator<Pair<GefundeneDatei, AudioProbe>> = compareBy { discSchluessel(it.second) }
+    if (mitTrack) vergleich = vergleich.thenBy { it.second.track!! }
+    return dateien.sortedWith(vergleich.then(pfad))
+}
+
+private fun lueckenlos(nummern: List<Int>): Boolean =
+    nummern.isNotEmpty() && nummern.zipWithNext().all { (a, b) -> b - a <= 1 }
+
+/** Ruling 9; [probes] in Spurfolge. */
+private fun kapitelBauen(probes: List<AudioProbe>): List<KapitelZeile> {
+    if (probes.isEmpty()) return emptyList()
+    if (probes.size == 1) {
+        return probes[0].kapitel.mapIndexed { i, k -> KapitelZeile(i, k.start, k.ende, k.titel) }
+    }
+    if (probes.any { it.kapitel.isEmpty() }) return emptyList()
+    val ergebnis = ArrayList<KapitelZeile>()
+    var offset = 0.0
+    for (p in probes) {
+        for (k in p.kapitel) {
+            if (k.ende - k.start < MIN_KAPITEL_SEKUNDEN) continue
+            ergebnis += KapitelZeile(ergebnis.size, k.start + offset, k.ende + offset, k.titel)
+        }
+        offset += p.dauer
+    }
+    return ergebnis
+}
+
+/**
+ * Buch-Metadaten aus den Tags einer Spur, Rangfolge je Feld wie im Plan (Task 11):
+ * titel `album` vor `title`; autoren `album_artist` vor `artist`; sprecher `narrator` vor `composer`;
+ * Reihe `series` + `series-part`, sonst `mvnm` + `mvin`, sonst `grouping` (`"Name #2; Andere #3"`);
+ * beschreibung `description` vor `comment`; jahr aus `date`/`year`; sprache `language`; genres `genre`.
+ * Die Beschreibung ist roh und wird vor dem Speichern mit `htmlZuText` gewandelt (E4).
+ */
+internal fun metaAusTags(tags: Map<String, String>): Metadaten {
+    val reihen = reiheAusTags(tags)
+    return Metadaten(
+        titel = tag(tags, "album", "talb", "tal") ?: tag(tags, "title", "tit2", "tt2"),
+        untertitel = tag(tags, "subtitle", "tit3", "tt3"),
+        autoren = namen(tag(tags, "album_artist", "albumartist", "album artist", "tpe2") ?: tag(tags, "artist", "tpe1", "tp1")),
+        sprecher = namen(tag(tags, "narrator", "narratedby") ?: tag(tags, "composer", "tcom", "tcm")),
+        reihen = reihen,
+        beschreibungHtml = tag(tags, "description", "desc") ?: tag(tags, "comment", "comm", "com"),
+        isbn = tag(tags, "isbn"),
+        asin = tag(tags, "asin", "audible_asin"),
+        sprache = tag(tags, "language", "lang"),
+        verlag = tag(tags, "publisher", "tpub", "tpb"),
+        jahr = jahr(tag(tags, "date", "tyer", "tye") ?: tag(tags, "year")),
+        genres = genres(tag(tags, "genre", "tcon", "tco")),
+    )
+}
+
+private fun reiheAusTags(tags: Map<String, String>): List<Reihe> {
+    tags["series"]?.let { return listOf(Reihe(it, tags["series-part"]?.takeIf { s -> s.isNotBlank() })) }
+    tags["mvnm"]?.let { return listOf(Reihe(it, tags["mvin"]?.takeIf { s -> s.isNotBlank() })) }
+    val gruppe = tags["grouping"] ?: tags["grp1"] ?: return emptyList()
+    return gruppe.split(';').map { it.trim() }.filter { it.isNotEmpty() }.map { teil ->
+        val treffer = Regex("^(.+?)\\s*#\\s*([^#\\s]+)$").find(teil)
+        if (treffer != null) Reihe(treffer.groupValues[1].trim(), treffer.groupValues[2]) else Reihe(teil, null)
+    }
+}
+
+/** Getrennt an `;`, `/` und ` & `; getrimmt, leere und doppelte weg. */
+private fun namen(wert: String?): List<String> =
+    wert?.split(';', '/')?.flatMap { it.split(" & ") }
+        ?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
+
+/** Wie ABS `parseGenresString`: am ersten vorkommenden Trenner `/` bzw. `;`. */
+private fun genres(wert: String?): List<String> {
+    if (wert.isNullOrBlank()) return emptyList()
+    val trenner = listOf("/", ";").firstOrNull { it in wert } ?: return listOf(wert.trim())
+    return wert.split(trenner).map { it.trim() }.filter { it.isNotEmpty() }
+}
+
+/** `2019-05-01` oder `2019` → `2019`; ohne vierstellige Jahreszahl der Wert selbst. */
+private fun jahr(wert: String?): String? =
+    wert?.let { Regex("\\b(\\d{4})\\b").find(it)?.groupValues?.get(1) ?: it }

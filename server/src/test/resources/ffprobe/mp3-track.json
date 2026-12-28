@@ -1,0 +1,36 @@
+{
+    "streams": [
+        {
+            "index": 0,
+            "codec_name": "mp3",
+            "codec_type": "audio",
+            "sample_rate": "8000",
+            "channels": 1,
+            "duration": "95.250000",
+            "disposition": { "default": 0, "attached_pic": 0 }
+        }
+    ],
+    "chapters": [],
+    "format": {
+        "filename": "07 - Teil.mp3",
+        "nb_streams": 1,
+        "format_name": "mp3",
+        "duration": "95.250000",
+        "size": "95300",
+        "tags": {
+            "Title": "Teil sieben",
+            "ALBUM": "Der Leuchtturm",
+            "artist": "Carla Muster; Dora Probe",
+            "narrator": "  Emil Stimme  ",
+            "composer": "Falsch Komponist",
+            "track": "7/12",
+            "disc": "2/3",
+            "series": "Küstenreihe",
+            "series-part": "4",
+            "language": "de",
+            "year": "2021",
+            "genre": "Krimi",
+            "empty": "   "
+        }
+    }
+}

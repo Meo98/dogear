@@ -1,0 +1,20 @@
+{
+    "streams": [
+        {
+            "index": 0,
+            "codec_name": "flac",
+            "codec_type": "audio",
+            "sample_rate": "44100",
+            "channels": 2,
+            "duration": "12.000000",
+            "disposition": { "default": 0, "attached_pic": 0 }
+        }
+    ],
+    "format": {
+        "filename": "aufnahme.flac",
+        "nb_streams": 1,
+        "format_name": "flac",
+        "duration": "12.000000",
+        "size": "500000"
+    }
+}

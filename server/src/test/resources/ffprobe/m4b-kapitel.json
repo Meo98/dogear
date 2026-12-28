@@ -1,0 +1,49 @@
+{
+    "streams": [
+        {
+            "index": 0,
+            "codec_name": "aac",
+            "codec_type": "audio",
+            "sample_rate": "22050",
+            "channels": 1,
+            "duration": "3600.500000",
+            "disposition": { "default": 1, "attached_pic": 0 },
+            "tags": { "language": "deu", "handler_name": "SoundHandler" }
+        },
+        {
+            "index": 1,
+            "codec_name": "mjpeg",
+            "codec_type": "video",
+            "width": 300,
+            "height": 300,
+            "disposition": { "default": 0, "attached_pic": 1 }
+        }
+    ],
+    "chapters": [
+        { "id": 0, "time_base": "1/1000", "start": 0, "start_time": "0.000000", "end": 1200000, "end_time": "1200.000000", "tags": { "title": "Erstes Kapitel" } },
+        { "id": 1, "time_base": "1/1000", "start": 1200000, "start_time": "1200.000000", "end": 2400000, "end_time": "2400.000000", "tags": { "title": "Zweites Kapitel" } },
+        { "id": 2, "time_base": "1/1000", "start": 2400000, "start_time": "2400.000000", "end": 3600500, "end_time": "3600.500000", "tags": { "title": "Drittes Kapitel" } }
+    ],
+    "format": {
+        "filename": "buch.m4b",
+        "nb_streams": 2,
+        "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+        "duration": "3600.500000",
+        "size": "1234567",
+        "tags": {
+            "major_brand": "M4A ",
+            "title": "Erstes Kapitel",
+            "album": "Die Gezeitenuhr",
+            "artist": "Ada Beispiel",
+            "album_artist": "Ada Beispiel & Bert Probe",
+            "composer": "Nora Sprecherin",
+            "genre": "Abenteuer/Jugendbuch",
+            "date": "2019-05-01",
+            "comment": "Ein Kommentar.",
+            "description": "<p>Eine erfundene Geschichte.</p>",
+            "mvnm": "Uhrwerk-Reihe",
+            "mvin": "2",
+            "track": "1/1"
+        }
+    }
+}
