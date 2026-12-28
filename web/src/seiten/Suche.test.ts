@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import Suche from './Suche.svelte';
 import { gehe, route } from '../lib/router';
+import { neuSuchen } from '../suche/suchlauf.svelte';
 import { anforderer } from '../suche/anforderer.svelte';
 import type { Fund, Suchergebnis } from '../lib/api/modelle';
 
@@ -38,7 +39,7 @@ const ergebnis = (e: Partial<Suchergebnis> = {}): Suchergebnis => ({
   ...e,
 });
 
-let suche: () => Response;
+let suche: (init: RequestInit) => Response | Promise<Response>;
 let aufrufe: { pfad: string; methode: string }[];
 
 beforeEach(() => {
@@ -49,7 +50,7 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (pfad: string, init: RequestInit = {}) => {
       aufrufe.push({ pfad, methode: init.method ?? 'GET' });
-      if (pfad.startsWith('/api/suche?')) return suche();
+      if (pfad.startsWith('/api/suche?')) return suche(init);
       // Nur Mock-Antworten; nie ein echter Server.
       return json(200, []);
     }),
@@ -105,19 +106,43 @@ describe('Suche', () => {
     expect(aufrufe.filter((a) => a.pfad.startsWith('/api/suche'))).toEqual([
       { pfad: '/api/suche?q=Der%20Proce%C3%9F', methode: 'GET' },
     ]);
-    expect((screen.getByRole('searchbox', { name: 'Titel, Autor oder Reihe' }) as HTMLInputElement).value).toBe(
-      'Der Proceß',
-    );
   });
 
-  it('eingabeSetztQInUrl', async () => {
-    gehe({ seite: 'suche' }, undefined, true);
+  it('keinEigenesSuchfeld', async () => {
+    // C12: gesucht wird nur im Feld der oberen Leiste (Rahmen); die Seite zeigt die Ergebnisse.
+    gehe({ seite: 'suche', q: 'Kafka' }, undefined, true);
     render(Suche);
-    const feld = screen.getByRole('searchbox', { name: 'Titel, Autor oder Reihe' });
-    await fireEvent.input(feld, { target: { value: 'Kafka' } });
-    await fireEvent.keyDown(feld, { key: 'Enter' });
-    expect(route.ziel).toEqual({ seite: 'suche', q: 'Kafka' });
-    await vi.waitFor(() => expect(aufrufe.some((a) => a.pfad === '/api/suche?q=Kafka')).toBe(true));
+    await screen.findByRole('heading', { name: 'Aus deinen Quellen' });
+    expect(screen.queryByRole('searchbox')).toBeNull();
+  });
+
+  it('neuSuchenBeiGleichemText', async () => {
+    gehe({ seite: 'suche', q: 'Kafka' }, undefined, true);
+    render(Suche);
+    await screen.findByRole('heading', { name: 'Aus deinen Quellen' });
+    neuSuchen();
+    await vi.waitFor(() => expect(aufrufe.filter((a) => a.pfad === '/api/suche?q=Kafka')).toHaveLength(2));
+  });
+
+  it('alteSucheWirdAbgebrochen', async () => {
+    const signale: AbortSignal[] = [];
+    // Antwortet nie; endet erst mit dem Abbruch (wie fetch).
+    suche = (init) =>
+      new Promise<Response>((_, nein) => {
+        signale.push(init.signal!);
+        init.signal!.addEventListener('abort', () => nein(new DOMException('abgebrochen', 'AbortError')));
+      });
+    gehe({ seite: 'suche', q: 'Kafka' }, undefined, true);
+    const { unmount } = render(Suche);
+    await vi.waitFor(() => expect(signale).toHaveLength(1));
+    gehe({ seite: 'suche', q: 'Kafkas' }, undefined, true);
+    await vi.waitFor(() => expect(signale).toHaveLength(2));
+    expect(signale[0].aborted).toBe(true);
+    expect(signale[1].aborted).toBe(false);
+    // Abgebrochen zeigt keinen Fehler.
+    expect(screen.queryByRole('button', { name: 'Nochmals' })).toBeNull();
+    unmount();
+    expect(signale[1].aborted).toBe(true);
   });
 
   it('fehlerZeigtNochmals', async () => {

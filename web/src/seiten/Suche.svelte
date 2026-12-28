@@ -1,87 +1,55 @@
 <script lang="ts">
-  // Suche wie SucheScreen.kt/SucheViewModel.kt: Feld «Titel, Autor oder Reihe», darunter die eigene
-  // Bibliothek und die Funde aus den Quellen. Der Suchtext steht als ?q= in der URL (Zurück, Neuladen, Links).
+  // Suche wie SucheScreen.kt/SucheViewModel.kt: die eigene Bibliothek und die Funde aus den Quellen.
+  // Gesucht wird im Feld der oberen Leiste (Rahmen, C12); der Suchtext steht als ?q= in der URL
+  // (Zurück, Neuladen, Links). Enter mit demselben Text lädt über `suchlauf` neu.
   import { untrack } from 'svelte';
   import Kachel from '../lib/ui/Kachel.svelte';
   import Laden from '../lib/ui/Laden.svelte';
   import Reihe from '../lib/ui/Reihe.svelte';
   import FundZeile from '../suche/FundZeile.svelte';
+  import { suchlauf } from '../suche/suchlauf.svelte';
   import { api } from '../lib/api/api';
   import type { Suchergebnis } from '../lib/api/modelle';
-  import { gehe, route } from '../lib/router';
-
-  /** So lange muss die Eingabe ruhen, bevor gesucht wird (wie `entprellung` in der App). */
-  const ENTPRELLUNG_MS = 400;
+  import { route } from '../lib/router';
 
   type Zustand = { art: 'laedt' } | { art: 'fehler'; text: string } | { art: 'fertig'; e: Suchergebnis };
 
   const q = $derived(route.ziel.seite === 'suche' ? (route.ziel.q ?? '') : '');
 
-  let text = $state('');
   /** null = noch nichts gesucht (leeres Feld). */
   let zustand = $state<Zustand | null>(null);
-  let auftrag = 0;
-  let uhr: ReturnType<typeof setTimeout> | undefined;
+  /** Abbruch der laufenden Suche: eine überholte Antwort schreibt nie mehr in die Seite. */
+  let laufend: AbortController | null = null;
 
   async function suchen(t: string) {
-    const nr = ++auftrag;
+    laufend?.abort();
+    laufend = null;
     if (!t) {
       zustand = null;
       return;
     }
+    const abbruch = new AbortController();
+    laufend = abbruch;
     zustand = { art: 'laedt' };
     try {
-      const e = await api.suche(t);
-      if (nr === auftrag) zustand = { art: 'fertig', e };
+      const e = await api.suche(t, abbruch.signal);
+      if (!abbruch.signal.aborted) zustand = { art: 'fertig', e };
     } catch (e) {
-      if (nr === auftrag) zustand = { art: 'fehler', text: e instanceof Error ? e.message : 'Suche fehlgeschlagen' };
+      if (!abbruch.signal.aborted) zustand = { art: 'fehler', text: e instanceof Error ? e.message : 'Suche fehlgeschlagen' };
     }
   }
 
-  // Die URL bestimmt die Suche: neues q → Feld nachführen und suchen.
+  // Die URL bestimmt die Suche: neues q (oder «neu suchen») → suchen.
   $effect(() => {
     const t = q;
-    // Nur q ist Abhängigkeit; das Feld selbst löst keine Suche aus (das macht die Entprellung).
-    untrack(() => {
-      if (text.trim() !== t) text = t;
-      void suchen(t);
-    });
+    void suchlauf.nr;
+    untrack(() => void suchen(t));
   });
 
-  $effect(() => () => clearTimeout(uhr));
-
-  /** Suchtext in die URL (replace: Zurück führt nicht durch jeden Tastendruck). */
-  function uebernehmen() {
-    clearTimeout(uhr);
-    const t = text.trim();
-    if (t === q) return;
-    gehe(t ? { seite: 'suche', q: t } : { seite: 'suche' }, undefined, true);
-  }
-
-  function eingabe() {
-    clearTimeout(uhr);
-    uhr = setTimeout(uebernehmen, ENTPRELLUNG_MS);
-  }
-
-  function taste(e: KeyboardEvent) {
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
-    uebernehmen();
-  }
+  $effect(() => () => laufend?.abort());
 </script>
 
 <div class="suche">
-  <input
-    class="feld"
-    type="search"
-    aria-label="Titel, Autor oder Reihe"
-    placeholder="Titel, Autor oder Reihe"
-    enterkeyhint="search"
-    bind:value={text}
-    oninput={eingabe}
-    onkeydown={taste}
-  />
-
   {#if zustand?.art === 'laedt'}
     <Laden />
   {:else if zustand?.art === 'fehler'}
@@ -117,20 +85,6 @@
     gap: 1rem;
     max-width: 60rem;
     margin: 0 auto;
-  }
-  .feld {
-    width: 100%;
-    height: 3.5rem;
-    padding: 0 1rem;
-    border: 1px solid var(--outline);
-    border-radius: 0.25rem;
-    background: transparent;
-    color: var(--on-surface);
-    font: inherit;
-  }
-  .feld:focus-visible {
-    outline: 2px solid var(--primary);
-    outline-offset: -1px;
   }
   .kachel-ort {
     flex: 0 0 110px;

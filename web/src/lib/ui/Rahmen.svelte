@@ -1,11 +1,12 @@
 <script lang="ts">
   // Seitenrahmen: Leiste oben mit Suche, Navigation unten (schmal) bzw. links (ab 840 px).
   // Leser, Player und Anmeldung laufen ohne Rahmen im Vollbild.
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import Navigation from './Navigation.svelte';
   import Verweis from '../Verweis.svelte';
   import { gehe, type Ziel } from '../router';
+  import { neuSuchen } from '../../suche/suchlauf.svelte';
 
   // `unten`: Mini-Player, schmal über der Navigation, breit unten im Inhalt neben der Rail.
   let { ziel, kinder, konto, unten }: { ziel: Ziel; kinder: Snippet; konto?: Snippet; unten?: Snippet } = $props();
@@ -15,17 +16,49 @@
     ziel.seite === 'lesen' || ziel.seite === 'hoeren' || ziel.seite === 'anmelden',
   );
 
+  /** So lange muss die Eingabe auf der Suchseite ruhen, bevor gesucht wird (wie `entprellung` der App). */
+  const ENTPRELLUNG_MS = 400;
+
+  // Das einzige Suchfeld (C12); die Suchseite zeigt nur die Ergebnisse.
   let suchtext = $state('');
-  // Auf der Suchseite zeigt das Feld den aktuellen Suchtext.
+  let feld: HTMLInputElement | undefined = $state();
+  let uhr: ReturnType<typeof setTimeout> | undefined;
+  const aufSuche = $derived(ziel.seite === 'suche');
+
+  // Auf der Suchseite zeigt das Feld den aktuellen Suchtext (Leerzeichen beim Tippen bleiben stehen).
+  // Ohne Suchtext bekommt es den Fokus, z. B. nach «Suchen» in der Navigation.
   $effect(() => {
-    if (ziel.seite === 'suche') suchtext = ziel.q ?? '';
+    if (ziel.seite !== 'suche') return;
+    const t = ziel.q ?? '';
+    untrack(() => {
+      if (suchtext.trim() !== t) suchtext = t;
+      if (!t) feld?.focus();
+    });
   });
+
+  $effect(() => () => clearTimeout(uhr));
+
+  /** Suchtext übernehmen. Auf der Suchseite ersetzend (Zurück führt nicht durch jede Eingabe). */
+  function uebernehmen(neuLaden: boolean) {
+    clearTimeout(uhr);
+    const q = suchtext.trim();
+    if (aufSuche && q === (ziel.seite === 'suche' ? (ziel.q ?? '') : '')) {
+      if (neuLaden && q) neuSuchen();
+      return;
+    }
+    gehe(q ? { seite: 'suche', q } : { seite: 'suche' }, undefined, aufSuche);
+  }
+
+  function eingabe() {
+    clearTimeout(uhr);
+    // Nur auf der Suchseite sucht das Feld schon beim Tippen; anderswo erst mit Enter.
+    if (aufSuche) uhr = setTimeout(() => aufSuche && uebernehmen(false), ENTPRELLUNG_MS);
+  }
 
   function taste(e: KeyboardEvent) {
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    const q = suchtext.trim();
-    gehe(q ? { seite: 'suche', q } : { seite: 'suche' });
+    uebernehmen(true);
   }
 </script>
 
@@ -44,6 +77,8 @@
         placeholder="Bücher und Hörbücher suchen"
         enterkeyhint="search"
         bind:value={suchtext}
+        bind:this={feld}
+        oninput={eingabe}
         onkeydown={taste}
       />
       {#if konto}

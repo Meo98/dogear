@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
 import Rahmen from './Rahmen.svelte';
-import { route, type Ziel } from '../router';
+import { gehe, route, type Ziel } from '../router';
+import { suchlauf } from '../../suche/suchlauf.svelte';
 import rahmenQuelle from './Rahmen.svelte?raw';
 import { cssRegel } from '../../../test/cssRegel';
 
@@ -29,6 +30,7 @@ describe('Rahmen', () => {
   beforeEach(() => history.replaceState(null, '', '/'));
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -85,5 +87,63 @@ describe('Rahmen', () => {
     expect(regel['flex']).toBe('1');
     expect(regel['width']).toBe('0');
     expect(regel['min-width']).toBe('0');
+  });
+
+  it('suchseiteZeigtSuchtext', () => {
+    bildschirm(false);
+    zeige({ seite: 'suche', q: 'Der Proceß' });
+    expect((screen.getByRole('searchbox', { name: 'Suchen' }) as HTMLInputElement).value).toBe('Der Proceß');
+  });
+
+  it('leereSuchseiteFokussiertFeld', () => {
+    bildschirm(false);
+    zeige({ seite: 'suche' });
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Suchen' }));
+  });
+
+  it('enterGleicherTextSuchtNeu', async () => {
+    bildschirm(false);
+    gehe({ seite: 'suche', q: 'Kafka' }, undefined, true);
+    zeige({ seite: 'suche', q: 'Kafka' });
+    const laenge = history.length;
+    const vorher = suchlauf.nr;
+    await fireEvent.keyDown(screen.getByRole('searchbox', { name: 'Suchen' }), { key: 'Enter' });
+    expect(suchlauf.nr).toBe(vorher + 1);
+    expect(history.length).toBe(laenge);
+  });
+
+  it('aufSuchseiteErsetztEnter', async () => {
+    bildschirm(false);
+    gehe({ seite: 'suche', q: 'Kafka' }, undefined, true);
+    zeige({ seite: 'suche', q: 'Kafka' });
+    const laenge = history.length;
+    const feld = screen.getByRole('searchbox', { name: 'Suchen' });
+    await fireEvent.input(feld, { target: { value: 'Mann' } });
+    await fireEvent.keyDown(feld, { key: 'Enter' });
+    expect(route.ziel).toEqual({ seite: 'suche', q: 'Mann' });
+    // Zurück führt nicht durch jede Suche.
+    expect(history.length).toBe(laenge);
+  });
+
+  it('aufSuchseiteSuchtNachDerPause', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    bildschirm(false);
+    gehe({ seite: 'suche' }, undefined, true);
+    zeige({ seite: 'suche' });
+    await fireEvent.input(screen.getByRole('searchbox', { name: 'Suchen' }), { target: { value: 'Kafka' } });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(route.ziel).toEqual({ seite: 'suche' });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(route.ziel).toEqual({ seite: 'suche', q: 'Kafka' });
+  });
+
+  it('ausserhalbDerSucheKeineEntprellung', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    bildschirm(false);
+    gehe({ seite: 'start' }, undefined, true);
+    zeige({ seite: 'start' });
+    await fireEvent.input(screen.getByRole('searchbox', { name: 'Suchen' }), { target: { value: 'Kafka' } });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(route.ziel).toEqual({ seite: 'start' });
   });
 });

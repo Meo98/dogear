@@ -169,7 +169,8 @@ export const api = {
 
   hoerbuch: (id: string) => holen<HoerbuchInhalt>(`/api/buch/${s(id)}/hoerbuch`),
 
-  suche: (text: string) => holen<Suchergebnis>(`/api/suche?q=${s(text)}`),
+  /** `signal`: eine überholte Suche abbrechen (neuer Text, Seite verlassen). */
+  suche: (text: string, signal?: AbortSignal) => holen<Suchergebnis>(`/api/suche?q=${s(text)}`, { signal }),
 
   /** Release-Suche über Indexer: dauert teils über eine Minute, daher das lange Zeitlimit. */
   angebote: (quelleId: string, art: Art, signal?: AbortSignal) =>
