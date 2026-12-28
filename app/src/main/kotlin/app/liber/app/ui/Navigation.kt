@@ -241,7 +241,8 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
                 }, onHoeren = { d -> hoeren(d.kurz.id) }, hoerZustand = hoerZustand, onWiedergabeStoppen = wiedergabe::stoppenUndSichern,
                     onGeloescht = { listenNeu = true; detailId = null },
                     onBuch = { listenNeu = true; detailId = it },
-                    onBearbeiten = { bearbeitenId = buch })
+                    onBearbeiten = { bearbeitenId = buch },
+                    onGeaendert = { listenNeu = true })
             }
         }
         return
@@ -304,7 +305,10 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
             val vvm: VerwaltungViewModel = viewModel(factory = VerwaltungViewModel.Fabrik(api))
             // Ein 403 heisst: ABS hat ein Recht entzogen; neu geladene Rechte blenden die Knöpfe aus.
             LaunchedEffect(vvm) { vvm.rechteVeraltet.collect { rechteVm.laden() } }
-            VerwaltungScreen(vvm, rechte, api, onZurueck = { verwaltungOffen = false }, onBuch = { detailId = it })
+            VerwaltungScreen(
+                vvm, rechte, api, onZurueck = { verwaltungOffen = false }, onBuch = { detailId = it },
+                onRechteVeraltet = rechteVm::laden,
+            )
         }
         return
     }

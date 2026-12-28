@@ -31,7 +31,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import app.liber.app.daten.ApiFehler
 import app.liber.app.ui.coverCacheLeeren
+import app.liber.app.verwaltung.AbgleichBlatt
 import app.liber.app.verwaltung.absOeffnen
+import app.liber.app.verwaltung.rememberAbgleichStarter
+import app.liber.shared.TrefferFeld
 import app.liber.app.verwaltung.absZiel
 import app.liber.app.verwaltung.coverVorbereiten
 import androidx.compose.runtime.LaunchedEffect
@@ -96,6 +99,8 @@ fun DetailScreen(
     onBuch: (String) -> Unit,
     /** «Bearbeiten»: öffnet das Formular als Vollbild über dem Detail. */
     onBearbeiten: () -> Unit,
+    /** Metadaten übernommen: Titel und Autoren können sich geändert haben, die Listen neu laden. */
+    onGeaendert: () -> Unit,
 ) {
     // Zurück vom Leser: Fortschritt und Beschriftung «Weiterlesen» aktualisieren.
     LifecycleResumeEffect(Unit) { vm.aktualisieren(); onPauseOrDispose {} }
@@ -140,6 +145,8 @@ fun DetailScreen(
         }
         bildVersion = coverVersion
     }
+    // «Metadaten abgleichen»: erst den frischen Stand holen, dann das Blatt öffnen (wie im Web).
+    val abgleich = rememberAbgleichStarter(api, onFehler = { m -> vm.meldungZeigen(m) }, onRechteVeraltet = vm::rechteNeuLaden)
     // Die Bildauswahl des Systems liefert auch HEIC oder grosse Fotos; coverVorbereiten wandelt sie um.
     val coverWahl = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.coverHochladen { coverVorbereiten(kontext, uri) }
@@ -158,6 +165,7 @@ fun DetailScreen(
                         BuchMenue(
                             BuchMenuePunkte(
                                 bearbeiten = rechte.aendern,
+                                abgleichen = rechte.aendern,
                                 cover = rechte.aendern && rechte.hochladen && !rechte.coverImBuchordner,
                                 abs = ziel != null,
                                 loeschen = rechte.loeschen,
@@ -166,6 +174,7 @@ fun DetailScreen(
                             gesperrt = loescht,
                             coverGesperrt = laedtHoch,
                             onBearbeiten = onBearbeiten,
+                            onAbgleichen = { abgleich.starten(buch.kurz) },
                             onCover = { coverWahl.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             onAbs = { if (ziel != null) absOeffnen(kontext, ziel) },
                             onLoeschen = vm::loeschenFragen,
@@ -192,28 +201,44 @@ fun DetailScreen(
         }, onAbbrechen = vm::frageAbbrechen)
     }
     blatt?.let { AngeboteBlatt(it, a) }
+    abgleich.offen?.let { start ->
+        AbgleichBlatt(
+            start,
+            api,
+            rechte,
+            onSchliessen = abgleich::schliessen,
+            onFertig = { felder ->
+                abgleich.schliessen()
+                vm.abgeglichen(cover = TrefferFeld.COVER in felder)
+                onGeaendert()
+            },
+            onRechteVeraltet = vm::rechteNeuLaden,
+        )
+    }
     vorhanden?.let { VorhandenDialog(it, onBuch, a) }
 }
 
 /** Welche Punkte das Überlauf-Menü zeigt; nach den Verwaltungsrechten wie im Web. */
 private data class BuchMenuePunkte(
     val bearbeiten: Boolean,
+    val abgleichen: Boolean,
     val cover: Boolean,
     val abs: Boolean,
     val loeschen: Boolean,
     /** «Falsches Buch» nur, wenn es über Liber angefordert wurde. */
     val falsch: Boolean,
 ) {
-    val irgendeiner get() = bearbeiten || cover || abs || loeschen || falsch
+    val irgendeiner get() = bearbeiten || abgleichen || cover || abs || loeschen || falsch
 }
 
-/** Überlauf-Menü: Bearbeiten, Cover ändern, In Audiobookshelf öffnen, Aus Bibliothek löschen, Falsches Buch. */
+/** Überlauf-Menü: Bearbeiten, Metadaten abgleichen, Cover ändern, In Audiobookshelf öffnen, Aus Bibliothek löschen, Falsches Buch. */
 @Composable
 private fun BuchMenue(
     punkte: BuchMenuePunkte,
     gesperrt: Boolean,
     coverGesperrt: Boolean,
     onBearbeiten: () -> Unit,
+    onAbgleichen: () -> Unit,
     onCover: () -> Unit,
     onAbs: () -> Unit,
     onLoeschen: () -> Unit,
@@ -228,6 +253,9 @@ private fun BuchMenue(
         DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
             if (punkte.bearbeiten) {
                 DropdownMenuItem(text = { Text("Bearbeiten") }, onClick = { offen = false; onBearbeiten() })
+            }
+            if (punkte.abgleichen) {
+                DropdownMenuItem(text = { Text("Metadaten abgleichen") }, onClick = { offen = false; onAbgleichen() })
             }
             if (punkte.cover) {
                 DropdownMenuItem(

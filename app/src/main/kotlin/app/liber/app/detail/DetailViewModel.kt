@@ -19,6 +19,7 @@ import app.liber.shared.VerwaltungsRechte
 import app.liber.app.verwaltung.COVER_FALSCHER_TYP
 import app.liber.app.verwaltung.COVER_ZU_GROSS
 import app.liber.app.verwaltung.CoverFehler
+import app.liber.app.verwaltung.UEBERNOMMEN
 import app.liber.app.verwaltung.aktionsFehlerText
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -83,6 +84,9 @@ class DetailViewModel(
     val meldung: StateFlow<String?> = _meldung.asStateFlow()
 
     fun meldungGezeigt() { _meldung.value = null }
+
+    /** Meldung von ausserhalb (z. B. Abgleich-Start gescheitert) als Snackbar. */
+    fun meldungZeigen(text: String) { _meldung.value = text }
 
     /** Anfordern einer anderen Version nach «Falsches Buch» (Blatt «Andere Version»). */
     val anforderer = Anforderer(api, viewModelScope)
@@ -242,6 +246,16 @@ class DetailViewModel(
         }
         return aktionsFehlerText(e, "Cover konnte nicht hochgeladen werden") { _rechteVeraltet.tryEmit(Unit) }
     }
+
+    /** Metadaten abgeglichen: still neu laden, nach einem neuen Cover auch das Bild (über [coverVersion]). */
+    fun abgeglichen(cover: Boolean) {
+        if (cover) _coverVersion.value++
+        _meldung.value = UEBERNOMMEN
+        aktualisieren()
+    }
+
+    /** Ein Fehler ausserhalb dieses ViewModels (z. B. 403 beim Abgleich): die Rechte neu laden. */
+    fun rechteNeuLaden() { _rechteVeraltet.tryEmit(Unit) }
 
     /** «Von vorn beginnen»: setzt den Fortschritt ausdrücklich auf Anfang zurück. */
     fun vonVorn(istHoerbuch: Boolean, vorher: suspend () -> Unit = {}): Job = viewModelScope.launch {

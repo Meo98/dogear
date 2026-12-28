@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -43,7 +44,9 @@ import app.liber.app.ui.Cover
 import app.liber.app.ui.FehlerAnzeige
 import app.liber.app.ui.LadeAnzeige
 import app.liber.app.ui.Laden
+import app.liber.shared.BuchKurz
 import app.liber.shared.EntfernGrund
+import kotlinx.coroutines.launch
 import app.liber.shared.VerwaltungUebersicht
 import app.liber.shared.VerwaltungsEintrag
 import app.liber.shared.VerwaltungsRechte
@@ -64,6 +67,8 @@ fun VerwaltungScreen(
     api: ServerApi,
     onZurueck: () -> Unit,
     onBuch: (String) -> Unit,
+    /** Ein 403 beim Abgleich: ABS hat ein Recht entzogen, die Rechte neu laden. */
+    onRechteVeraltet: () -> Unit,
 ) {
     val zustand by vm.zustand.collectAsStateWithLifecycle()
     val meldung by vm.meldung.collectAsStateWithLifecycle()
@@ -76,6 +81,13 @@ fun VerwaltungScreen(
         snackbar.showSnackbar(m)
         vm.meldungGezeigt()
     }
+    val scope = rememberCoroutineScope()
+    // «Abgleichen» bei Titeln aus Dateinamen: erst den frischen Stand holen, dann das Blatt (wie im Web).
+    val abgleich = rememberAbgleichStarter(
+        api,
+        onFehler = { m -> scope.launch { snackbar.showSnackbar(m) } },
+        onRechteVeraltet = onRechteVeraltet,
+    )
     val kontext = LocalContext.current
     val absLink = absZiel(rechte.absWebUrl, null)
     Scaffold(
@@ -113,7 +125,7 @@ fun VerwaltungScreen(
                 when (val z = zustand) {
                     Laden.Laeuft -> LadeAnzeige()
                     is Laden.Fehler -> FehlerAnzeige(z.text, nochmals = vm::nochmals)
-                    is Laden.Fertig -> Listen(z.wert, rechte, api, onBuch, onEntfernen = vm::entfernenFragen)
+                    is Laden.Fertig -> Listen(z.wert, rechte, api, onBuch, onEntfernen = vm::entfernenFragen, onAbgleichen = abgleich::starten)
                 }
             }
         }
@@ -121,6 +133,21 @@ fun VerwaltungScreen(
     val f = frage
     if (f != null) {
         EntfernenDialog(f.first.buch.titel, laeuft = entfernt, onBestaetigt = vm::bestaetigen, onAbbrechen = vm::abbrechen)
+    }
+    abgleich.offen?.let { start ->
+        AbgleichBlatt(
+            start,
+            api,
+            rechte,
+            onSchliessen = abgleich::schliessen,
+            onFertig = {
+                abgleich.schliessen()
+                scope.launch { snackbar.showSnackbar(UEBERNOMMEN) }
+                // Der Titel sieht jetzt wohl gut aus: Liste neu laden.
+                vm.nochmals()
+            },
+            onRechteVeraltet = onRechteVeraltet,
+        )
     }
 }
 
@@ -131,6 +158,7 @@ private fun Listen(
     api: ServerApi,
     onBuch: (String) -> Unit,
     onEntfernen: (VerwaltungsEintrag, EntfernGrund) -> Unit,
+    onAbgleichen: (BuchKurz) -> Unit,
 ) {
     val zeigtEntfernbare = rechte.admin || rechte.loeschen
     val zeigtDateinamen = rechte.admin || rechte.aendern
@@ -159,8 +187,9 @@ private fun Listen(
             if (u.dateinamenTitel.isEmpty()) {
                 leer("Alle Titel sehen gut aus")
             } else {
-                // «Abgleichen» folgt mit dem Abgleich-Blatt (Task 15); bis dahin ohne Knopf.
-                items(u.dateinamenTitel, key = { "t-" + it.buch.id }) { e -> Zeile(e, null, api, onBuch, null) }
+                // «Abgleichen» nur mit dem Änderungsrecht (admin allein reicht wie im Web nicht).
+                val abgleichen = if (rechte.aendern) onAbgleichen else null
+                items(u.dateinamenTitel, key = { "t-" + it.buch.id }) { e -> Zeile(e, null, api, onBuch, null, abgleichen) }
             }
         }
     }
@@ -190,6 +219,7 @@ private fun Zeile(
     api: ServerApi,
     onBuch: (String) -> Unit,
     onEntfernen: ((VerwaltungsEintrag, EntfernGrund) -> Unit)?,
+    onAbgleichen: ((BuchKurz) -> Unit)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().clickable { onBuch(e.buch.id) }.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -204,6 +234,8 @@ private fun Zeile(
         }
         if (grund != null && onEntfernen != null) {
             TextButton(onClick = { onEntfernen(e, grund) }) { Text("Eintrag entfernen") }
+        } else if (grund == null && onAbgleichen != null) {
+            TextButton(onClick = { onAbgleichen(e.buch) }) { Text("Abgleichen") }
         }
     }
 }
