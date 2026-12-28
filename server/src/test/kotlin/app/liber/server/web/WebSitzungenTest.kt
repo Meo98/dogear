@@ -96,6 +96,47 @@ class WebSitzungenTest {
     }
 
     @Test
+    fun hoechstens90TageAbAnlegen() {
+        val id = sitzungen.anlegen("ABS-TOKEN-1", "leser")
+        // Alle 29 Tage benutzt: gleitend nie abgelaufen, aber nach 90 Tagen ab `erstellt` ist Schluss.
+        repeat(3) {
+            jetzt += 29 * tag
+            assertEquals("leser", sitzungen.aufloesen(id)?.benutzer)
+        }
+        jetzt += 3 * tag - 1 // genau 90 Tage minus 1 ms
+        assertEquals("leser", WebSitzungen(db, uhr = { jetzt }).aufloesen(id)?.benutzer)
+        assertEquals("leser", sitzungen.aufloesen(id)?.benutzer) // liegt jetzt im Cache
+        jetzt += 2
+        // Mit Cache und ohne Cache (frische Instanz): abgelaufen.
+        assertNull(sitzungen.aufloesen(id))
+        assertNull(WebSitzungen(db, uhr = { jetzt }).aufloesen(id))
+        // Aufräumen entfernt sie, obwohl `zuletzt` jung ist.
+        sitzungen.aufraeumen()
+        assertTrue(tabelle().isEmpty())
+    }
+
+    @Test
+    fun beendenWaehrendLadenHinterlaesstKeinenCache() {
+        val id = sitzungen.anlegen("ABS-TOKEN-1", "leser")
+        var gestartet = false
+        lateinit var abmelder: Thread
+        lateinit var mitLuecke: WebSitzungen
+        // Genau zwischen Datenbank-Lesen und Cache-Schreiben meldet sich ein anderer Thread ab.
+        mitLuecke = WebSitzungen(db, uhr = { jetzt }, nachLaden = {
+            if (!gestartet) {
+                gestartet = true
+                abmelder = Thread { mitLuecke.beenden(id) }.also { it.start() }
+                Thread.sleep(200)
+            }
+        })
+        mitLuecke.aufloesen(id) // darf die Sitzung noch sehen (vor dem Abmelden geladen)
+        abmelder.join()
+        assertTrue(tabelle().isEmpty())
+        // Der Cache darf die beendete Sitzung nicht wieder aufleben lassen.
+        assertNull(mitLuecke.aufloesen(id))
+    }
+
+    @Test
     fun beendenLoescht() {
         val id = sitzungen.anlegen("ABS-TOKEN-1", "leser")
         assertEquals("leser", sitzungen.aufloesen(id)?.benutzer) // liegt jetzt im Cache

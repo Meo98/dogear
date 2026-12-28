@@ -235,6 +235,35 @@ class WebRoutenTest {
     }
 
     @Test
+    fun neuAnmeldenBeendetAlteSitzung() = mitWeb {
+        val alt = cookie()
+        val r = client.post("/api/web/anmelden") {
+            header(HttpHeaders.Cookie, alt)
+            web()
+            contentType(ContentType.Application.Json)
+            setBody("""{"benutzer":"leser","passwort":"geheim"}""")
+        }
+        assertEquals(HttpStatusCode.OK, r.status)
+        val neu = assertNotNull(r.headers[HttpHeaders.SetCookie]).substringBefore(';')
+        assertTrue(neu != alt, "gleiche Sitzung wiederverwendet")
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/web/ich") { header(HttpHeaders.Cookie, alt) }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/api/web/ich") { header(HttpHeaders.Cookie, neu) }.status)
+    }
+
+    @Test
+    fun fehlgeschlagenesNeuAnmeldenLaesstAlteSitzung() = mitWeb {
+        val alt = cookie()
+        val r = client.post("/api/web/anmelden") {
+            header(HttpHeaders.Cookie, alt)
+            web()
+            contentType(ContentType.Application.Json)
+            setBody("""{"benutzer":"leser","passwort":"falsch"}""")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, r.status)
+        assertEquals(HttpStatusCode.OK, client.get("/api/web/ich") { header(HttpHeaders.Cookie, alt) }.status)
+    }
+
+    @Test
     fun ichOhneCookie401() = mitWeb {
         assertEquals(HttpStatusCode.Unauthorized, client.get("/api/web/ich").status)
         val c = cookie()

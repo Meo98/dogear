@@ -100,7 +100,12 @@ fun Route.webRouten(abs: AbsClient, sitzungen: WebSitzungen?) {
                 if (e.status != 401) throw e
                 return@post call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
             }
-            val id = withContext(Dispatchers.IO) { s.anlegen(antwort.token, antwort.benutzer) }
+            val alt = call.request.sitzungsId()
+            val id = withContext(Dispatchers.IO) {
+                // Eine schon vorhandene Sitzung dieses Browsers endet: das alte Cookie wird sonst nie mehr abgemeldet.
+                alt?.let(s::beenden)
+                s.anlegen(antwort.token, antwort.benutzer)
+            }
             call.response.header(HttpHeaders.SetCookie, sitzungsCookie(id, COOKIE_MAX_AGE))
             call.response.header(HttpHeaders.CacheControl, "no-store")
             // Das ABS-Token bleibt im Server.
