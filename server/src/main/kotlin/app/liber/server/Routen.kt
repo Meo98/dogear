@@ -3,10 +3,17 @@ package app.liber.server
 import app.liber.server.abs.AbsClient
 import app.liber.server.abs.AbsFehler
 import app.liber.server.anfrage.Abgleich
+import app.liber.server.backend.AnmeldungAbgelehnt
+import app.liber.server.backend.Backend
+import app.liber.server.backend.Konten
+import app.liber.server.backend.NichtGefunden
+import app.liber.server.backend.NichtVerfuegbar
+import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.Buch
+import app.liber.server.bibliothek.zuKurz
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.anfrage.FALSCHE_VERSION_MELDUNG
 import app.liber.server.anfrage.GELOESCHT_MELDUNG
-import app.liber.server.anfrage.normalisiert
 import app.liber.server.anfrage.schonVorhanden
 import app.liber.server.quelle.COVER_ID
 import app.liber.server.quelle.GesperrtesAngebot
@@ -41,7 +48,9 @@ import app.liber.shared.AnfrageStand
 import app.liber.shared.Art
 import app.liber.shared.Suchergebnis
 import app.liber.shared.AnmeldeAnfrage
+import app.liber.shared.BuchDetail
 import app.liber.shared.BuchFormat
+import app.liber.shared.BuchKurz
 import app.liber.shared.LiberJson
 import app.liber.server.comic.ComicDienst
 import app.liber.server.comic.Groesse
@@ -52,8 +61,6 @@ import app.liber.server.lesen.PfadVerboten
 import app.liber.server.lesen.PubProxy
 import app.liber.server.lesen.UngueltigerPubPfad
 import app.liber.server.lesen.pubSegmente
-import app.liber.server.abs.IchCache
-import app.liber.server.abs.buchPfad
 import app.liber.server.comic.UngueltigesArchiv
 import app.liber.shared.FalscheVersion
 import app.liber.shared.Fehler
@@ -68,7 +75,6 @@ import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.install
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
-import io.ktor.server.request.header
 import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
@@ -110,9 +116,28 @@ private const val ANFRAGEN_WEG = "Anfragen gerade nicht verfügbar"
 private const val GENRES_WEG = "Genres gerade nicht verfügbar"
 private const val MAX_LIEBLINGSGENRES = 8
 
-/** Hängt alle API-Routen an; ABS bleibt Quelle der Wahrheit. */
-fun Application.liber(
+/** Wie bis 0.8.0: alles über Audiobookshelf (Tests und Aufrufer mit nur einem [AbsClient]). */
+internal fun Application.liber(
     abs: AbsClient,
+    einst: Einstellungen,
+    shelfmark: ShelfmarkClient,
+    anfragenDb: AnfrageDb?,
+    abgleich: Abgleich?,
+    vorschlaege: VorschlagDienst? = null,
+    webSitzungen: WebSitzungen? = null,
+    pubProxy: PubProxy? = null,
+    verwaltung: AbsVerwaltung? = null,
+    rechte: RechteCache? = null,
+    coverVorschau: CoverVorschau? = null,
+    coverUploads: CoverUploads = CoverUploads(),
+) = liber(
+    Backend.abs(abs, einst), einst, shelfmark, anfragenDb, abgleich, vorschlaege, webSitzungen, pubProxy,
+    verwaltung, rechte, coverVorschau, coverUploads, abs = abs,
+)
+
+/** Hängt alle API-Routen an; Bibliothek, Fortschritt und Anmeldung kommen nur über [backend]. */
+fun Application.liber(
+    backend: Backend,
     einst: Einstellungen,
     shelfmark: ShelfmarkClient,
     /** null = Datenbank liess sich nicht öffnen: Lesen und Hören laufen, Anfragen antworten 503. */
@@ -131,9 +156,12 @@ fun Application.liber(
     coverVorschau: CoverVorschau? = null,
     /** Grenzen der Cover-Uploads (gleichzeitig, Lesezeit); nur Tests ändern sie. */
     coverUploads: CoverUploads = CoverUploads(),
+    /** Nur für die Verwaltung (ABS-Metadaten); null = keine Verwaltung. */
+    abs: AbsClient? = null,
 ) {
     val comics = ComicDienst(einst.cacheDir)
-    val ichCache = IchCache(abs)
+    val bib = backend.bibliothek
+    val fortschritte = backend.fortschritte
     /** Metadaten-Treffer der Verwaltung (Ruling 7): einmal je Server, nur im Speicher. */
     val trefferRegister = TrefferRegister()
     webSitzungen?.let { attributes.put(WEB_SITZUNGEN, it) }
@@ -148,6 +176,16 @@ fun Application.liber(
                 404 -> call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
                 else -> call.respond(HttpStatusCode.BadGateway, Fehler("Audiobookshelf antwortet nicht"))
             }
+        }
+        exception<NichtGefunden> { call, e ->
+            call.respond(HttpStatusCode.NotFound, Fehler(e.message ?: "Nicht gefunden"))
+        }
+        exception<NichtVerfuegbar> { call, e ->
+            call.respond(HttpStatusCode.ServiceUnavailable, Fehler(e.message.orEmpty()))
+        }
+        // Beim Login heisst das falsche Zugangsdaten, nicht «Anmeldung abgelaufen».
+        exception<AnmeldungAbgelehnt> { call, _ ->
+            call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
         }
         exception<UngueltigesArchiv> { call, _ ->
             call.respond(HttpStatusCode.UnprocessableEntity, Fehler("Comic lässt sich nicht öffnen"))
@@ -180,23 +218,18 @@ fun Application.liber(
     routing {
         route("/api") {
             install(CsrfSchutz) { erlaubteOrigins = einst.webOrigins }
-            webRouten(abs, webSitzungen)
+            webRouten(backend.konten, webSitzungen)
             get("/status") {
                 call.respond(mapOf("app" to "liber", "version" to SERVER_VERSION))
             }
             post("/anmelden") {
                 val a = call.receive<AnmeldeAnfrage>()
-                try {
-                    call.respond(abs.anmelden(a.benutzer, a.passwort))
-                } catch (e: AbsFehler) {
-                    // 401 beim Login heisst falsche Zugangsdaten, nicht «Anmeldung abgelaufen».
-                    if (e.status != 401) throw e
-                    call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
-                }
+                // Falsche Zugangsdaten: AnmeldungAbgelehnt, 401 über StatusPages.
+                call.respond(backend.konten.anmelden(a.benutzer, a.passwort))
             }
             get("/bibliothek") {
-                val token = call.token() ?: return@get call.nichtAngemeldet()
-                val alle = abs.buecher(token)
+                val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
+                val alle = backend.mitAnteilen(a, bib.buecher(a))
                 val gefiltert = when (call.request.queryParameters["typ"]) {
                     "buecher" -> alle.filter { it.format != BuchFormat.HOERBUCH }
                     "hoerbuecher" -> alle.filter { it.format == BuchFormat.HOERBUCH }
@@ -205,48 +238,52 @@ fun Application.liber(
                 call.respond(gefiltert)
             }
             get("/weiter") {
-                val token = call.token() ?: return@get call.nichtAngemeldet()
-                call.respond(abs.inArbeit(token))
+                val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
+                // Ein `alle` je Anfrage für die Anteile, wie bisher ein `/api/me`.
+                val anteile = fortschritte.alle(a).associate { it.buchId to it.anteil }
+                call.respond(fortschritte.weiter(a).map { it.zuKurz(anteile[it.id]) })
             }
             get("/verlauf") {
-                val token = call.token() ?: return@get call.nichtAngemeldet()
+                val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                 // Nur mit dem eigenen Token: ABS liefert genau den Fortschritt dieses Benutzers.
-                call.respond(verlauf(abs.itemsRoh(token), abs.meFortschritt(token)))
+                // Übergang bis Task 4 (verlauf auf Domänenobjekten): nur mit ABS.
+                val roh = abs ?: throw NichtVerfuegbar("Verlauf gerade nicht verfügbar")
+                call.respond(verlauf(roh.itemsRoh(a.token), roh.meFortschritt(a.token)))
             }
             get("/vorschlaege") {
-                val token = call.token() ?: return@get call.nichtAngemeldet()
+                val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                 val dienst = vorschlaege
                     ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(QUELLEN_WEG))
-                val ich = ichCache.von(token)
-                call.respond(dienst.fuer(ich.id, token))
+                val ich = a.ich()
+                call.respond(dienst.fuer(ich.id, a.token))
             }
             route("/genres") {
                 get {
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                     if (anfragenDb == null) return@get call.genresWeg()
-                    val ich = ichCache.von(token)
-                    val wahl = vorschlaege?.genreWahl(ich.id, token) ?: return@get call.genresWeg()
+                    val ich = a.ich()
+                    val wahl = vorschlaege?.genreWahl(ich.id, a.token) ?: return@get call.genresWeg()
                     call.respond(wahl)
                 }
                 put {
-                    val token = call.token() ?: return@put call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@put call.nichtAngemeldet()
                     if (anfragenDb == null) return@put call.genresWeg()
                     val auswahl = call.receive<GenreAuswahl>()
                     val bekannt = GENRES.map { it.schluessel }.toSet()
                     if (auswahl.schluessel.size > MAX_LIEBLINGSGENRES || auswahl.schluessel.any { it !in bekannt }) {
                         return@put call.respond(HttpStatusCode.BadRequest, Fehler("Unbekanntes Genre oder mehr als $MAX_LIEBLINGSGENRES"))
                     }
-                    val ich = ichCache.von(token)
-                    if (vorschlaege?.genresSetzen(ich.id, token, auswahl.schluessel) != true) return@put call.genresWeg()
+                    val ich = a.ich()
+                    if (vorschlaege?.genresSetzen(ich.id, a.token, auswahl.schluessel) != true) return@put call.genresWeg()
                     call.respond(HttpStatusCode.NoContent)
                 }
             }
             get("/suche") {
-                val token = call.token() ?: return@get call.nichtAngemeldet()
+                val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                 val q = call.request.queryParameters["q"]?.trim().orEmpty()
                 if (q.isEmpty()) return@get call.respond(HttpStatusCode.BadRequest, Fehler("Suchtext fehlt"))
                 // Token zuerst bei ABS prüfen: sonst löste jeder beliebige Bearer-Wert eine Shelfmark-Suche aus.
-                ichCache.von(token)
+                a.ich()
                 val ergebnis = coroutineScope {
                     // Shelfmark parallel; fällt es aus, gibt es trotzdem die Bibliothekstreffer.
                     val quellen = async {
@@ -256,37 +293,33 @@ fun Application.liber(
                             null
                         }
                     }
-                    // Jedes Wort muss vorkommen, Reihenfolge egal («kafka process» findet «Der Process»).
-                    val woerter = normalisiert(q).split(' ').filter { it.isNotEmpty() }
-                    val bibliothek = if (woerter.isEmpty()) emptyList() else abs.buecher(token).filter { b ->
-                        val text = normalisiert(listOfNotNull(b.titel, b.autor, b.reihe).joinToString(" "))
-                        woerter.all { text.contains(it) }
-                    }
+                    // Jedes Wort muss vorkommen, Reihenfolge egal (filtert das Backend).
+                    val bibliothek = backend.mitAnteilen(a, bib.suchen(a, q))
                     val funde = quellen.await()
                     Suchergebnis(bibliothek, funde.orEmpty(), if (funde == null) QUELLEN_WEG else null)
                 }
                 call.respond(ergebnis)
             }
             get("/quelle/angebote") {
-                val token = call.token() ?: return@get call.nichtAngemeldet()
+                val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                 val quelleId = call.request.queryParameters["quelleId"]?.takeIf(::gueltigeQuelleId)
                     ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige quelleId"))
                 val art = artAus(call.request.queryParameters["art"])
                     ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Unbekannte Art"))
-                val ich = ichCache.von(token) // nur angemeldete ABS-Konten
+                val ich = a.ich() // nur angemeldete ABS-Konten
                 // «Falsches Buch»: gesperrte Releases sieht dieser Benutzer nicht mehr.
                 val gesperrt = anfragenDb?.let { db -> withContext(Dispatchers.IO) { db.gesperrte(ich.id, quelleId) } }.orEmpty()
                 call.respond(shelfmark.angebote(quelleId, art, gesperrt))
             }
             get("/quelle/cover/{coverId}") {
-                val token = call.token() ?: return@get call.nichtAngemeldet()
+                val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                 // Nur IDs aus der Suche; Pfade oder URLs nimmt Liber vom Client nie an.
                 val coverId = call.parameters["coverId"]?.takeIf { COVER_ID.matches(it) }
                     ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige Cover-ID"))
                 if (shelfmark.coverPfad(coverId) == null) {
                     return@get call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
                 }
-                ichCache.von(token)
+                a.ich()
                 shelfmark.cover(coverId) { antwort ->
                     call.response.header(HttpHeaders.CacheControl, "max-age=86400")
                     call.durchreichen(antwort, Durchreiche.BILD)
@@ -294,16 +327,16 @@ fun Application.liber(
             }
             route("/anfragen") {
                 post {
-                    val token = call.token() ?: return@post call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@post call.nichtAngemeldet()
                     val anfragen = anfragenDb ?: return@post call.anfragenWeg()
-                    val a = call.receive<AnfordernAnfrage>()
-                    if (!gueltigeQuelleId(a.quelleId)) {
+                    val anf = call.receive<AnfordernAnfrage>()
+                    if (!gueltigeQuelleId(anf.quelleId)) {
                         return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige quelleId"))
                     }
-                    val ich = ichCache.von(token)
-                    val gesperrt = withContext(Dispatchers.IO) { anfragen.gesperrte(ich.id, a.quelleId) }
+                    val ich = a.ich()
+                    val gesperrt = withContext(Dispatchers.IO) { anfragen.gesperrte(ich.id, anf.quelleId) }
                     val auswahl = try {
-                        shelfmark.waehlen(a.quelleId, a.art, a.angebotId, gesperrt)
+                        shelfmark.waehlen(anf.quelleId, anf.art, anf.angebotId, gesperrt)
                     } catch (e: KeinPassendesAngebot) {
                         // Nur Releases anderer Bücher (gleiche Wörter im Titel): der Nutzer wählt selbst.
                         return@post call.respond(HttpStatusCode.Conflict, Fehler(KEINE_PASSENDE_VERSION))
@@ -314,11 +347,11 @@ fun Application.liber(
                     // Schon offen angefordert (Doppeltipp, Wiederholung nach Zeitüberschreitung): dieselbe Anfrage.
                     withContext(Dispatchers.IO) { anfragen.offeneMitAufgabe(ich.id, auswahl.aufgabeId) }
                         ?.let { return@post call.respond(it) }
-                    if (a.warnungOk && !a.trotzdem) {
+                    if (anf.warnungOk && !anf.trotzdem) {
                         // Schon in der eigenen ABS-Bibliothek? Dann nur bestellen, wenn der Client es ausdrücklich will.
                         val titel = auswahl.buch?.title ?: auswahl.angebot.titel
                         val vorhanden = try {
-                            schonVorhanden(titel, auswahl.buch?.authors.orEmpty(), abs.buecher(token))
+                            schonVorhanden(titel, auswahl.buch?.authors.orEmpty(), backend.mitAnteilen(a, bib.buecher(a)))
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -330,23 +363,23 @@ fun Application.liber(
                     }
                     val b = shelfmark.bestellen(auswahl)
                     val anfrage = withContext(Dispatchers.IO) {
-                        anfragen.anlegenFallsNeu(ich.id, a.quelleId, b.titel, b.autoren, a.art, b.aufgabeId)
+                        anfragen.anlegenFallsNeu(ich.id, anf.quelleId, b.titel, b.autoren, anf.art, b.aufgabeId)
                     }
                     call.respond(anfrage)
                 }
                 get {
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                     val anfragen = anfragenDb ?: return@get call.anfragenWeg()
-                    val ich = ichCache.von(token)
-                    abgleich?.zuordnenFuer(ich.id, token)
+                    val ich = a.ich()
+                    abgleich?.zuordnenFuer(ich.id, a.token)
                     call.respond(withContext(Dispatchers.IO) { anfragen.fuerBenutzer(ich.id) })
                 }
                 post("/{id}/nochmals") {
-                    val token = call.token() ?: return@post call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@post call.nichtAngemeldet()
                     val anfragen = anfragenDb ?: return@post call.anfragenWeg()
                     val id = call.parameters["id"]?.toLongOrNull()
                         ?: return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültige Anfrage-ID"))
-                    val ich = ichCache.von(token)
+                    val ich = a.ich()
                     // Nur eigene Anfragen; fremde sehen aus wie nicht vorhandene.
                     val zeile = withContext(Dispatchers.IO) { anfragen.eigeneZeile(ich.id, id) }
                         ?: return@post call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
@@ -371,18 +404,29 @@ fun Application.liber(
             route("/buch/{id}") {
                 install(BuchIdPruefen)
                 get {
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                     val id = call.parameters["id"]!!
-                    val buch = abs.buch(token, id)
-                    call.respond(buch.copy(ausAnfrage = ausAnfrage(ichCache, anfragenDb, token, id)))
+                    val buch = bib.buch(a, id)
+                    val anteil = fortschritte.anteilFuerDetail(a, id)
+                    call.respond(
+                        BuchDetail(
+                            kurz = buch.zuKurz(anteil),
+                            beschreibung = buch.beschreibung,
+                            seiten = null,
+                            // Anders als in der Kurzform für alle Formate.
+                            dauerSekunden = buch.dauer?.takeIf { it > 0 },
+                            dateiGroesse = buch.groesse,
+                            ausAnfrage = ausAnfrage(a, anfragenDb, id),
+                        ),
+                    )
                 }
                 // Prüfmodus: auch das endgültige Löschen (samt Dateien) sperren, vor jedem ABS-Aufruf.
                 delete {
                     if (einst.verwaltungNurLesen) return@delete call.respond(HttpStatusCode.ServiceUnavailable, Fehler(NUR_LESEN))
-                    val token = call.token() ?: return@delete call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@delete call.nichtAngemeldet()
                     val id = call.parameters["id"]!!
-                    val ich = ichCache.von(token)
-                    if (!inAbsGeloescht(abs, token, id)) return@delete call.keinLoeschrecht()
+                    val ich = a.ich()
+                    if (!bib.loeschen(a, id)) return@delete call.keinLoeschrecht()
                     nachAbsLoeschung("Löschen") {
                         withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(ich.id, id, GELOESCHT_MELDUNG) }
                         vorschlaege?.veraltet(ich.id)
@@ -391,14 +435,14 @@ fun Application.liber(
                 }
                 post("/falsch") {
                     if (einst.verwaltungNurLesen) return@post call.respond(HttpStatusCode.ServiceUnavailable, Fehler(NUR_LESEN))
-                    val token = call.token() ?: return@post call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@post call.nichtAngemeldet()
                     val anfragen = anfragenDb ?: return@post call.anfragenWeg()
                     val id = call.parameters["id"]!!
-                    val ich = ichCache.von(token)
+                    val ich = a.ich()
                     // Nur eigene Anfragen: ohne sie gibt es kein geladenes Release, das sich sperren liesse.
                     val zeile = withContext(Dispatchers.IO) { anfragen.mitBuch(ich.id, id) }
                         ?: return@post call.respond(HttpStatusCode.NotFound, Fehler(NICHT_UEBER_LIBER))
-                    if (!inAbsGeloescht(abs, token, id)) return@post call.keinLoeschrecht()
+                    if (!bib.loeschen(a, id)) return@post call.keinLoeschrecht()
                     val quelleId = zeile.anfrage.quelleId
                     nachAbsLoeschung("Falsches Buch") {
                         withContext(Dispatchers.IO) {
@@ -410,38 +454,32 @@ fun Application.liber(
                     call.respond(FalscheVersion(quelleId, zeile.anfrage.art, zeile.anfrage.titel, zeile.anfrage.autoren))
                 }
                 get("/cover") {
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
-                    abs.cover(token, call.parameters["id"]!!) { antwort ->
-                        call.response.header(HttpHeaders.CacheControl, "max-age=86400")
-                        call.durchreichen(antwort, Durchreiche.BILD)
-                    }
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
+                    bib.coverAusliefern(a, call.parameters["id"]!!, call)
                 }
                 get("/datei") {
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
-                    val range = call.request.header(HttpHeaders.Range)
-                    abs.ebook(token, call.parameters["id"]!!, range) { antwort ->
-                        call.durchreichen(antwort, Durchreiche.BUCH)
-                    }
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
+                    bib.dateiAusliefern(a, call.parameters["id"]!!, call)
                 }
                 get("/pub/{pfad...}") {
                     // Zweite, strengere CSP für alles aus Büchern, auch für Fehlerantworten.
                     call.response.header("Content-Security-Policy", PUB_CSP)
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                     val id = call.parameters["id"]!!
                     val segmente = pubSegmente(call.request.path(), id)
                     val proxy = pubProxy ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(EPUB_WEG))
                     // Nur EPUB; PDF und Comics haben im Web eigene Wege.
-                    val pfad = proxy.pubPfad(token, id, einst.medienDir) { buchPfad(abs, einst, token, id) }
+                    val pfad = proxy.pubPfad(a.token, id, einst.medienDir) { bib.dateipfad(a, id) }
                         ?: return@get call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
                     proxy.ausliefern(call, pfad, segmente)
                 }
                 get("/comic") {
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                     val id = call.parameters["id"]!!
-                    call.respond(comics.inhalt(id, buchPfad(abs, einst, token, id)))
+                    call.respond(comics.inhalt(id, bib.dateipfad(a, id)))
                 }
                 get("/comic/seite/{n}") {
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                     val id = call.parameters["id"]!!
                     val groesse = when (call.request.queryParameters["groesse"]) {
                         null, "gross" -> Groesse.GROSS
@@ -449,37 +487,34 @@ fun Application.liber(
                         else -> return@get call.respond(HttpStatusCode.BadRequest, Fehler("Unbekannte Grösse"))
                     }
                     val n = call.parameters["n"]!!.toIntOrNull() ?: throw SeiteNichtGefunden(-1)
-                    val datei = comics.seite(id, buchPfad(abs, einst, token, id), n, groesse)
+                    val datei = comics.seite(id, bib.dateipfad(a, id), n, groesse)
                     val bytes = withContext(Dispatchers.IO) { Files.readAllBytes(datei) }
                     call.response.header(HttpHeaders.CacheControl, "max-age=31536000, immutable")
                     call.respondBytes(bytes, ContentType.Image.JPEG)
                 }
                 get("/hoerbuch") {
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
-                    call.respond(abs.hoerbuch(token, call.parameters["id"]!!))
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
+                    call.respond(bib.hoerbuch(a, call.parameters["id"]!!))
                 }
                 get("/spur/{index}") {
                     val index = call.parameters["index"]?.toIntOrNull()?.takeIf { it >= 0 }
                         ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültiger Spur-Index"))
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
-                    val range = call.request.header(HttpHeaders.Range)
-                    abs.spur(token, call.parameters["id"]!!, index, range) { antwort ->
-                        call.durchreichen(antwort, Durchreiche.AUDIO)
-                    }
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
+                    bib.spurAusliefern(a, call.parameters["id"]!!, index, call)
                 }
                 get("/fortschritt") {
-                    val token = call.token() ?: return@get call.nichtAngemeldet()
-                    val f = abs.fortschritt(token, call.parameters["id"]!!)
+                    val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
+                    val f = fortschritte.von(a, call.parameters["id"]!!)
                     if (f == null) call.respond(HttpStatusCode.NoContent) else call.respond(f)
                 }
                 put("/fortschritt") {
-                    val token = call.token() ?: return@put call.nichtAngemeldet()
+                    val a = call.aufrufer(backend.konten) ?: return@put call.nichtAngemeldet()
                     val f = call.receive<FortschrittSetzen>()
-                    abs.fortschrittSetzen(token, call.parameters["id"]!!, f)
+                    fortschritte.setzen(a, call.parameters["id"]!!, f)
                     call.respond(HttpStatusCode.NoContent)
                 }
             }
-            if (verwaltung != null && rechte != null) {
+            if (abs != null && verwaltung != null && rechte != null) {
                 verwaltungRouten(abs, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads)
             } else {
                 route("/verwaltung/{...}") {
@@ -511,21 +546,18 @@ internal suspend fun nachAbsLoeschung(was: String, block: suspend () -> Unit) {
     }
 }
 
-/** Löscht das Buch in ABS (hart, mit Dateien); false = ABS verweigert es diesem Konto (403). */
-private suspend fun inAbsGeloescht(abs: AbsClient, token: String, id: String): Boolean =
-    try {
-        abs.loeschen(token, id)
-        true
-    } catch (e: AbsFehler) {
-        if (e.status != 403) throw e
-        false
-    }
+/** Kurzformen mit dem Anteil je Buch; ein `fortschritte.alle` (bei ABS ein `/api/me`), nichts bei leerer Liste. */
+private suspend fun Backend.mitAnteilen(a: Aufrufer, buecher: List<Buch>): List<BuchKurz> {
+    if (buecher.isEmpty()) return emptyList()
+    val anteile = fortschritte.alle(a).associate { it.buchId to it.anteil }
+    return buecher.map { it.zuKurz(anteile[it.id]) }
+}
 
 /** true, wenn eine Anfrage des Kontos auf [id] zeigt; Ausfälle (DB, `/api/me`) kosten nur den Menüpunkt. */
-private suspend fun ausAnfrage(ichCache: IchCache, anfragenDb: AnfrageDb?, token: String, id: String): Boolean {
+private suspend fun ausAnfrage(a: Aufrufer, anfragenDb: AnfrageDb?, id: String): Boolean {
     val db = anfragenDb ?: return false
     return try {
-        val ich = ichCache.von(token)
+        val ich = a.ich()
         withContext(Dispatchers.IO) { db.mitBuch(ich.id, id) } != null
     } catch (e: CancellationException) {
         throw e
@@ -539,6 +571,10 @@ private fun artAus(text: String?): Art? = Art.entries.firstOrNull { it.name.equa
 /** ABS-Token: zuerst `Authorization: Bearer` (App), sonst die Web-Sitzung im Cookie. */
 internal suspend fun ApplicationCall.token(): String? =
     request.bearerToken() ?: webToken()
+
+/** Aufrufer zum Token der Anfrage; `ich()` lädt [konten] erst bei Bedarf. null = nicht angemeldet. */
+internal suspend fun ApplicationCall.aufrufer(konten: Konten): Aufrufer? =
+    token()?.let { Aufrufer(it, konten::ich) }
 
 private const val NICHT_UEBER_LIBER = "Nicht über Liber angefordert"
 private const val NICHT_WIEDERHOLBAR = "Dieser Download lässt sich nicht wiederholen"

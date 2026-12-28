@@ -1,7 +1,7 @@
 package app.liber.server.web
 
-import app.liber.server.abs.AbsClient
-import app.liber.server.abs.AbsFehler
+import app.liber.server.backend.AnmeldungAbgelehnt
+import app.liber.server.backend.Konten
 import app.liber.shared.AnmeldeAnfrage
 import app.liber.shared.Fehler
 import app.liber.shared.WebIch
@@ -94,7 +94,7 @@ private fun sitzungsCookie(wert: String, maxAge: Long): String =
     "$SITZUNG_COOKIE=$wert; Max-Age=$maxAge; Path=/; Secure; HttpOnly; SameSite=Strict"
 
 /** Web-Anmeldung unter `/web` (innerhalb von `/api`, also hinter [CsrfSchutz]). [sitzungen] null = keine Datenbank. */
-fun Route.webRouten(abs: AbsClient, sitzungen: WebSitzungen?) {
+fun Route.webRouten(konten: Konten, sitzungen: WebSitzungen?) {
     route("/web") {
         post("/anmelden") {
             // Auch ohne Cookie: sonst könnte eine fremde Seite den Browser in ein fremdes Konto anmelden.
@@ -103,9 +103,8 @@ fun Route.webRouten(abs: AbsClient, sitzungen: WebSitzungen?) {
                 ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, Fehler("Web-Anmeldung gerade nicht verfügbar"))
             val a = call.receive<AnmeldeAnfrage>()
             val antwort = try {
-                abs.anmelden(a.benutzer, a.passwort)
-            } catch (e: AbsFehler) {
-                if (e.status != 401) throw e
+                konten.anmelden(a.benutzer, a.passwort)
+            } catch (e: AnmeldungAbgelehnt) {
                 return@post call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
             }
             val alt = call.request.sitzungsId()

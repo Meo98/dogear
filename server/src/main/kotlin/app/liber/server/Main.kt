@@ -3,6 +3,7 @@ package app.liber.server
 import app.liber.server.abs.AbsClient
 import app.liber.server.anfrage.Abgleich
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.backend.Backend
 import app.liber.server.lesen.PubProxy
 import app.liber.server.lesen.ReadiumDienst
 import app.liber.server.quelle.CoverDb
@@ -35,6 +36,8 @@ fun main() {
     val einst = Einstellungen.ausUmgebung(System.getenv())
     val absHttp = AbsClient.httpClient()
     val abs = AbsClient(einst.absUrl, absHttp)
+    // Bibliothek, Fortschritt und Anmeldung der Routen: vorerst über Audiobookshelf.
+    val backend = Backend.abs(abs, einst)
     // Verwaltung: Rechte je Aufrufer aus ABS, nie mit dem Admin-Schlüssel.
     val verwaltung = AbsVerwaltung(einst.absUrl, absHttp)
     val rechte = RechteCache(verwaltung)
@@ -90,8 +93,8 @@ fun main() {
     // Nur lokal erreichbar; Tailscale Serve macht den Rest.
     embeddedServer(Netty, port = einst.port, host = "127.0.0.1") {
         liber(
-            abs, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen, readium?.let { PubProxy(it) },
-            verwaltung = verwaltung, rechte = rechte, coverVorschau = coverVorschau,
+            backend, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen, readium?.let { PubProxy(it) },
+            verwaltung = verwaltung, rechte = rechte, coverVorschau = coverVorschau, abs = abs,
         )
     }.start(wait = true)
 }
