@@ -709,6 +709,9 @@
    "module": "sha256-hqDKckpORnFUK5NH3PfR1V1bkt/ou6rG1aCvgCiVLac=",
    "pom": "sha256-M70CqHGUfJU4yn6CZe6vbWm2Tnj37M5UXwGEtssE6Rg="
   },
+  "io/netty#netty-bom/4.2.19.Final": {
+   "pom": "sha256-eM1BXc/c1VDXgcZMmgO3Psc9w0ymX7nlZ7a4Tk3+QaM="
+  },
   "io/netty#netty-buffer/4.1.116.Final": {
    "jar": "sha256-1Kq9tRurXR6agxZmFUgqs5GteFBtaekeN/4RoP+Blv4=",
    "pom": "sha256-MQl58Gpsk6ssvSxzZH89TY1vO6RZqZdf7LqplP5X9BI="
@@ -1361,6 +1364,10 @@
    "jar": "sha256-qpP6PJY5LLE5WTE0Qw3C1RNn9Z1VPl43R+vYAHsmPxs=",
    "module": "sha256-HPAiijWIcx1rrzvLvbCKMiUB9wQg1Q4pKrUB5V2Mz08=",
    "pom": "sha256-BaiftqSvoKHUB51YgsrTSaF/4IqYv5a30A0GplUh3H0="
+  },
+  "org/jsoup#jsoup/1.24.1": {
+   "jar": "sha256-+ru0qvf7U0Cu0GE4JuzREEJ5mddl2OA2fO3eKVDXCXw=",
+   "pom": "sha256-OH8B4ariVaMP7K4bg3fsWKnjvcYACL/pNBNxAaTJUiU="
   },
   "org/junit#junit-bom/5.11.4": {
    "module": "sha256-qaTye+lOmbnVcBYtJGqA9obSd9XTGutUgQR89R2vRuQ=",

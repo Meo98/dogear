@@ -27,6 +27,9 @@ stdenv.mkDerivation (finalAttrs: {
       ../gradle
       ../shared
       ../server
+      # Test-Fixtures, die die Server-Tests mit dem Web teilen (Vertrag, Readium-Manifest).
+      ../web/test/vertrag
+      ../web/test/fixtures
     ];
   };
 

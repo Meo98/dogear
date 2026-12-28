@@ -27,6 +27,8 @@ dependencies {
     implementation(libs.logback.classic)
     implementation(libs.twelvemonkeys.webp)
     implementation(libs.sqlite.jdbc)
+    // Entschärfen von XHTML/HTML/SVG aus EPUBs im Pub-Proxy.
+    implementation(libs.jsoup)
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)
     testImplementation(libs.ktor.server.test.host)

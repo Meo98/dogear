@@ -38,7 +38,12 @@ import app.liber.shared.LiberJson
 import app.liber.server.comic.ComicDienst
 import app.liber.server.comic.Groesse
 import app.liber.server.comic.SeiteNichtGefunden
+import app.liber.server.lesen.EPUB_WEG
+import app.liber.server.lesen.PUB_CSP
 import app.liber.server.lesen.PfadVerboten
+import app.liber.server.lesen.PubProxy
+import app.liber.server.lesen.UngueltigerPubPfad
+import app.liber.server.lesen.pubSegmente
 import app.liber.server.lesen.buchPfad
 import app.liber.server.comic.UngueltigesArchiv
 import app.liber.shared.FalscheVersion
@@ -57,6 +62,7 @@ import io.ktor.server.application.install
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.header
+import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -126,6 +132,8 @@ fun Application.liber(
     vorschlaege: VorschlagDienst? = null,
     /** null = keine Datenbank: nur Bearer, `/api/web/anmelden` antwortet 503. */
     webSitzungen: WebSitzungen? = null,
+    /** null = kein `readium` (READIUM nicht gesetzt): `/api/buch/{id}/pub/…` antwortet 503. */
+    pubProxy: PubProxy? = null,
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val ichCache = IchCache(abs)
@@ -155,6 +163,9 @@ fun Application.liber(
         }
         exception<CsrfAbgelehnt> { call, _ ->
             call.respond(HttpStatusCode.Forbidden, Fehler("Anfrage abgelehnt"))
+        }
+        exception<UngueltigerPubPfad> { call, _ ->
+            call.respond(HttpStatusCode.BadRequest, Fehler("Ungültiger Pfad"))
         }
         exception<PfadVerboten> { call, _ ->
             call.respond(HttpStatusCode.Forbidden, Fehler("Zugriff verweigert"))
@@ -407,6 +418,18 @@ fun Application.liber(
                     abs.ebook(token, call.parameters["id"]!!, range) { antwort ->
                         call.durchreichen(antwort)
                     }
+                }
+                get("/pub/{pfad...}") {
+                    // Zweite, strengere CSP für alles aus Büchern, auch für Fehlerantworten.
+                    call.response.header("Content-Security-Policy", PUB_CSP)
+                    val token = call.token() ?: return@get call.nichtAngemeldet()
+                    val id = call.parameters["id"]!!
+                    val segmente = pubSegmente(call.request.path(), id)
+                    val proxy = pubProxy ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(EPUB_WEG))
+                    // Nur EPUB; PDF und Comics haben im Web eigene Wege.
+                    val pfad = proxy.pubPfad(token, id, einst.medienDir) { buchPfad(abs, einst, token, id) }
+                        ?: return@get call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
+                    proxy.ausliefern(call, pfad, segmente)
                 }
                 get("/comic") {
                     val token = call.token() ?: return@get call.nichtAngemeldet()

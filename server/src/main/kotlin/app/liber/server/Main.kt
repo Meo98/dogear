@@ -3,6 +3,7 @@ package app.liber.server
 import app.liber.server.abs.AbsClient
 import app.liber.server.anfrage.Abgleich
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.lesen.PubProxy
 import app.liber.server.lesen.ReadiumDienst
 import app.liber.server.quelle.CoverDb
 import app.liber.server.quelle.CoverRegister
@@ -78,7 +79,7 @@ fun main() {
     }
     // Nur lokal erreichbar; Tailscale Serve macht den Rest.
     embeddedServer(Netty, port = einst.port, host = "127.0.0.1") {
-        liber(abs, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen)
+        liber(abs, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen, readium?.let { PubProxy(it) })
     }.start(wait = true)
 }
 
