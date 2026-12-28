@@ -2,6 +2,7 @@ package app.liber.server.bibliothek.lesen
 
 import app.liber.server.bibliothek.Reihe
 import app.liber.server.bibliothek.TestMedien
+import app.liber.server.bild.istRasterbild
 import app.liber.server.comic.RarArchiv
 import app.liber.server.comic.UngueltigesArchiv
 import java.nio.file.Files
@@ -198,7 +199,7 @@ class ComicLeserTest {
         assumeTrue(band != null && Files.isReadable(band))
         val cover = ComicLeser.lesen(band).cover
         assertNotNull(cover)
-        assertTrue(EpubLeser.istRasterbild(cover))
+        assertTrue(istRasterbild(cover))
     }
 
     /** Schreibt ein ausführbares Shell-Skript als falsches unrar. */

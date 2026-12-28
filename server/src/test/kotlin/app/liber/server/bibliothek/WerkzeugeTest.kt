@@ -22,6 +22,15 @@ class WerkzeugeTest {
     }
 
     @Test
+    fun leereUmgebungGibtVorgabe() {
+        // `FFPROBE=` (leer) oder nur Leerzeichen: das Programm im PATH, nicht "" als Programmname.
+        assertEquals("ffprobe", Werkzeuge.programm(null, "ffprobe"))
+        assertEquals("ffprobe", Werkzeuge.programm("", "ffprobe"))
+        assertEquals("unrar", Werkzeuge.programm("  ", "unrar"))
+        assertEquals("/nix/store/x/bin/ffmpeg", Werkzeuge.programm("/nix/store/x/bin/ffmpeg", "ffmpeg"))
+    }
+
+    @Test
     fun pdfboxLaedt() {
         val bytes = ByteArrayOutputStream().use { aus ->
             PDDocument().use { dok ->

@@ -1,6 +1,7 @@
 package app.liber.server.bibliothek.lesen
 
 import app.liber.server.bibliothek.Reihe
+import app.liber.server.bild.istRasterbild
 import app.liber.server.comic.ArchivZeitlimit
 import app.liber.server.comic.ComicArchiv
 import app.liber.server.comic.UngueltigesArchiv
@@ -140,5 +141,5 @@ object ComicLeser {
     private fun cover(lesung: Lesung, seiten: List<String>, frontCover: Int?): ByteArray? =
         listOfNotNull(frontCover?.let { seiten.getOrNull(it) }, seiten.first())
             .distinct()
-            .firstNotNullOfOrNull { lesung.lesen(it, MAX_BILD_BYTES)?.takeIf(EpubLeser::istRasterbild) }
+            .firstNotNullOfOrNull { lesung.lesen(it, MAX_BILD_BYTES)?.takeIf(::istRasterbild) }
 }

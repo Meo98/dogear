@@ -1,5 +1,6 @@
 package app.liber.server.comic
 
+import app.liber.server.bibliothek.Werkzeuge
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -64,7 +65,7 @@ class ZipArchiv(private val pfad: Path) : ComicArchiv {
 }
 
 /**
- * RAR über das Programm `unrar` (Pfad aus `UNRAR`, Vorgabe `unrar`); ohne Shell.
+ * RAR über das Programm `unrar` (Pfad aus `UNRAR`, leer oder fehlend: `unrar`); ohne Shell.
  *
  * Jeder Aufruf hat ein Zeitlimit ([zeitlimitMs]); danach wird unrar samt Kindprozessen beendet
  * und [ArchivZeitlimit] geworfen. Die Namensliste ist auf [MAX_LISTE_BYTES] begrenzt. Namen mit
@@ -72,7 +73,7 @@ class ZipArchiv(private val pfad: Path) : ComicArchiv {
  */
 class RarArchiv(
     private val pfad: Path,
-    private val unrar: String = System.getenv("UNRAR") ?: "unrar",
+    private val unrar: String = Werkzeuge.programm(System.getenv("UNRAR"), "unrar"),
     private val zeitlimitMs: Long = 30_000,
 ) : ComicArchiv {
 
