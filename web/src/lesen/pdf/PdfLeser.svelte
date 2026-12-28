@@ -111,14 +111,16 @@
     });
     // Ohne scriptingManager bleibt enableScripting des Viewers false: kein JavaScript aus dem PDF.
     viewerAbbruch = new AbortController();
-    const v = new ansicht.PDFViewer({
+    // `abortSignal` liest der PDFViewer (pdf_viewer.mjs), die Typen von pdfjs-dist führen es nicht.
+    const optionen: ConstructorParameters<typeof ansicht.PDFViewer>[0] & { abortSignal: AbortSignal } = {
       container: behaelter,
       eventBus,
       abortSignal: viewerAbbruch.signal,
       linkService: links,
       annotationMode: pdfjs.AnnotationMode.ENABLE,
       removePageBorders: false,
-    });
+    };
+    const v = new ansicht.PDFViewer(optionen);
     links.setViewer(v);
     bus = eventBus;
     viewer = v;
