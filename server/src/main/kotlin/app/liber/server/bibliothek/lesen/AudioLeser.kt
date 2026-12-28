@@ -1,6 +1,7 @@
 package app.liber.server.bibliothek.lesen
 
 import app.liber.server.bibliothek.Werkzeuge
+import app.liber.server.bild.istRasterbild
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -31,16 +32,17 @@ private const val MAX_BILD_BYTES = 10 * 1024 * 1024
 /**
  * Liest Audiodateien über `ffprobe` und holt eingebettete Bilder über `ffmpeg`, beide als
  * Kindprozess mit Zeitlimit (Ruling 14). Pfade gehen absolut und hinter `--` bzw. als Wert von `-i`,
- * damit ein Name mit `-` am Anfang keine Option und ein `xyz:` kein Protokoll wird.
+ * damit ein Name mit `-` am Anfang keine Option und ein `xyz:` kein Protokoll wird. Offen, damit Tests
+ * Fehler einschleusen können.
  */
-class AudioLeser(
+open class AudioLeser(
     private val ffprobe: String = Werkzeuge.ffprobe,
     private val ffmpeg: String = Werkzeuge.ffmpeg,
     private val zeitlimitMs: Long = 30_000,
     private val bildZeitlimitMs: Long = 15_000,
 ) {
     /** Fehler, Zeitablauf, keine Audiospur oder Dauer ≤ 0 → [UngueltigeDatei]. */
-    fun proben(pfad: Path): AudioProbe {
+    open fun proben(pfad: Path): AudioProbe {
         val befehl = listOf(
             ffprobe, "-v", "quiet", "-print_format", "json",
             "-show_format", "-show_chapters", "-show_streams",
@@ -54,7 +56,7 @@ class AudioLeser(
      * Das erste Videobild (bei Audio das `attached_pic`) unverändert, nur wenn es nach Magic Bytes
      * JPEG, PNG, GIF oder WebP ist (E5) und höchstens 10 MiB hat. Sonst oder bei Fehler null.
      */
-    fun bild(pfad: Path): ByteArray? {
+    open fun bild(pfad: Path): ByteArray? {
         val befehl = listOf(
             ffmpeg, "-nostdin", "-v", "quiet", "-i", pfad.toAbsolutePath().toString(),
             "-an", "-map", "0:v:0", "-frames:v", "1", "-c", "copy", "-f", "image2pipe", "-",
@@ -64,7 +66,7 @@ class AudioLeser(
         } catch (e: UngueltigeDatei) {
             return null
         }
-        return bytes.takeIf { it.isNotEmpty() && EpubLeser.istRasterbild(it) }
+        return bytes.takeIf { it.isNotEmpty() && istRasterbild(it) }
     }
 }
 
@@ -96,16 +98,17 @@ internal fun probeAusJson(json: String): AudioProbe {
         }
     }
 
-    val kapitel = (wurzel["chapters"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
-        .mapIndexedNotNull { i, k ->
-            val start = k.text("start_time")?.toDoubleOrNull() ?: return@mapIndexedNotNull null
-            val ende = k.text("end_time")?.toDoubleOrNull() ?: return@mapIndexedNotNull null
-            if (!start.isFinite() || !ende.isFinite()) return@mapIndexedNotNull null
-            val titel = ((k["tags"] as? JsonObject)?.entries
-                ?.firstOrNull { it.key.equals("title", ignoreCase = true) }?.value as? JsonPrimitive)
-                ?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: "Kapitel ${i + 1}"
-            ProbeKapitel(start, ende, titel)
-        }
+    // Der Ersatztitel zählt nur die ausgegebenen Kapitel, nicht die verworfenen Einträge.
+    val kapitel = ArrayList<ProbeKapitel>()
+    for (k in (wurzel["chapters"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()) {
+        val start = k.text("start_time")?.toDoubleOrNull() ?: continue
+        val ende = k.text("end_time")?.toDoubleOrNull() ?: continue
+        if (!start.isFinite() || !ende.isFinite()) continue
+        val titel = ((k["tags"] as? JsonObject)?.entries
+            ?.firstOrNull { it.key.equals("title", ignoreCase = true) }?.value as? JsonPrimitive)
+            ?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: "Kapitel ${kapitel.size + 1}"
+        kapitel += ProbeKapitel(start, ende, titel)
+    }
 
     val hatBild = streams.any { s ->
         s.text("codec_type") == "video" &&

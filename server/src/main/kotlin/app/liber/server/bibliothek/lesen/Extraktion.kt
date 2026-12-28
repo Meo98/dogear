@@ -3,6 +3,7 @@ package app.liber.server.bibliothek.lesen
 import app.liber.server.bibliothek.scan.DateiArt
 import app.liber.server.bibliothek.scan.GefundeneDatei
 import app.liber.server.bibliothek.scan.Kandidat
+import app.liber.server.bild.istRasterbild
 import app.liber.shared.BuchFormat
 import org.slf4j.LoggerFactory
 import java.io.IOException
@@ -14,6 +15,9 @@ private val log = LoggerFactory.getLogger("app.liber.server.bibliothek.lesen.Ext
 
 /** Höchstgrösse eines Covers aus dem Item-Ordner (Ruling 16). */
 internal const val MAX_ORDNERBILD_BYTES = 10 * 1024 * 1024
+
+/** Titel, wenn weder Dateien noch Pfad einen brauchbaren hergeben. */
+internal const val UNBENANNT = "Unbenannt"
 
 /** Höchstgrösse eines eingebetteten Covers, das weitergegeben wird (Ruling 16). */
 internal const val MAX_COVER_BYTES = 10 * 1024 * 1024
@@ -112,14 +116,14 @@ class Extraktion(
         }
         var meta = zusammenfuehren(quellen)
         if (meta.titel == null) {
-            val letzter = k.relPfad.substringAfterLast('/')
-            meta = meta.copy(titel = feld(letzter, MAX_TITEL) ?: letzter)
+            // Ersatz: der letzte Pfadteil, bereinigt (E8); bleibt davon nichts, «Unbenannt».
+            meta = meta.copy(titel = feld(k.relPfad.substringAfterLast('/'), MAX_TITEL) ?: UNBENANNT)
         }
 
         // Cover (Ruling 16): Ordnerbild vor eingebettetem; das Audio-Bild nur, wenn sonst keins da ist.
         val cover = ordnerbild(k.dateien)
             ?: ebook?.cover?.takeIf(::coverOk)
-            ?: bildSpur?.let { p -> audio?.bild(p) }?.takeIf(::coverOk)
+            ?: bildSpur?.let { p -> audio?.let { a -> lesenOderNull(p) { a.bild(p) } } }?.takeIf(::coverOk)
 
         return Extrakt(
             meta = meta,
@@ -191,8 +195,10 @@ private fun ordnerbild(dateien: List<GefundeneDatei>): ByteArray? {
     return null
 }
 
-private fun coverOk(b: ByteArray): Boolean = b.size in 1..MAX_COVER_BYTES && EpubLeser.istRasterbild(b)
+private fun coverOk(b: ByteArray): Boolean = b.size in 1..MAX_COVER_BYTES && istRasterbild(b)
 
-/** E8 für Audio-Tags: Kapiteltitel aus den Dateien werden wie andere Felder bereinigt. */
-private fun bereinigt(h: Hoerbuchaufbau): Hoerbuchaufbau =
-    h.copy(kapitel = h.kapitel.map { it.copy(titel = kapitelTitel(it.titel, "Kapitel ${it.idx + 1}")) })
+/** E8 für Audio-Tags: Metadaten und Kapiteltitel aus den Dateien werden wie andere Felder bereinigt. */
+private fun bereinigt(h: Hoerbuchaufbau): Hoerbuchaufbau = h.copy(
+    meta = bereinigen(h.meta),
+    kapitel = h.kapitel.map { it.copy(titel = kapitelTitel(it.titel, "Kapitel ${it.idx + 1}")) },
+)

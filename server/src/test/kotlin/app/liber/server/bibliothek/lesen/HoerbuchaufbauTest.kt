@@ -273,4 +273,47 @@ class HoerbuchaufbauTest {
         )
         for ((endung, mime) in erwartet) assertEquals(mime, audioMime(endung), endung)
     }
+
+    // ---------- Fix-Welle: Kapitel einer Datei filtern und klemmen, Ersatztitel ----------
+
+    @Test
+    fun kapitelEinerDateiGefiltertUndAufDauerGeklemmt() {
+        val aufbau = hoerbuchBauen(
+            listOf(
+                datei("buch.m4b") to probe(
+                    dauer = 100.0,
+                    kapitel = listOf(
+                        ProbeKapitel(0.0, 40.0, "A"),
+                        ProbeKapitel(40.0, 40.05, "Winzig"),
+                        ProbeKapitel(40.0, 130.0, "B"),
+                        ProbeKapitel(150.0, 160.0, "Jenseits"),
+                    ),
+                ),
+            ),
+        )
+        // Zu kurz und hinter dem Ende fallen weg; das Ende wird auf die Dauer geklemmt; idx lückenlos.
+        assertEquals(listOf(KapitelZeile(0, 0.0, 40.0, "A"), KapitelZeile(1, 40.0, 100.0, "B")), aufbau.kapitel)
+    }
+
+    @Test
+    fun kapitelMehrererDateienAufTeildauerGeklemmt() {
+        val aufbau = hoerbuchBauen(
+            listOf(
+                datei("1.mp3") to probe(dauer = 10.0, kapitel = listOf(ProbeKapitel(0.0, 12.0, "A"))),
+                datei("2.mp3") to probe(dauer = 5.0, kapitel = listOf(ProbeKapitel(0.0, 5.0, "B"))),
+            ),
+        )
+        // Ein Kapitel, das über sein Dateiende hinaus reicht, überlappt nie das nächste.
+        assertEquals(listOf(KapitelZeile(0, 0.0, 10.0, "A"), KapitelZeile(1, 10.0, 15.0, "B")), aufbau.kapitel)
+    }
+
+    @Test
+    fun ersatztitelZaehltNurAusgegebeneKapitel() {
+        val json = """{"streams":[{"codec_type":"audio"}],"format":{"duration":"30.0"},"chapters":[""" +
+            """{"start_time":"x","end_time":"5.0"},""" +
+            """{"start_time":"0.0","end_time":"10.0"},""" +
+            """{"start_time":"10.0","end_time":"30.0","tags":{"title":"Schluss"}}]}"""
+        val p = probeAusJson(json)
+        assertEquals(listOf(ProbeKapitel(0.0, 10.0, "Kapitel 1"), ProbeKapitel(10.0, 30.0, "Schluss")), p.kapitel)
+    }
 }

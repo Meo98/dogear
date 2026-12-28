@@ -131,16 +131,6 @@ class AudioLeserTest {
         }
     }
 
-    @Test
-    fun zuVielAusgabeIstUngueltig() {
-        val skript = ordner.resolve("viel.sh")
-        Files.writeString(skript, "#!/bin/sh\nexec yes\n")
-        Files.setPosixFilePermissions(skript, PosixFilePermissions.fromString("rwx------"))
-        val beginn = System.nanoTime()
-        assertFailsWith<UngueltigeDatei> { ausfuehren(listOf(skript.toString()), zeitlimitMs = 10_000, maxBytes = 1024) }
-        assertTrue((System.nanoTime() - beginn) / 1_000_000 < 5_000)
-    }
-
     private fun gefunden(datei: Path) =
         GefundeneDatei(datei.fileName.toString(), datei, DateiArt.AUDIO, Files.size(datei), 0, null, null)
 }

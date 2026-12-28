@@ -17,7 +17,7 @@ data class Hoerbuchaufbau(
     val meta: Metadaten,
 )
 
-/** Kapitel kürzer als das gelten beim Aneinanderhängen als Rest des Nachbarteils (wie ABS #3361). */
+/** Kapitel kürzer als das gelten als Rest des Nachbarteils (wie ABS #3361) und fallen weg. */
 private const val MIN_KAPITEL_SEKUNDEN = 0.1
 
 /**
@@ -69,19 +69,21 @@ internal fun spurfolge(dateien: List<Pair<GefundeneDatei, AudioProbe>>): List<Pa
 private fun lueckenlos(nummern: List<Int>): Boolean =
     nummern.isNotEmpty() && nummern.zipWithNext().all { (a, b) -> b - a <= 1 }
 
-/** Ruling 9; [probes] in Spurfolge. */
+/**
+ * Ruling 9; [probes] in Spurfolge. Jedes Kapitel wird auf die Dauer seiner Datei geklemmt; was danach
+ * kürzer als [MIN_KAPITEL_SEKUNDEN] ist (auch ganz hinter dem Dateiende), fällt weg. `idx` bleibt lückenlos.
+ */
 private fun kapitelBauen(probes: List<AudioProbe>): List<KapitelZeile> {
     if (probes.isEmpty()) return emptyList()
-    if (probes.size == 1) {
-        return probes[0].kapitel.mapIndexed { i, k -> KapitelZeile(i, k.start, k.ende, k.titel) }
-    }
-    if (probes.any { it.kapitel.isEmpty() }) return emptyList()
+    if (probes.size > 1 && probes.any { it.kapitel.isEmpty() }) return emptyList()
     val ergebnis = ArrayList<KapitelZeile>()
     var offset = 0.0
     for (p in probes) {
         for (k in p.kapitel) {
-            if (k.ende - k.start < MIN_KAPITEL_SEKUNDEN) continue
-            ergebnis += KapitelZeile(ergebnis.size, k.start + offset, k.ende + offset, k.titel)
+            val start = k.start.coerceIn(0.0, p.dauer)
+            val ende = k.ende.coerceIn(start, p.dauer)
+            if (ende - start < MIN_KAPITEL_SEKUNDEN) continue
+            ergebnis += KapitelZeile(ergebnis.size, start + offset, ende + offset, k.titel)
         }
         offset += p.dauer
     }

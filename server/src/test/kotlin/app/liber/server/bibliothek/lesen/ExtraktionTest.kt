@@ -223,4 +223,48 @@ class ExtraktionTest {
         val e = Extraktion().extrahieren(kandidat("Ada Beispiel/Titel"))
         assertEquals("Titel", e.meta.titel)
     }
+
+    // ---------- Fix-Welle: Ersatztitel, Hörbuch-Metadaten, Audio-Bild ----------
+
+    @Test
+    fun ersatztitelBereinigtSonstUnbenannt() {
+        // Nur Steuerzeichen im Namen: kein roher Rest, sondern «Unbenannt».
+        datei("\u202E\u202E/buch.mobi", "x".toByteArray())
+        assertEquals("Unbenannt", Extraktion().extrahieren(kandidat("\u202E\u202E")).meta.titel)
+        // ASIN mit Steuerzeichen: der Ersatz ist bereinigt.
+        datei("[B0015T963C]\u202E/buch.mobi", "x".toByteArray())
+        assertEquals("[B0015T963C]", Extraktion().extrahieren(kandidat("[B0015T963C]\u202E")).meta.titel)
+    }
+
+    @Test
+    fun hoerbuchMetaIstBereinigt() {
+        braucht("ffmpeg")
+        braucht("ffprobe")
+        val lang = "Tag\u202E" + "A".repeat(600)
+        TestMedien.audio(ordner.resolve("Ada Beispiel/Hörspiel/01.mp3"), tags = mapOf("album" to lang, "artist" to "Tag\u202E Autor"))
+        val e = Extraktion().extrahieren(kandidat("Ada Beispiel/Hörspiel"))
+        val h = assertNotNull(e.hoerbuch)
+        // Auch Extrakt.hoerbuch.meta ist bereinigt (E8), nicht nur Extrakt.meta.
+        assertEquals(("Tag" + "A".repeat(600)).take(MAX_TITEL), h.meta.titel)
+        assertEquals(listOf("Tag Autor"), h.meta.autoren)
+        assertEquals(e.meta.titel, h.meta.titel)
+    }
+
+    @Test
+    fun fehlerBeimAudioBildMachtNurKeinCover() {
+        braucht("ffmpeg")
+        braucht("ffprobe")
+        TestMedien.audio(ordner.resolve("Ada Beispiel/Hörspiel/01.mp3"), mitBild = true)
+        val kaputt = object : AudioLeser() {
+            override fun bild(pfad: Path): ByteArray? = throw IllegalStateException("ffmpeg spinnt")
+        }
+        val e = Extraktion(audio = kaputt).extrahieren(kandidat("Ada Beispiel/Hörspiel"))
+        assertFalse(e.ungueltig)
+        assertNull(e.cover)
+        // Ausgelastet geht weiter an den Scanner (E10), wie bei den anderen Lesern.
+        val voll = object : AudioLeser() {
+            override fun bild(pfad: Path): ByteArray? = throw LeserAusgelastet("voll")
+        }
+        assertFailsWith<LeserAusgelastet> { Extraktion(audio = voll).extrahieren(kandidat("Ada Beispiel/Hörspiel")) }
+    }
 }

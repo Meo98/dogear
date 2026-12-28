@@ -83,6 +83,10 @@ class OrdnernameTest {
         assertEquals("1999", beide.jahr)
         assertEquals("Rumo", beide.titel)
         assertEquals(listOf(Reihe("Zamonien", "2")), beide.reihen)
+        // Wie ABS (`getPublishedYear`, ` * - *`): vor dem Strich braucht es ein Leerzeichen, danach nicht.
+        assertEquals("2019" to "Das Leuchtfeuer", ausOrdnername("Ada Beispiel/2019 -Das Leuchtfeuer", false).let { it.jahr to it.titel })
+        assertEquals("2019" to "Das Leuchtfeuer", ausOrdnername("Ada Beispiel/ 2019  -  Das Leuchtfeuer", false).let { it.jahr to it.titel })
+        assertEquals(null to "2019-Das Leuchtfeuer", ausOrdnername("Ada Beispiel/2019-Das Leuchtfeuer", false).let { it.jahr to it.titel })
         // Ein Titel, der nur eine Jahreszahl ist, bleibt.
         val titel = ausOrdnername("George Orwell/1984", istDatei = false)
         assertEquals("1984", titel.titel)
