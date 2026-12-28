@@ -2,6 +2,7 @@ package app.liber.server.bibliothek.lesen
 
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.io.IOUtils
+import org.apache.pdfbox.io.MemoryUsageSetting
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.rendering.ImageType
 import org.apache.pdfbox.rendering.PDFRenderer
@@ -10,11 +11,15 @@ import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.io.ByteArrayOutputStream
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 
 /**
@@ -22,55 +27,84 @@ import javax.imageio.ImageIO
  *
  * PDFs aus der Bibliothek gelten als nicht vertrauenswürdig, darum:
  * - Puffer nur in Temp-Dateien, nicht im Heap (`createTempFileOnlyStreamCache`).
- * - Die ganze Arbeit läuft in einem eigenen Thread mit [zeitlimitMs]; bei Ablauf wird das
- *   Dokument geschlossen und [UngueltigeDatei] geworfen.
+ * - Die ganze Arbeit läuft auf einem begrenzten [PdfArbeiter] mit [zeitlimitMs]; bei Ablauf wird
+ *   das Dokument geschlossen und [UngueltigeDatei] geworfen.
  * - Es wird nur gelesen und Seite 1 gerastert. JavaScript, Aktionen und Formulare führt PDFBox
  *   dabei nicht aus.
  * - Das Raster ist auf [MAX_KANTE_PX] je Kante begrenzt, auch bei riesigen Seitenformaten.
  */
-class PdfLeser(private val zeitlimitMs: Long = 30_000) {
+class PdfLeser(
+    private val zeitlimitMs: Long = 30_000,
+    private val arbeiter: PdfArbeiter = PdfArbeiter.GEMEINSAM,
+    /** Ordner für die Temp-Puffer von PDFBox; null = `java.io.tmpdir`. */
+    private val tempOrdner: Path? = null,
+) {
 
     fun lesen(pfad: Path): Gelesen {
-        val offen = AtomicReference<PDDocument?>()
-        val ausfuehrer = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "liber-pdf-leser").apply { isDaemon = true }
+        val lauf = Lauf(arbeiter)
+        return arbeiter.ausfuehren(zeitlimitMs, beiAblauf = lauf::abbrechen) { lesenImThread(pfad, lauf) }
+    }
+
+    private fun lesenImThread(pfad: Path, lauf: Lauf): Gelesen {
+        val puffer = if (tempOrdner == null) {
+            IOUtils.createTempFileOnlyStreamCache()
+        } else {
+            MemoryUsageSetting.setupTempFileOnly().setTempDir(tempOrdner.toFile()).streamCache
         }
+        val doc = Loader.loadPDF(pfad.toFile(), puffer)
+        // Das Dokument gehört ab hier dem Lauf; er schliesst es genau einmal, egal wer zuerst kommt.
+        val abgebrochen = lauf.uebernehmen(doc)
         try {
-            val auftrag = ausfuehrer.submit<Gelesen> { lesenImThread(pfad, offen) }
-            return try {
-                auftrag.get(zeitlimitMs, TimeUnit.MILLISECONDS)
-            } catch (e: TimeoutException) {
-                auftrag.cancel(true)
-                throw UngueltigeDatei("PDF-Zeitlimit von $zeitlimitMs ms überschritten: ${pfad.fileName}", e)
-            } catch (e: ExecutionException) {
-                val ursache = e.cause ?: e
-                if (ursache is UngueltigeDatei) throw ursache
-                throw UngueltigeDatei("PDF nicht lesbar: ${pfad.fileName}", ursache)
-            }
+            // Lief das Zeitlimit schon während des Ladens ab, sofort aufhören.
+            if (abgebrochen) throw UngueltigeDatei("PDF abgebrochen: ${pfad.fileName}")
+            val seitenzahl = doc.numberOfPages
+            if (seitenzahl < 1) throw UngueltigeDatei("PDF ohne Seiten: ${pfad.fileName}")
+
+            val xmp = runCatching { xmpLesen(doc) }.getOrNull()
+            val info = doc.documentInformation
+            val dateiname = pfad.fileName.toString()
+            // XMP vor /Info; ein Titel, der nur der Dateiname ist, zählt nicht.
+            val titel = listOf(xmp?.titel, info.title.bereinigt()).firstOrNull { it != null && !istDateiname(it, dateiname) }
+            val autoren = xmp?.autoren?.takeIf { it.isNotEmpty() } ?: autorenAusInfo(info.author)
+            val cover = seiteEinsAlsJpeg(doc)
+            return Gelesen(Metadaten(titel = titel, autoren = autoren), cover)
         } finally {
-            ausfuehrer.shutdownNow()
-            // Schliessen bricht auch eine noch laufende Rasterung ab (sie scheitert dann am
-            // geschlossenen Dokument); Fehler beim Schliessen sind hier egal.
-            offen.getAndSet(null)?.let { runCatching { it.close() } }
+            lauf.schliessen()
         }
     }
 
-    private fun lesenImThread(pfad: Path, offen: AtomicReference<PDDocument?>): Gelesen {
-        val doc = Loader.loadPDF(pfad.toFile(), IOUtils.createTempFileOnlyStreamCache())
-        offen.set(doc)
-        // Wurde der Auftrag schon abgebrochen, gar nicht erst weitermachen.
-        if (Thread.currentThread().isInterrupted) throw UngueltigeDatei("PDF abgebrochen")
-        val seitenzahl = doc.numberOfPages
-        if (seitenzahl < 1) throw UngueltigeDatei("PDF ohne Seiten: ${pfad.fileName}")
+    /**
+     * Ein Leseauftrag: hält das geladene Dokument, damit der Aufrufer es bei Zeitablauf schliessen
+     * kann, und merkt sich den Abbruch für den Fall, dass das Laden erst danach fertig wird.
+     */
+    private class Lauf(private val arbeiter: PdfArbeiter) {
+        private var doc: PDDocument? = null
+        private var abgebrochen = false
+        private var geschlossen = false
 
-        val xmp = runCatching { xmpLesen(doc) }.getOrNull()
-        val info = doc.documentInformation
-        val dateiname = pfad.fileName.toString()
-        // XMP vor /Info; ein Titel, der nur der Dateiname ist, zählt nicht.
-        val titel = listOf(xmp?.titel, info.title.bereinigt()).firstOrNull { it != null && !istDateiname(it, dateiname) }
-        val autoren = xmp?.autoren?.takeIf { it.isNotEmpty() } ?: autorenAusInfo(info.author)
-        val cover = seiteEinsAlsJpeg(doc)
-        return Gelesen(Metadaten(titel = titel, autoren = autoren), cover)
+        /** Übernimmt [d]; gibt zurück, ob der Auftrag schon abgebrochen wurde. */
+        @Synchronized
+        fun uebernehmen(d: PDDocument): Boolean {
+            doc = d
+            arbeiter.dokumentGeoeffnet()
+            return abgebrochen
+        }
+
+        @Synchronized
+        fun abbrechen() {
+            abgebrochen = true
+            // Schliessen lässt eine noch laufende Rasterung am geschlossenen Dokument scheitern.
+            schliessen()
+        }
+
+        @Synchronized
+        fun schliessen() {
+            val d = doc ?: return
+            if (geschlossen) return
+            geschlossen = true
+            runCatching { d.close() }
+            arbeiter.dokumentGeschlossen()
+        }
     }
 
     private class Xmp(val titel: String?, val autoren: List<String>)
@@ -120,5 +154,79 @@ class PdfLeser(private val zeitlimitMs: Long = 30_000) {
         const val COVER_DPI = 100f
         const val MAX_KANTE_PX = 2000f
         const val MAX_XMP_BYTES = 1024 * 1024
+    }
+}
+
+/**
+ * Begrenzter Pool für PDF-Arbeit (Entscheid E7). Ein Platz wird erst frei, wenn der Auftrag
+ * wirklich endet, nicht schon beim Zeitablauf: PDFBox reagiert nicht auf Interrupts, ein
+ * abgelaufener Thread läuft also noch weiter und zählt mit. Sind alle Plätze belegt, scheitert
+ * ein neuer Aufruf sofort, statt weitere Threads zu starten.
+ */
+class PdfArbeiter(private val threads: Int = 2) {
+    private val plaetze = Semaphore(threads)
+    private val dienst: ExecutorService = Executors.newFixedThreadPool(threads) { r ->
+        Thread(r, "liber-pdf-leser").apply { isDaemon = true }
+    }
+    private val offen = AtomicInteger()
+
+    /** Aufträge, die gerade laufen (auch solche, deren Zeitlimit schon abgelaufen ist). */
+    val belegt: Int get() = threads - plaetze.availablePermits()
+
+    /** Geladene, noch nicht geschlossene PDF-Dokumente (für Tests und Diagnose). */
+    val offeneDokumente: Int get() = offen.get()
+
+    internal fun dokumentGeoeffnet() { offen.incrementAndGet() }
+    internal fun dokumentGeschlossen() { offen.decrementAndGet() }
+
+    /**
+     * Führt [arbeit] auf dem Pool aus und wartet höchstens [zeitlimitMs]. Bei Ablauf wird
+     * [beiAblauf] gerufen und [UngueltigeDatei] geworfen; jeder andere Fehler wird ebenfalls zu
+     * [UngueltigeDatei]. Sind alle Plätze belegt: sofort [UngueltigeDatei] («später erneut»).
+     */
+    fun <T> ausfuehren(zeitlimitMs: Long, beiAblauf: () -> Unit = {}, arbeit: () -> T): T {
+        if (!plaetze.tryAcquire()) {
+            throw UngueltigeDatei("PDF-Leser ausgelastet, später erneut versuchen")
+        }
+        val ergebnis = CompletableFuture<T>()
+        try {
+            // Ein nicht abbrechbarer Runnable: sein finally läuft immer, der Platz geht nie verloren.
+            dienst.execute {
+                try {
+                    ergebnis.complete(arbeit())
+                } catch (t: Throwable) {
+                    ergebnis.completeExceptionally(t)
+                } finally {
+                    plaetze.release()
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            plaetze.release()
+            throw UngueltigeDatei("PDF-Leser beendet", e)
+        }
+        return try {
+            ergebnis.get(zeitlimitMs, TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            runCatching(beiAblauf)
+            throw UngueltigeDatei("PDF-Zeitlimit von $zeitlimitMs ms überschritten", e)
+        } catch (e: ExecutionException) {
+            val ursache = e.cause ?: e
+            if (ursache is UngueltigeDatei) throw ursache
+            throw UngueltigeDatei("PDF nicht lesbar: ${ursache.message}", ursache)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            runCatching(beiAblauf)
+            throw UngueltigeDatei("PDF-Lesen unterbrochen", e)
+        }
+    }
+
+    /** Beendet die Threads (für Tests); laufende Aufträge werden nicht abgewartet. */
+    fun beenden() {
+        dienst.shutdownNow()
+    }
+
+    companion object {
+        /** Der gemeinsame Pool aller [PdfLeser] ohne eigenen Arbeiter. */
+        val GEMEINSAM = PdfArbeiter(threads = 2)
     }
 }

@@ -1,7 +1,15 @@
 package app.liber.server.bibliothek.lesen
 
 import app.liber.server.bibliothek.TestMedien
+import org.apache.pdfbox.Loader
+import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.pdmodel.PDPage
+import org.apache.pdfbox.pdmodel.common.PDRectangle
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import java.io.ByteArrayInputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
@@ -15,10 +23,12 @@ import kotlin.test.assertTrue
 
 class PdfLeserTest {
     private val ordner: Path = Files.createTempDirectory("liber-pdf")
-    private val leser = PdfLeser()
+    private val arbeiter = PdfArbeiter(threads = 2)
+    private val leser = PdfLeser(arbeiter = arbeiter)
 
     @AfterTest
     fun aufraeumen() {
+        arbeiter.beenden()
         ordner.toFile().deleteRecursively()
     }
 
@@ -84,5 +94,76 @@ class PdfLeserTest {
         assertFailsWith<UngueltigeDatei> { PdfLeser(zeitlimitMs = 1).lesen(gross) }
         val dauerMs = (System.nanoTime() - start) / 1_000_000
         assertTrue(dauerMs < 5_000, "dauerte $dauerMs ms")
+    }
+
+    /** Wartet, bis alle Plätze des Arbeiters frei sind (abgelaufene Aufträge laufen im Hintergrund zu Ende). */
+    private fun warteBisFrei(a: PdfArbeiter) {
+        val ende = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (a.belegt > 0 && System.nanoTime() < ende) Thread.sleep(10)
+        assertEquals(0, a.belegt, "Arbeiter nach 20 s noch belegt")
+    }
+
+    @Test
+    fun abgelaufenerAuftragHinterlaesstNichtsOffen() {
+        val gross = TestMedien.pdf(ordner.resolve("gross.pdf"), seiten = 200)
+        val temp = Files.createDirectories(ordner.resolve("temp"))
+        val eigen = PdfLeser(zeitlimitMs = 1, arbeiter = arbeiter, tempOrdner = temp)
+        repeat(5) { assertFailsWith<UngueltigeDatei> { eigen.lesen(gross) } }
+        warteBisFrei(arbeiter)
+        assertEquals(0, arbeiter.offeneDokumente, "Dokument nach Zeitablauf nicht geschlossen")
+        Files.list(temp).use { assertEquals(emptyList(), it.toList(), "Temp-Dateien übrig") }
+        // Auch ein normaler Lauf schliesst alles.
+        PdfLeser(arbeiter = arbeiter, tempOrdner = temp).lesen(gross)
+        assertEquals(0, arbeiter.offeneDokumente)
+        Files.list(temp).use { assertEquals(emptyList(), it.toList()) }
+    }
+
+    @Test
+    fun vollerArbeiterLehntSofortAb() {
+        val frei = CountDownLatch(1)
+        // Zwei Aufträge blockieren, laufen über ihr Zeitlimit und halten ihren Platz weiter.
+        repeat(2) {
+            assertFailsWith<UngueltigeDatei> { arbeiter.ausfuehren(zeitlimitMs = 50) { frei.await() } }
+        }
+        assertEquals(2, arbeiter.belegt)
+        val datei = TestMedien.pdf(ordner.resolve("e.pdf"))
+        val start = System.nanoTime()
+        val fehler = assertFailsWith<UngueltigeDatei> { leser.lesen(datei) }
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 1_000, "nicht sofort abgelehnt")
+        assertTrue("später erneut" in fehler.meldung, fehler.meldung)
+        frei.countDown()
+        warteBisFrei(arbeiter)
+        assertEquals("Ein Bericht", leser.lesen(datei).meta.titel)
+    }
+
+    @Test
+    fun verschluesseltesPdf() {
+        fun verschluesselt(name: String, benutzerPasswort: String): Path {
+            val ziel = ordner.resolve(name)
+            Loader.loadPDF(TestMedien.pdf(ordner.resolve("roh-$name")).toFile()).use { doc ->
+                doc.protect(StandardProtectionPolicy("eigner", benutzerPasswort, AccessPermission()).apply { encryptionKeyLength = 256 })
+                doc.save(ziel.toFile())
+            }
+            return ziel
+        }
+        // Mit Benutzerpasswort: nicht lesbar.
+        assertFailsWith<UngueltigeDatei> { leser.lesen(verschluesselt("zu.pdf", "geheim")) }
+        // Ohne Benutzerpasswort (nur Rechte eingeschränkt): normal lesbar.
+        val offen = leser.lesen(verschluesselt("offen.pdf", ""))
+        assertEquals("Ein Bericht", offen.meta.titel)
+        assertNotNull(offen.cover)
+    }
+
+    @Test
+    fun riesigeSeiteWirdBegrenzt() {
+        val ziel = ordner.resolve("riesig.pdf")
+        PDDocument().use { doc ->
+            // 14400 pt = 200 Zoll, das PDF-Maximum; bei 100 dpi wären das 20000 px.
+            doc.addPage(PDPage(PDRectangle(14_400f, 7_200f)))
+            doc.save(ziel.toFile())
+        }
+        val bild = assertNotNull(ImageIO.read(ByteArrayInputStream(assertNotNull(leser.lesen(ziel).cover))))
+        assertTrue(bild.width <= 2000 && bild.height <= 2000, "${bild.width}×${bild.height}")
+        assertTrue(bild.width >= 1990, "Breite ${bild.width}")
     }
 }
