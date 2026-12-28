@@ -11,6 +11,7 @@
   import Suche from './seiten/Suche.svelte';
   import FundDetail from './seiten/FundDetail.svelte';
   import Verlauf from './seiten/Verlauf.svelte';
+  import Lesen from './seiten/Lesen.svelte';
   import AngeboteBlatt from './suche/AngeboteBlatt.svelte';
   import VorhandenDialog from './suche/VorhandenDialog.svelte';
   import { anforderer } from './suche/anforderer.svelte';
@@ -47,6 +48,8 @@
         <FundDetail />
       {:else if route.ziel.seite === 'verlauf'}
         <Verlauf />
+      {:else if route.ziel.seite === 'lesen'}
+        {#key route.ziel.id}<Lesen id={route.ziel.id} />{/key}
       {:else}
         <Leer ziel={route.ziel} />
       {/if}
