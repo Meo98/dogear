@@ -20,8 +20,10 @@ server behind it.
 > takes over an existing `dogear.db` in `STATE_DIR` as `liber.db` on its first start and
 > still reads `DOGEAR_PORT` if `LIBER_PORT` is not set.
 
-> **Status: Part 6: web interface (built; the acceptance test in the browser over
-> HTTPS is still pending).** The server now also serves a web interface: open the
+> **Status: Part 7: management (built; version 0.8.0).** Liber can now manage the
+> library itself: scan, edit details and covers, remove entries, reconcile. See
+> [Management](#management). Part 6 brought the web interface (the acceptance test in
+> the browser over HTTPS is still pending). The server also serves a web interface: open the
 > server address in a browser and sign in with your Audiobookshelf account. It has
 > home with suggestions, library, search and requests, history, genres, the detail
 > page, readers for EPUB, PDF and comics, and the audiobook player, with the same
@@ -36,7 +38,8 @@ server behind it.
 > [part 3](docs/superpowers/plans/2026-12-27-dogear-teil3-suche-anfordern.md),
 > [part 5](docs/superpowers/plans/2026-12-27-dogear-teil5-offline.md),
 > [part 5b](docs/superpowers/plans/2026-12-27-dogear-teil5b-startseite.md),
-> [part 6](docs/superpowers/plans/2026-12-28-liber-teil6-web.md).
+> [part 6](docs/superpowers/plans/2026-12-28-liber-teil6-web.md),
+> [part 7](docs/superpowers/plans/2026-12-28-liber-teil7-verwaltung.md).
 
 ## How it works
 
@@ -102,6 +105,8 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `UNRAR` | `unrar` | Path of the `unrar` program |
 | `LIBER_WEB_DIR` | set by the Nix package | Folder with the built web interface (`index.html`, `assets/`, `pdfjs/`); unset = no web interface, the API still works |
 | `READIUM` | set by the Nix package | Path of the `readium` program; unset = EPUB cannot be read in the browser (PDF still works) |
+| `ABS_WEB_URL` | empty | Address of the Audiobookshelf web interface (e.g. `https://<server>:8922/audiobookshelf`, https only, http only for localhost); unset = no "Open in Audiobookshelf" button |
+| `VERWALTUNG_NUR_LESEN` | unset | `1` = test mode: every management action that changes something answers 503 before Audiobookshelf is called |
 | `LIBER_ORIGIN` | empty | Extra allowed `Origin` values for the web interface (comma-separated, e.g. `https://<server>:8924`), only needed if a proxy rewrites the `Host` header |
 
 The Nix package (`nix build .#server`) presets `LIBER_WEB_DIR` and `READIUM`; values
@@ -203,6 +208,36 @@ Security in short:
   `script-src 'none'` in a sandbox and only with an allowed file type; scripts and
   `on…` attributes in EPUB files are removed on the server, and script files are
   never served.
+
+## Management
+
+Liber can manage the library without leaving the app or the browser:
+
+- start a library scan and see an overview of the library
+- edit details (title, authors, series, description, genres, tags)
+- replace a cover (upload or from a search hit)
+- remove an entry
+- reconcile the library, only when you ask for it
+
+What you may do comes from your Audiobookshelf account (admin, update, delete,
+upload); Liber only shows the buttons your account is allowed to use, and
+Audiobookshelf checks every change again.
+
+Good to know:
+
+- **Remove** takes only the entry out of Audiobookshelf; the files stay. The next
+  scan brings the book back as long as the files are there. The reading progress of
+  all accounts, collections and playlists for that entry are lost. Liber says so in
+  the confirmation.
+- **Offline protection:** if more than 20 % of the entries of a library are missing
+  (at least 5), Liber refuses to remove them (409) because the media folder is
+  probably not reachable. Check the folder first.
+- **Reconcile** never runs by itself.
+- **Covers** can only be replaced if `storeCoverWithItem` is `false` in the
+  Audiobookshelf library settings. Upload: JPEG, PNG or WebP, at most 10 MiB. The app
+  removes EXIF data (such as GPS) before uploading.
+- With `VERWALTUNG_NUR_LESEN=1` all changing actions are refused; useful for a test
+  copy next to the live server.
 
 ## Develop the web interface
 

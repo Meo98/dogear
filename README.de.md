@@ -20,8 +20,10 @@ und nur mit dem eigenen Server dahinter.
 > übernimmt beim ersten Start eine vorhandene `dogear.db` in `STATE_DIR` als `liber.db` und
 > liest weiterhin `DOGEAR_PORT`, wenn `LIBER_PORT` fehlt.
 
-> **Stand: Teil 6: Web-Oberfläche (gebaut; die Abnahme im Browser über HTTPS
-> steht noch aus).** Der Server liefert jetzt auch eine Web-Oberfläche aus: die
+> **Stand: Teil 7: Verwaltung (gebaut; Version 0.8.0).** Liber kann jetzt die
+> Bibliothek selbst verwalten: scannen, Angaben und Cover bearbeiten, Einträge
+> entfernen, abgleichen. Siehe [Verwaltung](#verwaltung). Teil 6 brachte die
+> Web-Oberfläche (die Abnahme im Browser über HTTPS steht noch aus). Der Server liefert auch eine Web-Oberfläche aus: die
 > Server-Adresse im Browser öffnen und mit dem Audiobookshelf-Konto anmelden. Sie hat
 > Start mit Vorschlägen, Bibliothek, Suchen und Anfragen, Verlauf, Genres, die
 > Detailseite, Leseansichten für EPUB, PDF und Comics und den Hörbuch-Player, mit
@@ -36,7 +38,8 @@ und nur mit dem eigenen Server dahinter.
 > [Teil 3](docs/superpowers/plans/2026-12-27-dogear-teil3-suche-anfordern.md),
 > [Teil 5](docs/superpowers/plans/2026-12-27-dogear-teil5-offline.md),
 > [Teil 5b](docs/superpowers/plans/2026-12-27-dogear-teil5b-startseite.md),
-> [Teil 6](docs/superpowers/plans/2026-12-28-liber-teil6-web.md).
+> [Teil 6](docs/superpowers/plans/2026-12-28-liber-teil6-web.md),
+> [Teil 7](docs/superpowers/plans/2026-12-28-liber-teil7-verwaltung.md).
 
 ## Aufbau
 
@@ -102,6 +105,8 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `UNRAR` | `unrar` | Pfad zum Programm `unrar` |
 | `LIBER_WEB_DIR` | vom Nix-Paket gesetzt | Ordner mit der gebauten Web-Oberfläche (`index.html`, `assets/`, `pdfjs/`); fehlt er, gibt es keine Web-Oberfläche, die API läuft weiter |
 | `READIUM` | vom Nix-Paket gesetzt | Pfad zum Programm `readium`; fehlt er, lassen sich EPUB nicht im Browser lesen (PDF geht trotzdem) |
+| `ABS_WEB_URL` | leer | Adresse der Audiobookshelf-Weboberfläche (z. B. `https://<server>:8922/audiobookshelf`, nur https, http nur für localhost); leer = kein Knopf «In Audiobookshelf öffnen» |
+| `VERWALTUNG_NUR_LESEN` | nicht gesetzt | `1` = Prüfmodus: jede ändernde Verwaltungsaktion antwortet 503, bevor Audiobookshelf aufgerufen wird |
 | `LIBER_ORIGIN` | leer | Zusätzlich erlaubte `Origin`-Werte für die Web-Oberfläche (Komma-Liste, z. B. `https://<server>:8924`), nur nötig, wenn ein Proxy den `Host`-Header umschreibt |
 
 Das Nix-Paket (`nix build .#server`) belegt `LIBER_WEB_DIR` und `READIUM` vor; selbst
@@ -204,6 +209,36 @@ Sicherheit in Kürze:
   Buchinhalte (EPUB über Readium, Buchdateien, Cover, Audio) kommen mit
   `script-src 'none'` in einer Sandbox und nur mit erlaubtem Dateityp; Skripte und
   `on…`-Attribute in EPUB-Dateien entfernt der Server, Skriptdateien liefert er nie aus.
+
+## Verwaltung
+
+Liber kann die Bibliothek verwalten, ohne die App oder den Browser zu verlassen:
+
+- Bibliothek scannen und eine Übersicht ansehen
+- Angaben bearbeiten (Titel, Autoren, Serie, Beschreibung, Genres, Tags)
+- Cover ersetzen (Upload oder aus einem Suchtreffer)
+- Einträge entfernen
+- Bibliothek abgleichen, nur auf ausdrücklichen Wunsch
+
+Was erlaubt ist, kommt aus dem Audiobookshelf-Konto (Admin, Update, Delete, Upload):
+Liber zeigt nur die Knöpfe, die das Konto nutzen darf, und Audiobookshelf prüft jede
+Änderung nochmals.
+
+Gut zu wissen:
+
+- **Entfernen** nimmt nur den Eintrag aus Audiobookshelf, die Dateien bleiben. Der
+  nächste Scan bringt das Buch zurück, solange die Dateien liegen. Der Lesestand aller
+  Konten sowie Sammlungen und Playlists zu diesem Eintrag gehen verloren. Liber sagt das
+  im Bestätigungsdialog.
+- **Offline-Schutz:** fehlen in einer Bibliothek mehr als 20 % der Einträge (mindestens 5),
+  verweigert Liber das Entfernen (409), weil der Medienordner wohl nicht erreichbar ist.
+  Erst den Ordner prüfen.
+- **Abgleich** läuft nie von selbst.
+- **Cover** lassen sich nur ersetzen, wenn `storeCoverWithItem` in den
+  Audiobookshelf-Bibliothekseinstellungen auf `false` steht. Upload: JPEG, PNG oder
+  WebP, höchstens 10 MiB. Die App entfernt EXIF-Daten (etwa GPS) vor dem Hochladen.
+- Mit `VERWALTUNG_NUR_LESEN=1` werden alle ändernden Aktionen abgelehnt; praktisch für
+  eine Testkopie neben dem Live-Server.
 
 ## Web entwickeln
 
