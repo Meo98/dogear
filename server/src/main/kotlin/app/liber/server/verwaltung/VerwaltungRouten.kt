@@ -218,10 +218,9 @@ fun Route.verwaltungRouten(
                         }
                         // itemsRoh liest nur Buch-Bibliotheken: wer dort fehlt, liegt in einer anderen (Podcasts).
                         val items = abs.itemsRoh(token)
-                        if (items.none { it.id == id }) {
-                            return@delete call.respond(HttpStatusCode.Conflict, Fehler(NUR_BUCH_BIBLIOTHEKEN))
-                        }
-                        if (bibliothekWirktOffline(items, item.libraryId)) {
+                        val gelistet = items.firstOrNull { it.id == id }
+                            ?: return@delete call.respond(HttpStatusCode.Conflict, Fehler(NUR_BUCH_BIBLIOTHEKEN))
+                        if (bibliothekWirktOffline(items, gelistet.libraryId)) {
                             return@delete call.respond(HttpStatusCode.Conflict, Fehler(BIBLIOTHEK_NICHT_ERREICHBAR))
                         }
                     }
@@ -362,7 +361,9 @@ fun Route.verwaltungRouten(
                 try {
                     // Der Header kann lügen: höchstens MAX_COVER_BYTES + 1 Bytes lesen, dann abbrechen. Ein Client,
                     // der den Body hängen lässt, hält den Platz höchstens leseZeitMs.
-                    val gelesen = withTimeoutOrNull(coverUploads.leseZeitMs) { Gelesen(call.receiveChannel().hoechstens(MAX_COVER_BYTES)) }
+                    val gelesen = withTimeoutOrNull(coverUploads.leseZeitMs) {
+                        Gelesen(call.receiveChannel().hoechstens(MAX_COVER_BYTES))
+                    }
                         ?: return@put call.respond(HttpStatusCode.RequestTimeout, Fehler(UPLOAD_ZU_LANGSAM))
                     val bytes = gelesen.bytes
                         ?: return@put call.respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))

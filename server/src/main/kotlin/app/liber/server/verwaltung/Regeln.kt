@@ -31,8 +31,9 @@ private const val OFFLINE_MIN_FEHLEND = 5
 /**
  * Wirkt die Bibliothek [bibliothekId] nicht erreichbar (Medienordner nicht eingehängt)? Ja, wenn darin
  * mindestens [OFFLINE_MIN_FEHLEND] Einträge fehlen (`isMissing`) und das mehr als 20 % ihrer Einträge sind.
- * Ungültige Einträge (`isInvalid`, etwa leere Ordner) zählen nicht: Sie sprechen nicht für einen weggefallenen Ordner.
- * Dann entfernt Liber keinen fehlenden Eintrag, sonst gingen bei einem kurz fehlenden Laufwerk alle verloren.
+ * Ungültige Einträge (`isInvalid`, etwa leere Ordner) zählen nicht: Sie sprechen nicht für einen
+ * weggefallenen Ordner. Dann entfernt Liber keinen fehlenden Eintrag, sonst gingen bei einem kurz fehlenden
+ * Laufwerk alle verloren.
  */
 internal fun bibliothekWirktOffline(items: List<AbsItem>, bibliothekId: String): Boolean {
     val eintraege = items.filter { it.libraryId == bibliothekId }
@@ -177,7 +178,7 @@ internal fun beschreibungAlsHtml(text: String): String =
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
         .replace(Regex("\r?\n"), "<br>")
 
-/** So viele Zeichen ABS-HTML sieht [htmlZuText] höchstens an (Anbieterwerte haben kein Limit; die Regexe sollen klein bleiben). */
+/** So viele Zeichen ABS-HTML sieht [htmlZuText] höchstens an: Anbieterwerte haben kein Limit, die Regexe sollen klein bleiben. */
 internal const val MAX_HTML_EINGABE = 200_000
 
 private val SKRIPT_ODER_STIL = Regex("<(script|style)\\b[^>]*>.*?</\\1\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
