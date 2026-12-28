@@ -16,6 +16,29 @@ internal fun AbsMedia.format(): BuchFormat = when {
     else -> BuchFormat.ANDERES
 }
 
+/**
+ * Autoren aus `authorName`: ABS verbindet die Namen mit «, » (`Book.authorName`). Ein Teil ohne Leerzeichen
+ * gilt wie in ABS (`parseNameString.checkIsALastName`) als Nachname; dann gehört der nächste Teil als
+ * Vorname dazu, und «Nachname, Vorname» bleibt ein Name, unverändert.
+ */
+internal fun autorenAus(authorName: String?): List<String> {
+    if (authorName.isNullOrBlank()) return emptyList()
+    val teile = authorName.split(", ")
+    val namen = ArrayList<String>(teile.size)
+    var i = 0
+    while (i < teile.size) {
+        val teil = teile[i]
+        if (!teil.trim().contains(' ') && i + 1 < teile.size) {
+            namen += "$teil, ${teile[i + 1]}"
+            i += 2
+        } else {
+            namen += teil
+            i++
+        }
+    }
+    return namen
+}
+
 internal fun AbsItem.zuBuch(): Buch {
     val m = media
     val meta = m.metadata
@@ -23,7 +46,7 @@ internal fun AbsItem.zuBuch(): Buch {
         id = id,
         titel = meta.title,
         untertitel = null,
-        autoren = meta.authorName?.takeIf { it.isNotBlank() }?.split(", ") ?: emptyList(),
+        autoren = meta.authors.map { it.name }.filter { it.isNotBlank() }.ifEmpty { autorenAus(meta.authorName) },
         sprecher = emptyList(),
         reihen = meta.seriesName?.takeIf { it.isNotBlank() }?.split(", ")?.map { teil ->
             REIHE_MIT_FOLGE.matchEntire(teil)?.let { Reihe(it.groupValues[1], it.groupValues[2]) } ?: Reihe(teil, null)

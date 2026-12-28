@@ -525,7 +525,7 @@ fun Application.liber(
                 }
             }
             if (abs != null && verwaltung != null && rechte != null) {
-                verwaltungRouten(abs, bib, backend.konten, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads, schatten)
+                verwaltungRouten(bib, backend.konten, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads, schatten)
             } else {
                 route("/verwaltung/{...}") {
                     handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }

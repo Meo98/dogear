@@ -41,11 +41,11 @@ fun leseprofil(buecher: List<Buch>, staende: List<Lesestand>): Leseprofil {
         val w = s.gewicht()
         b.autoren.map { it.trim() }.filter { it.isNotEmpty() }.forEach { autorGewicht.merge(it, w, Int::plus) }
         b.genres.map { it.trim() }.filter { it.isNotEmpty() }.forEach { genres.merge(it, w, Int::plus) }
-        // Nur die erste Reihe zählt; eine Folge, die keine Zahl ist, heisst «ohne Nummer».
+        // Nur die erste Reihe zählt; eine Folge, die keine endliche Zahl ist (auch «NaN»), heisst «ohne Nummer».
         val reihe = b.reihen.firstOrNull()
         val name = reihe?.name?.trim()?.takeIf { it.isNotEmpty() }
         if (name != null) {
-            val nummer = reihe.folge?.toDoubleOrNull()
+            val nummer = reihe.folge?.toDoubleOrNull()?.takeIf { it.isFinite() }
             reihen.merge(name, w to nummer) { alt, neu ->
                 val hoechste = listOfNotNull(alt.second, neu.second).maxOrNull()
                 (alt.first + neu.first) to hoechste

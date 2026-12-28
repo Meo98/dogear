@@ -121,4 +121,14 @@ class LeseprofilTest {
         val p = leseprofil(items, listOf(fort("a", 0.1), fort("b", 0.1), fort("c", 0.1)))
         assertEquals(listOf(ReihenStand("Saga", null), ReihenStand("Andere", 2.0)), p.reihen)
     }
+
+    @Test
+    fun folgeNaNUndUnendlichOhneNummer() {
+        // «NaN», «Infinity» und «1e999» sind für toDoubleOrNull Zahlen, aber keine Bandnummer.
+        for (folge in listOf("NaN", "Infinity", "-Infinity", "1e999")) {
+            val items = listOf(item("a", reihe = "Saga #$folge"), item("b", reihe = "Saga #2"))
+            val p = leseprofil(items, listOf(fort("a", 0.1), fort("b", 0.1)))
+            assertEquals(listOf(ReihenStand("Saga", 2.0)), p.reihen, "Folge «$folge»")
+        }
+    }
 }

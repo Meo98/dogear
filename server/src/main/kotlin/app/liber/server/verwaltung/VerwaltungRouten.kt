@@ -3,7 +3,6 @@ package app.liber.server.verwaltung
 import app.liber.server.BuchIdPruefen
 import app.liber.server.DATEI_CSP
 import app.liber.server.Einstellungen
-import app.liber.server.abs.AbsClient
 import app.liber.server.abs.AbsFehler
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.anfrage.GELOESCHT_MELDUNG
@@ -171,7 +170,6 @@ internal val VerwaltungKontext = createRouteScopedPlugin("VerwaltungKontext", ::
  * Hängt `/verwaltung/…` an (innerhalb von `route("/api")`). Jede Aktion läuft mit dem Token des Aufrufers.
  */
 fun Route.verwaltungRouten(
-    abs: AbsClient,
     bibliothek: Bibliothek,
     konten: Konten,
     verwaltung: AbsVerwaltung,

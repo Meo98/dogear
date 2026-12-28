@@ -53,12 +53,40 @@ class AbsAbbildungTest {
         for (reihe in listOf("Reihe #1.5, Andere", "Foo #bar", "X #", "  ", "", null)) {
             assertEquals(reihe?.takeIf { it.isNotBlank() }, item(null, reihe).zuBuch().reiheText(), "Reihe «$reihe»")
         }
-        val b = item("A, B", "Reihe #1.5, Andere").zuBuch()
-        assertEquals(listOf("A", "B"), b.autoren)
+        val b = item("Ada Beispiel, Max Brod", "Reihe #1.5, Andere").zuBuch()
+        assertEquals(listOf("Ada Beispiel", "Max Brod"), b.autoren)
         assertEquals("Reihe", b.reihen[0].name)
         assertEquals("1.5", b.reihen[0].folge)
         assertEquals("Andere", b.reihen[1].name)
         assertNull(b.reihen[1].folge)
+    }
+
+    @Test
+    fun autorMitKommaBleibtEinName() {
+        // ABS verbindet Autoren mit «, »; ein Teil ohne Leerzeichen ist ein Nachname (ABS `checkIsALastName`),
+        // dann gehört der nächste Teil als Vorname dazu: «Tolkien, J.R.R.» ist ein Name, unverändert.
+        assertEquals(listOf("Tolkien, J.R.R."), item("Tolkien, J.R.R.", null).zuBuch().autoren)
+        assertEquals(listOf("Kafka, Franz", "Brod, Max"), item("Kafka, Franz, Brod, Max", null).zuBuch().autoren)
+        assertEquals(listOf("Franz Kafka", "Brod, Max"), item("Franz Kafka, Brod, Max", null).zuBuch().autoren)
+        assertEquals(listOf("Franz Kafka", "Max Brod"), item("Franz Kafka, Max Brod", null).zuBuch().autoren)
+        // Ein letzter Nachname ohne Vornamen bleibt allein.
+        assertEquals(listOf("Franz Kafka", "Brod"), item("Franz Kafka, Brod", null).zuBuch().autoren)
+        assertEquals("Tolkien, J.R.R.", item("Tolkien, J.R.R.", null).zuBuch().autorText())
+    }
+
+    @Test
+    fun erweiterteAutorenlisteGehtVor() {
+        // Im erweiterten Item stehen die Namen einzeln: genau diese, auch mit Komma im Namen.
+        val i = AbsItem(
+            id = "li_x",
+            media = AbsMedia(
+                metadata = AbsMetadaten(
+                    title = "T", authorName = "Verlag, Inc., Ada Beispiel",
+                    authors = listOf(AbsName("Verlag, Inc."), AbsName("Ada Beispiel")),
+                ),
+            ),
+        )
+        assertEquals(listOf("Verlag, Inc.", "Ada Beispiel"), i.zuBuch().autoren)
     }
 
     @Test
