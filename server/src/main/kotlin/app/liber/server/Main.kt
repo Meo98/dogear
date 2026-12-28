@@ -57,6 +57,13 @@ fun main() {
     )
     // Web-Sitzungen liegen in derselben Datenbank; ohne sie bleibt nur die App (Bearer).
     val webSitzungen = anfragen?.let { WebSitzungen(it) }
+    // Web-Oberfläche nur mit einem Build samt index.html; sonst bleibt `/` 404 und die API läuft weiter.
+    when {
+        einst.webDir == null -> log.info("LIBER_WEB_DIR nicht gesetzt: keine Web-Oberfläche")
+        !Files.isRegularFile(einst.webDir.resolve("index.html")) ->
+            log.warn("LIBER_WEB_DIR {} enthält keine index.html: keine Web-Oberfläche", einst.webDir)
+        else -> log.info("Web-Oberfläche aus {}", einst.webDir)
+    }
     // Nur lokal erreichbar; Tailscale Serve macht den Rest.
     embeddedServer(Netty, port = einst.port, host = "127.0.0.1") {
         liber(abs, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen)

@@ -23,6 +23,8 @@ import app.liber.server.web.CsrfSchutz
 import app.liber.server.web.WEB_SITZUNGEN
 import app.liber.server.web.WebSitzungen
 import app.liber.server.web.bearerToken
+import app.liber.server.web.sicherheitsHeader
+import app.liber.server.web.webAuslieferung
 import app.liber.server.web.webRouten
 import app.liber.server.web.webToken
 import app.liber.shared.GenreAuswahl
@@ -129,6 +131,7 @@ fun Application.liber(
     val comics = ComicDienst(einst.cacheDir)
     val ichCache = IchCache(abs)
     webSitzungen?.let { attributes.put(WEB_SITZUNGEN, it) }
+    sicherheitsHeader()
     install(ContentNegotiation) { json(LiberJson) }
     install(StatusPages) {
         exception<AbsFehler> { call, e ->
@@ -450,7 +453,12 @@ fun Application.liber(
                     call.respond(HttpStatusCode.NoContent)
                 }
             }
+            // Letzte Route: Unbekanntes unter /api bleibt JSON-404 und fällt nie auf die Web-Oberfläche (index.html).
+            route("{...}") {
+                handle { call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden")) }
+            }
         }
+        einst.webDir?.let { webAuslieferung(it) }
     }
 }
 

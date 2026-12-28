@@ -19,6 +19,8 @@ data class Einstellungen(
     val openLibraryUrl: String = "https://openlibrary.org",
     /** Open-Library-Sprachcode, deren Treffer zuerst kommen; null = keine Bevorzugung. */
     val vorschlagSprache: String? = "ger",
+    /** Ordner mit dem Web-Build (`index.html`, `assets/`, `pdfjs/`); null = keine Web-Oberfläche. */
+    val webDir: Path? = null,
 ) {
     companion object {
         fun ausUmgebung(env: Map<String, String>): Einstellungen = Einstellungen(
@@ -34,6 +36,7 @@ data class Einstellungen(
                 ?: listOf("openlibrary", "shelfmark"),
             openLibraryUrl = env["OPENLIBRARY_URL"] ?: "https://openlibrary.org",
             vorschlagSprache = (env["VORSCHLAG_SPRACHE"] ?: "ger").trim().takeIf { it.isNotEmpty() },
+            webDir = env["LIBER_WEB_DIR"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it) },
         )
     }
 }
