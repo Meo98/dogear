@@ -20,7 +20,10 @@ internal fun istWebAdresse(url: String): Boolean {
         return false
     }
     val schema = uri.scheme?.lowercase()
-    return (schema == "http" || schema == "https") && !uri.host.isNullOrEmpty()
+    if (schema != "http" && schema != "https") return false
+    // java.net.URI liefert für Hostnamen mit «_» (im Heimnetz üblich) host == null; dann Androids Uri fragen.
+    val host = uri.host ?: Uri.parse(url).host
+    return !host.isNullOrEmpty()
 }
 
 /**

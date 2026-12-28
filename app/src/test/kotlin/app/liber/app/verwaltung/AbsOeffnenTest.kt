@@ -45,6 +45,18 @@ class AbsOeffnenTest {
     }
 
     @Test
+    fun `hostMitUnterstrich`() {
+        // java.net.URI kennt «_» im Hostnamen nicht (host == null); solche Namen gibt es im Heimnetz trotzdem.
+        assertEquals("http://abs_server:13378/config/libraries", absZiel("http://abs_server:13378", null))
+        assertEquals("https://mein_abs.lan/item/li_1", absZiel("https://mein_abs.lan/", "li_1"))
+        assertEquals("https://nutzer@mein_abs.lan/config/libraries", absZiel("https://nutzer@mein_abs.lan", null))
+        // Weiterhin nur http(s) mit Host.
+        for (roh in listOf("ftp://mein_abs.lan", "intent://mein_abs#Intent;end", "http://:80", "https://@")) {
+            assertNull(absZiel(roh, null), roh)
+        }
+    }
+
+    @Test
     fun `oeffnenNurHttp`() {
         val k = RuntimeEnvironment.getApplication()
         val schatten = shadowOf(k)
