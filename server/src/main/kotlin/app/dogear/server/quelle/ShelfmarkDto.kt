@@ -27,8 +27,11 @@ data class SmBuch(
     val series_position: Double? = null,
     /** ISO 639-1; bei Hardcover meist null. */
     val language: String? = null,
-    /** Titel der Ausgaben je Sprache (Name und Kürzel, z. B. "German"/"de" → "Der Prozess"); nur `metadata/book`. */
-    val titles_by_language: Map<String, String>? = null,
+    /**
+     * Titel der Ausgaben je Sprache (Name und Kürzel, z. B. "German"/"de" → "Der Prozess"); nur `metadata/book`.
+     * Einzelne Werte können null sein; die zählen nicht.
+     */
+    val titles_by_language: Map<String, String?>? = null,
 )
 
 /**

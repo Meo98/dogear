@@ -72,11 +72,19 @@ private const val DEUTSCH_SUCHWORT = "German"
 /** Die Zusatzsuche geht nur an Prowlarr: nur Indexer kennen Sprach-Tags im Release-Namen. */
 private const val ZUSATZ_QUELLE = "prowlarr"
 
+/** So lange wird eine Zusatzsuche ohne passendes deutsches Release nicht wiederholt (Usenet-Tageslimits). */
+const val ZUSATZ_OHNE_TREFFER_MS = 6L * 60 * 60 * 1000
+
 /**
  * Spricht mit Shelfmark (auf meo ohne Anmeldung, nur lokal). Wählt nie Quellen und ändert keine Einstellungen.
  * [uhr] nur für Tests (Ablauf der gemerkten Angebote). [cover] merkt Cover-Pfade (im Betrieb dauerhaft).
  * [standardSprache] (ISO 639-1) gilt für Funde ohne eigene Sprache (Hardcover liefert keine); null = keine
  * Zusatzsuche, Sprache dann nur aus den Release-Buchdaten.
+ *
+ * Bewusst so: Im Betrieb ist [standardSprache] «de» (`VORSCHLAG_SPRACHE=ger`), und Hardcover meldet nie eine
+ * Sprache. Damit gilt jeder Fund ohne Sprache als deutsch – auch ein englisches Buch. Dessen englische Releases
+ * bekommen in [bewerte] einen Abzug, und es läuft eine Zusatzsuche «… German». Für einen deutschsprachigen
+ * Einzelnutzer ist das gewollt; der Negativ-Cache ([ZUSATZ_OHNE_TREFFER_MS]) hält die Zusatzsuchen dabei klein.
  */
 class ShelfmarkClient(
     basisUrl: String,
@@ -111,6 +119,11 @@ class ShelfmarkClient(
      */
     private val gemerkt = object : LinkedHashMap<String, Releases>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Releases>) = size > 200
+    }
+
+    /** Zeitpunkt der letzten Zusatzsuche ohne passendes deutsches Release je `quelleId|art` (Negativ-Cache). */
+    private val zusatzOhneTreffer = object : LinkedHashMap<String, Long>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>) = size > 2000
     }
 
     /**
@@ -186,18 +199,19 @@ class ShelfmarkClient(
      * Releases mit `source_id` in [gesperrt] («Falsches Buch») fehlen.
      */
     suspend fun angebote(quelleId: String, art: Art, gesperrt: Set<String> = emptySet()): List<Angebot> =
-        releases(quelleId, art).liste.filter { it.aufgabeId !in gesperrt }.map { it.angebot }
+        releases(quelleId, art, gesperrt).liste.filter { it.aufgabeId !in gesperrt }.map { it.angebot }
 
     /**
-     * Wählt das gewünschte (undurchsichtige [angebotId]) Angebot ungefiltert, sonst unter den zum Buch
+     * Wählt das gewünschte (undurchsichtige [angebotId]) Angebot ohne Titelprüfung, sonst unter den zum Buch
      * passenden Releases ([passtZumBuch]) das nach [bewerte] beste. Nimmt die gemerkten Releases;
      * nur ohne Angebot der Art dort wird neu gesucht. null = kein Angebot (der Art bzw. mit [angebotId]);
      * [KeinPassendesAngebot] = Angebote da, aber keines passt sicher zum Buch (oder alle passenden sind
-     * [gesperrt]). Die automatische Wahl überspringt Releases mit `source_id` in [gesperrt].
+     * [gesperrt]). Die automatische Wahl überspringt Releases mit `source_id` in [gesperrt];
+     * ist das gewünschte Angebot gesperrt (veraltete Liste von vor «Falsch»), folgt [GesperrtesAngebot].
      */
     suspend fun waehlen(quelleId: String, art: Art, angebotId: String?, gesperrt: Set<String> = emptySet()): Auswahl? {
         gemerkte(quelleId, art)?.let { r -> auswahl(quelleId, r, art, angebotId, gesperrt)?.let { return it } }
-        return auswahl(quelleId, releases(quelleId, art), art, angebotId, gesperrt)
+        return auswahl(quelleId, releases(quelleId, art, gesperrt), art, angebotId, gesperrt)
     }
 
     /** Löst den Download der [auswahl] aus. Shelfmark vergibt `source_id` als Aufgaben-ID. */
@@ -268,8 +282,12 @@ class ShelfmarkClient(
     }
 
     private fun auswahl(quelleId: String, r: Releases, art: Art, angebotId: String?, gesperrt: Set<String>): Auswahl? {
-        // Bewusst gewählt: nicht filtern.
-        if (angebotId != null) return r.liste.firstOrNull { it.angebot.angebotId == angebotId }
+        // Bewusst gewählt: keine Titelprüfung, aber nie eine als falsch markierte Version.
+        if (angebotId != null) {
+            val gewaehlt = r.liste.firstOrNull { it.angebot.angebotId == angebotId } ?: return null
+            if (gewaehlt.aufgabeId in gesperrt) throw GesperrtesAngebot()
+            return gewaehlt
+        }
         val vonArt = r.liste.filter { it.angebot.art == art }
         if (vonArt.isEmpty()) return null
         val passend = vonArt.filter { a ->
@@ -282,7 +300,7 @@ class ShelfmarkClient(
     /** [passtZumBuch] gegen alle bekannten Titel; ohne Buchdaten nicht prüfbar, also nie automatisch. */
     private fun passt(quelleId: String, a: Auswahl): Boolean {
         val buch = a.buch ?: return false
-        val titel = (listOf(buch.title) + buch.titles_by_language.orEmpty().values + listOfNotNull(gemerkterTitel(quelleId)))
+        val titel = (listOf(buch.title) + buch.titles_by_language.orEmpty().values.filterNotNull() + listOfNotNull(gemerkterTitel(quelleId)))
             .filter { it.isNotBlank() }.distinct()
         return passtZumBuch(a.angebot.titel, a.releaseAutor, titel, buch.authors)
     }
@@ -308,6 +326,18 @@ class ShelfmarkClient(
         gemerkt[schluessel(quelleId, art)] = r
     }
 
+    /** Kürzlich ([ZUSATZ_OHNE_TREFFER_MS]) schon ohne passendes deutsches Release zusätzlich gesucht? */
+    @Synchronized
+    private fun zusatzKuerzlichOhneTreffer(quelleId: String, art: Art): Boolean {
+        val zeit = zusatzOhneTreffer[schluessel(quelleId, art)] ?: return false
+        return uhr() - zeit < ZUSATZ_OHNE_TREFFER_MS
+    }
+
+    @Synchronized
+    private fun zusatzOhneTrefferMerken(quelleId: String, art: Art) {
+        zusatzOhneTreffer[schluessel(quelleId, art)] = uhr()
+    }
+
     /** Undurchsichtige, pro Prozess stabile ID zu einer Shelfmark-`source_id`. */
     private fun undurchsichtig(sourceId: String): String {
         val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(idSchluessel, "HmacSHA256")) }
@@ -318,9 +348,11 @@ class ShelfmarkClient(
      * Releases samt Buchdaten frisch aus Shelfmark (und gemerkt), nach [bewerte] sortiert; jedes Angebot mit
      * seinem rohen JSON. Hat ein deutscher Fund danach kein passendes ([passt]) deutsch markiertes Release, folgt
      * eine Zusatzsuche «<deutscher Titel> German» (Shelfmark-`manual_query`, nur Prowlarr); ihre neuen Releases
-     * kommen dazu, Fehler darin zählen nicht. Nur bei Bedarf: Usenet-Indexer haben Tageslimits.
+     * kommen dazu, Fehler darin zählen nicht. Releases in [gesperrt] zählen dabei nicht als vorhanden.
+     * Nur bei Bedarf: Usenet-Indexer haben Tageslimits. Brachte die Zusatzsuche selbst kein passendes deutsches
+     * Release, ruht sie für diesen Fund und diese Art [ZUSATZ_OHNE_TREFFER_MS] lang (ein Fehler zählt nicht so).
      */
-    private suspend fun releases(quelleId: String, art: Art): Releases {
+    private suspend fun releases(quelleId: String, art: Art, gesperrt: Set<String>): Releases {
         val treffer = requireNotNull(QUELLE_ID.matchEntire(quelleId)) { "Ungültige quelleId" }
         val (provider, buchId) = treffer.destructured
         val antwort = shelfmark {
@@ -333,13 +365,17 @@ class ShelfmarkClient(
         val fundSprache = sprachCode(antwort.book?.language) ?: sprachCode(standardSprache)
         var liste = auswahlen(antwort.releases, antwort.book)
         val zusatzTitel = deutscherSuchtitel(antwort.book)
+        fun deutschUndPassend(a: Auswahl) =
+            a.angebot.art == art && a.aufgabeId !in gesperrt && istDeutsch(a) && passt(quelleId, a)
         val brauchtZusatz = standardSprache != null && fundSprache == "de" && zusatzTitel != null &&
-            liste.none { it.angebot.art == art && istDeutsch(it) && passt(quelleId, it) }
+            liste.none(::deutschUndPassend) && !zusatzKuerzlichOhneTreffer(quelleId, art)
         if (brauchtZusatz) {
             val zusatz = zusatzsuche(provider, buchId, art, "$zusatzTitel $DEUTSCH_SUCHWORT")
             if (zusatz != null) {
                 val bekannt = liste.map { it.aufgabeId }.toSet()
-                liste = liste + auswahlen(zusatz.releases, antwort.book).filter { it.aufgabeId !in bekannt }
+                val neu = auswahlen(zusatz.releases, antwort.book).filter { it.aufgabeId !in bekannt }
+                liste = liste + neu
+                if (liste.none(::deutschUndPassend)) zusatzOhneTrefferMerken(quelleId, art)
             }
         }
         val sortiert = liste.sortedByDescending { bewerte(it.angebot, fundSprache, it.merkmale) }

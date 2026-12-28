@@ -8,6 +8,9 @@ import java.util.Collections
 /** Es gibt Angebote, aber keines gehört sicher zum gesuchten Buch: nicht automatisch anfordern. */
 class KeinPassendesAngebot : Exception("Keine passende Version gefunden")
 
+/** Das ausdrücklich gewählte Angebot hat der Benutzer als «Falsches Buch» gesperrt. */
+class GesperrtesAngebot : Exception("Gesperrte Version")
+
 /**
  * Wörter, die allein keinen Titel ausmachen (Artikel, Pronomen, Präpositionen; de/en/fr).
  * Ein Kerntitel mit weniger als zwei anderen Wörtern verlangt den Autor-Nachnamen im Release.

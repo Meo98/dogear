@@ -408,8 +408,13 @@ class ShelfmarkClientTest {
     private val zusatzsuche = antwortMit(prozessBuch, deutsch, neuDeutsch)
 
     /** Shelfmark-Attrappe; zählt Release-Suchen als «manual_query|source». */
-    private fun prozessClient(haupt: String, zusatz: String? = zusatzsuche, suchen: MutableList<String>) =
-        client(standardSprache = "de") { req ->
+    private fun prozessClient(
+        haupt: String,
+        zusatz: String? = zusatzsuche,
+        suchen: MutableList<String>,
+        uhr: () -> Long = System::currentTimeMillis,
+    ) =
+        client(uhr = uhr, standardSprache = "de") { req ->
             assertEquals("/api/releases", req.url.encodedPath, "nur Release-Suchen")
             val q = req.url.parameters["manual_query"]
             suchen += "${q ?: "-"}|${req.url.parameters["source"] ?: "-"}|${req.url.parameters["content_type"]}"
@@ -459,6 +464,74 @@ class ShelfmarkClientTest {
         val fremd = release("x1", "Pendas .Devin.O.-.Der.Auschwitz-Prozess.-.Voelkermord.vor.Gericht.ebook.german.epub", 1_563_625)
         prozessClient(antwortMit(prozessBuch, englisch, fremd), suchen = suchen).angebote("hardcover:29886", Art.BUCH)
         assertEquals(2, suchen.size)
+    }
+
+    @Test
+    fun zusatzsucheOhneTrefferWirdSechsStundenNichtWiederholt() = runTest {
+        // Usenet-Indexer haben Tageslimits: ein ergebnisloser Zusatz feuert nicht bei jedem Angebote-Aufruf.
+        val suchen = mutableListOf<String>()
+        var jetzt = 1_000_000L
+        val sm = prozessClient(
+            antwortMit(prozessBuch, englisch, unmarkiert),
+            zusatz = antwortMit(prozessBuch, englisch),
+            suchen = suchen,
+            uhr = { jetzt },
+        )
+        sm.angebote("hardcover:29886", Art.BUCH)
+        assertEquals(2, suchen.size)
+        jetzt += 60 * 60 * 1000L
+        sm.angebote("hardcover:29886", Art.BUCH)
+        assertEquals(listOf("-|-|ebook"), suchen.drop(2), "kein zweiter Zusatz innert 6 h")
+        // Gilt pro Art: das Hörbuch sucht selbst.
+        sm.angebote("hardcover:29886", Art.HOERBUCH)
+        assertEquals("der prozess German|prowlarr|audiobook", suchen.last())
+        // Nach 6 h wieder.
+        jetzt += 5 * 60 * 60 * 1000L + 1
+        sm.angebote("hardcover:29886", Art.BUCH)
+        assertEquals("der prozess German|prowlarr|ebook", suchen.last())
+    }
+
+    @Test
+    fun zusatzsucheMitTrefferBleibtOhneSperre() = runTest {
+        // Brachte der Zusatz ein passendes deutsches Release, gibt es keine Negativ-Merkung.
+        val suchen = mutableListOf<String>()
+        val sm = prozessClient(antwortMit(prozessBuch, englisch, unmarkiert), suchen = suchen)
+        sm.angebote("hardcover:29886", Art.BUCH)
+        sm.angebote("hardcover:29886", Art.BUCH)
+        assertEquals(4, suchen.size)
+    }
+
+    @Test
+    fun gesperrtesDeutschesReleaseVerhindertZusatzsucheNicht() = runTest {
+        // Das einzige passende deutsche Release ist als falsch markiert: es zählt nicht als vorhanden.
+        val suchen = mutableListOf<String>()
+        val sm = prozessClient(antwortMit(prozessBuch, englisch, deutsch), suchen = suchen)
+        val liste = sm.angebote("hardcover:29886", Art.BUCH, gesperrt = setOf("d2"))
+        assertEquals(listOf("-|-|ebook", "der prozess German|prowlarr|ebook"), suchen)
+        assertEquals("Franz.Kafka.Der.Prozess.German.Retail.EPUB", liste.first().titel)
+        assertTrue(liste.none { it.titel.contains("ebook.german") }, liste.toString())
+        // Die automatische Wahl bekommt das neue deutsche Release.
+        assertEquals("d3", sm.waehlen("hardcover:29886", Art.BUCH, null, gesperrt = setOf("d2"))?.aufgabeId)
+    }
+
+    @Test
+    fun manuelleWahlEinesGesperrtenAngebotsWirdAbgelehnt() = runTest {
+        // Veraltete Angebotsliste von vor «Falsch»: die gesperrte Version nie wieder anfordern.
+        val sm = client { respond(antwortMit(prozessBuch, englisch, deutsch), HttpStatusCode.OK, json) }
+        val id = sm.angebote("hardcover:29886", Art.BUCH).first { it.titel.contains("ebook.german") }.angebotId
+        assertFailsWith<GesperrtesAngebot> { sm.waehlen("hardcover:29886", Art.BUCH, id, gesperrt = setOf("d2")) }
+        // Ohne Sperre geht dieselbe ID durch.
+        assertEquals("d2", sm.waehlen("hardcover:29886", Art.BUCH, id)?.aufgabeId)
+    }
+
+    @Test
+    fun uebersetzteTitelMitNullWerdenIgnoriert() = runTest {
+        // Shelfmark kann in titles_by_language null liefern; das darf die Angebote nicht kippen.
+        val buch = prozessBuch.replace("\"en\":\"The Trial\"}", "\"en\":\"The Trial\",\"fr\":null}")
+        assertTrue(buch.contains("\"fr\":null"))
+        val sm = client { respond(antwortMit(buch, unmarkiert), HttpStatusCode.OK, json) }
+        assertEquals(1, sm.angebote("hardcover:29886", Art.BUCH).size)
+        assertEquals("d1", sm.waehlen("hardcover:29886", Art.BUCH, null)?.aufgabeId)
     }
 
     @Test
