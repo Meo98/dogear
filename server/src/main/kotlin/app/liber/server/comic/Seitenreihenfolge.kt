@@ -4,7 +4,7 @@ private val BILD_ENDUNGEN = setOf("jpg", "jpeg", "png", "webp", "gif")
 
 /** Filtert Bilder heraus (ohne `__MACOSX/` und versteckte Dateien) und sortiert natürlich. */
 fun seitenSortieren(namen: List<String>): List<String> =
-    namen.filter { istSeite(it) }.sortedWith(NATUERLICH)
+    namen.filter { istSeite(it) }.sortedWith(NATUERLICHE_REIHENFOLGE)
 
 private fun istSeite(name: String): Boolean {
     val teile = name.replace('\\', '/').split('/')
@@ -14,8 +14,8 @@ private fun istSeite(name: String): Boolean {
     return datei.substringAfterLast('.', "").lowercase() in BILD_ENDUNGEN
 }
 
-/** Vergleicht Zifferngruppen als Zahlen (`_2` vor `_10`), Rest ohne Gross/Klein. */
-private val NATUERLICH = Comparator<String> { a, b ->
+/** Vergleicht Zifferngruppen als Zahlen (`_2` vor `_10`), Rest ohne Gross/Klein. Auch für Spuren (bibliothek). */
+internal val NATUERLICHE_REIHENFOLGE = Comparator<String> { a, b ->
     val x = zerlegen(a)
     val y = zerlegen(b)
     for (i in 0 until minOf(x.size, y.size)) {
