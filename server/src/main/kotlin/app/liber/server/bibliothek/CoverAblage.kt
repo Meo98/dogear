@@ -89,7 +89,9 @@ class CoverAblage(stateDir: Path, cacheDir: Path) {
 
     /**
      * Zieht die Originale von [alt] nach [neu] um (ID-Umschreibung, I1); die Vorschauen von [alt] werden verworfen
-     * (sie entstehen neu). Hat [alt] keine Originale, passiert nichts. Wirft, wenn [neu] schon Originale hat.
+     * (sie entstehen neu). Der Aufrufer stellt sicher, dass in der Datenbank noch [alt] gilt. Gibt es unter [neu]
+     * schon einen Ordner, ist er verwaist (Rest eines abgebrochenen Laufs) und wird vorher entfernt. Hat [alt] keine
+     * Originale, bleibt [neu] unberührt: Nach einem Absturz zwischen Umzug und Commit liegen sie schon dort.
      */
     fun umbenennen(alt: String, neu: String) {
         pruefeId(alt)
@@ -98,7 +100,10 @@ class CoverAblage(stateDir: Path, cacheDir: Path) {
         val nach = originale.resolve(neu)
         synchronized(sperre(von)) {
             synchronized(sperre(nach)) {
-                if (Files.isDirectory(von)) Files.move(von, nach, StandardCopyOption.ATOMIC_MOVE)
+                if (Files.isDirectory(von)) {
+                    if (Files.exists(nach, java.nio.file.LinkOption.NOFOLLOW_LINKS)) nach.toFile().deleteRecursively()
+                    Files.move(von, nach, StandardCopyOption.ATOMIC_MOVE)
+                }
             }
         }
         val cache = vorschauen.resolve(alt)

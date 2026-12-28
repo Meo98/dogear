@@ -39,8 +39,14 @@ data class BuchZeile(
     val vonHand: Set<String>,
     /** Die ID stammt nicht (sicher) aus ABS; ein Vollscan darf sie auf die ABS-ID umschlüsseln (Fix-Welle C, I1). */
     val absIdOffen: Boolean = false,
-    /** Ungültig nur wegen Zeitüberschreitung/Auslastung: der nächste Lauf liest das Buch neu. */
+    /** Ungültig nur wegen Zeitüberschreitung/Auslastung: ein späterer Lauf (ab [erneutAb]) liest das Buch neu. */
     val erneutLesen: Boolean = false,
+    /** Eigene ID, gegen ABS geprüft (mehrdeutig, ABS-ID vergeben oder lokaler Fortschritt): bleibt eigen. */
+    val absIdGeprueft: Boolean = false,
+    /** Lesungen mit vorübergehendem Fehler seit der letzten Dateiänderung (höchstens 3). */
+    val erneutVersuche: Int = 0,
+    /** Frühester Zeitpunkt des nächsten Neulesens (ms), nur mit [erneutLesen]. */
+    val erneutAb: Long? = null,
 )
 
 /** Eine Datei eines Buchs; [art] ist `ebook`, `ebook_neben`, `audio`, `bild`, `beigabe` oder `sonst`. */
@@ -90,6 +96,9 @@ data class Ortsangabe(
 data class FtsText(val titel: String, val personen: String, val reihe: String, val beschreibung: String)
 
 private const val ROLLE_AUTOR = "autor"
+
+/** Schlüssel in `zustand`: erster vollständiger Vollscan (I3). */
+private const val ERSTSCAN = "erstscan_fertig"
 private const val ROLLE_SPRECHER = "sprecher"
 
 /**
@@ -360,7 +369,7 @@ class BibliothekDb(private val db: AnfrageDb) {
             "wurzel", "relpfad", "ist_datei", "dev", "ino", "fingerprint", "groesse", "format", "titel", "untertitel",
             "beschreibung_html", "beschreibung", "isbn", "asin", "sprache", "verlag", "jahr", "genres", "tags", "dauer",
             "cover", "cover_hash", "hinzugefuegt", "geaendert", "gescannt", "fehlt_seit", "ungueltig", "von_hand",
-            "abs_id_offen", "erneut_lesen",
+            "abs_id_offen", "erneut_lesen", "erneut_versuche", "erneut_ab",
         )
         // Upsert statt REPLACE: REPLACE löscht die alte Zeile, und die Kaskade nähme Spuren und Kapitel mit.
         val sql = "INSERT INTO buch (id, ${spalten.joinToString()}) VALUES (?${", ?".repeat(spalten.size)}) " +
@@ -396,8 +405,10 @@ class BibliothekDb(private val db: AnfrageDb) {
             ps.langOderNull(++i, z.fehltSeit)
             ps.setInt(++i, if (b.ungueltig) 1 else 0)
             ps.setString(++i, LiberJson.encodeToString(textListe, z.vonHand.toList()))
-            ps.setInt(++i, if (z.absIdOffen) 1 else 0)
+            ps.setInt(++i, if (!z.absIdOffen) 0 else if (z.absIdGeprueft) 2 else 1)
             ps.setInt(++i, if (z.erneutLesen) 1 else 0)
+            ps.setInt(++i, z.erneutVersuche)
+            ps.langOderNull(++i, z.erneutAb)
             ps.executeUpdate()
         }
     }
@@ -473,24 +484,66 @@ class BibliothekDb(private val db: AnfrageDb) {
             vonHand = LiberJson.decodeFromString(textListe, getString("von_hand")).toSet(),
             absIdOffen = getInt("abs_id_offen") != 0,
             erneutLesen = getInt("erneut_lesen") != 0,
+            absIdGeprueft = getInt("abs_id_offen") == 2,
+            erneutVersuche = getInt("erneut_versuche"),
+            erneutAb = langOderNull("erneut_ab"),
         )
     }
 
-    /** true, solange `buch` keine Zeile hat (Hybrid-Weiche, Fix-Welle C, I3). */
-    fun leer(): Boolean = synchronized(db) {
-        verbindung.createStatement().use { st -> st.executeQuery("SELECT NOT EXISTS (SELECT 1 FROM buch)").use { it.next(); it.getInt(1) != 0 } }
+    /** Ob schon einmal ein vollständiger Vollscan durchlief (Hybrid-Weiche, I3; Tabelle `zustand`). */
+    fun erstscanFertig(): Boolean = synchronized(db) {
+        liste("SELECT 1 FROM zustand WHERE schluessel = ?", ERSTSCAN) { 1 }.isNotEmpty()
+    }
+
+    /** Merkt, dass ein vollständiger Vollscan durchlief (bleibt gesetzt). */
+    fun erstscanFertigSetzen(jetzt: Long) = synchronized(db) {
+        verbindung.prepareStatement("INSERT OR IGNORE INTO zustand (schluessel, wert) VALUES (?, ?)").use { ps ->
+            ps.setString(1, ERSTSCAN); ps.setString(2, jetzt.toString())
+            ps.executeUpdate()
+        }
+        Unit
     }
 
     /**
-     * Seit wann der Kandidat [relPfad] in Wurzel [wurzelId] auf ein ABS-Item wartet; beim ersten Mal wird [jetzt]
-     * gemerkt (Tabelle `wartet_auf_abs`, I1).
+     * Wie lange der Kandidat [relPfad] in Wurzel [wurzelId] schon auf ein ABS-Item wartet (ms), gezählt nur über
+     * Prüfungen mit erreichbarem ABS (I1): Beim ersten Mal 0, danach kommt die Zeit seit der letzten erfolgreichen
+     * Prüfung dazu; war die Uhr pausiert ([wartenPausieren]), läuft sie erst ab [jetzt] wieder.
      */
-    fun wartetSeit(wurzelId: Long, relPfad: String, jetzt: Long): Long = synchronized(db) {
-        verbindung.prepareStatement("INSERT OR IGNORE INTO wartet_auf_abs (wurzel, relpfad, erstmals) VALUES (?, ?, ?)").use { ps ->
-            ps.setLong(1, wurzelId); ps.setString(2, relPfad); ps.setLong(3, jetzt)
-            ps.executeUpdate()
+    fun gewartet(wurzelId: Long, relPfad: String, jetzt: Long): Long = synchronized(db) {
+        var ergebnis = 0L
+        transaktion {
+            verbindung.prepareStatement(
+                "INSERT OR IGNORE INTO wartet_auf_abs (wurzel, relpfad, erstmals, gewartet, zuletzt) VALUES (?, ?, ?, 0, NULL)",
+            ).use { ps ->
+                ps.setLong(1, wurzelId); ps.setString(2, relPfad); ps.setLong(3, jetzt)
+                ps.executeUpdate()
+            }
+            verbindung.prepareStatement(
+                "UPDATE wartet_auf_abs SET gewartet = gewartet + CASE WHEN zuletzt IS NULL THEN 0 ELSE MAX(0, ? - zuletzt) END, " +
+                    "zuletzt = ? WHERE wurzel = ? AND relpfad = ?",
+            ).use { ps ->
+                ps.setLong(1, jetzt); ps.setLong(2, jetzt); ps.setLong(3, wurzelId); ps.setString(4, relPfad)
+                ps.executeUpdate()
+            }
+            ergebnis = liste("SELECT gewartet FROM wartet_auf_abs WHERE wurzel = ? AND relpfad = ?", wurzelId, relPfad) { it.getLong(1) }.single()
         }
-        liste("SELECT erstmals FROM wartet_auf_abs WHERE wurzel = ? AND relpfad = ?", wurzelId, relPfad) { it.getLong(1) }.single()
+        ergebnis
+    }
+
+    /** ABS ist nicht erreichbar: Der Kandidat wird gemerkt, seine Wartezeit steht still (I1). */
+    fun wartenPausieren(wurzelId: Long, relPfad: String, jetzt: Long) = synchronized(db) {
+        transaktion {
+            verbindung.prepareStatement(
+                "INSERT OR IGNORE INTO wartet_auf_abs (wurzel, relpfad, erstmals, gewartet, zuletzt) VALUES (?, ?, ?, 0, NULL)",
+            ).use { ps ->
+                ps.setLong(1, wurzelId); ps.setString(2, relPfad); ps.setLong(3, jetzt)
+                ps.executeUpdate()
+            }
+            verbindung.prepareStatement("UPDATE wartet_auf_abs SET zuletzt = NULL WHERE wurzel = ? AND relpfad = ?").use { ps ->
+                ps.setLong(1, wurzelId); ps.setString(2, relPfad)
+                ps.executeUpdate()
+            }
+        }
     }
 
     /** Alle wartenden Kandidaten als (Wurzel, relpfad). */
@@ -519,6 +572,15 @@ class BibliothekDb(private val db: AnfrageDb) {
     /** ABS meldet für das Buch [id] genau diese ID: Sie gilt nun als übernommen (`abs_id_offen = 0`). */
     fun absIdBestaetigen(id: String) = synchronized(db) {
         verbindung.prepareStatement("UPDATE buch SET abs_id_offen = 0 WHERE id = ?").use { ps ->
+            ps.setString(1, id)
+            ps.executeUpdate()
+        }
+        Unit
+    }
+
+    /** Die eigene ID von [id] ist gegen ABS geprüft und bleibt eigen (`abs_id_offen = 2`): kein nächtlicher ABS-Abgleich. */
+    fun absIdGeprueftSetzen(id: String) = synchronized(db) {
+        verbindung.prepareStatement("UPDATE buch SET abs_id_offen = 2 WHERE id = ? AND abs_id_offen = 1").use { ps ->
             ps.setString(1, id)
             ps.executeUpdate()
         }

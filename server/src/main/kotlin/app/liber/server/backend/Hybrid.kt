@@ -23,7 +23,7 @@ private val log = LoggerFactory.getLogger("app.liber.server.backend.Hybrid")
  * Zuerst wird das Token geprüft ([Aufrufer.ich], sonst 401), erst dann das Recht.
  *
  * Solange die eigene Bibliothek nicht bereit ist ([nativBereit] false: kein Admin-Token für die ID-Übernahme oder
- * `buch` noch leer), bekommen auch Admins den ABS-Weg (Fix-Welle C, I3). Das steht einmal je Wechsel im Log
+ * erster Vollscan noch nicht fertig), bekommen auch Admins den ABS-Weg (Fix-Welle C, I3). Das steht einmal je Wechsel im Log
  * (WARN beim Ausweichen, INFO zurück), nicht bei jeder Anfrage.
  */
 internal class Weiche(
@@ -37,7 +37,7 @@ internal class Weiche(
         if (!istAdmin(a.token)) return false
         if (!nativBereit()) {
             if (ausgewichen.compareAndSet(false, true)) {
-                log.warn("Eigene Bibliothek nicht bereit (kein ABS_ADMIN_TOKEN_FILE oder noch kein Buch): Admins lesen über ABS")
+                log.warn("Eigene Bibliothek nicht bereit (kein ABS_ADMIN_TOKEN_FILE oder erster Vollscan nicht fertig): Admins lesen über ABS")
             }
             return false
         }
@@ -76,7 +76,21 @@ class HybridBibliothek(
 
     override suspend fun loeschen(a: Aufrufer, id: String): Boolean = weg(a).loeschen(a, id)
 
-    override suspend fun scanAnstossen(a: Aufrufer) = weg(a).scanAnstossen(a)
+    /**
+     * Ein Admin (nativ) stösst zusätzlich den ABS-Scan mit seinem Token an: ABS legt das Item an (für Inhalte nur
+     * lesend), damit die ID-Übernahme greift; scheitert das, läuft der eigene Scan trotzdem (Review Fix-Welle C, I1).
+     */
+    override suspend fun scanAnstossen(a: Aufrufer) {
+        if (!weiche.nativ(a)) return abs.scanAnstossen(a)
+        try {
+            abs.scanAnstossen(a)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.warn("ABS-Scan nicht angestossen ({}): eigener Scan läuft trotzdem", e.toString())
+        }
+        nativ.scanAnstossen(a)
+    }
 }
 
 /** [Fortschritte] je Aufrufer: [nativ] für Admins, [abs] für alle anderen (siehe [Weiche]). */

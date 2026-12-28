@@ -111,7 +111,7 @@ class DatenbankUmzugTest {
             fun wert(sql: String): String? = db.verbindung.createStatement().use { st ->
                 st.executeQuery(sql).use { rs -> if (rs.next()) rs.getString(1) else null }
             }
-            assertEquals("10", wert("PRAGMA user_version"))
+            assertEquals("11", wert("PRAGMA user_version"))
             assertEquals("1", wert("PRAGMA foreign_keys"))
             assertEquals(listOf("Momo"), db.fuerBenutzer("u1").map { it.titel })
             val sitzungen = WebSitzungen(db, uhr = { 1_766_000_000_000 })
@@ -128,7 +128,7 @@ class DatenbankUmzugTest {
         // Zweites Öffnen: nichts doppelt, Version bleibt.
         AnfrageDb(pfad).use { db ->
             assertEquals(1, db.fuerBenutzer("u1").size)
-            assertEquals(10, db.verbindung.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { it.getInt(1) } })
+            assertEquals(11, db.verbindung.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { it.getInt(1) } })
         }
     }
 

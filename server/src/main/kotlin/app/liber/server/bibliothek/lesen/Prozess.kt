@@ -14,7 +14,7 @@ internal const val MAX_AUSGABE_BYTES = 16 * 1024 * 1024
  *
  * Läuft der Prozess länger als [zeitlimitMs], wird er samt Kindprozessen mit `destroyForcibly()`
  * beendet. Zeitablauf, zu viel Ausgabe, ein Exit-Code ungleich 0 oder ein Startfehler werfen
- * [UngueltigeDatei].
+ * [UngueltigeDatei]; Zeitablauf und Unterbrechung als vorübergehend (der Scanner liest begrenzt neu).
  */
 internal fun ausfuehren(befehl: List<String>, zeitlimitMs: Long, maxBytes: Int = MAX_AUSGABE_BYTES): ByteArray {
     val name = befehl.firstOrNull() ?: throw IllegalArgumentException("Leerer Befehl")
@@ -46,10 +46,10 @@ internal fun ausfuehren(befehl: List<String>, zeitlimitMs: Long, maxBytes: Int =
 
     try {
         val fertig = prozess.waitFor(zeitlimitMs, TimeUnit.MILLISECONDS)
-        if (!fertig) throw UngueltigeDatei("$name: Zeitlimit von $zeitlimitMs ms überschritten")
+        if (!fertig) throw UngueltigeDatei("$name: Zeitlimit von $zeitlimitMs ms überschritten", voruebergehend = true)
         // Ein Enkelprozess könnte Stdout noch offen halten; auch dafür gilt die Frist.
         leser.join(maxOf(1L, TimeUnit.NANOSECONDS.toMillis(frist - System.nanoTime())))
-        if (leser.isAlive) throw UngueltigeDatei("$name: Zeitlimit von $zeitlimitMs ms überschritten")
+        if (leser.isAlive) throw UngueltigeDatei("$name: Zeitlimit von $zeitlimitMs ms überschritten", voruebergehend = true)
         lesefehler?.let { throw UngueltigeDatei("$name: Ausgabe nicht lesbar: ${it.message}", it) }
         val daten = ausgabe ?: ByteArray(0)
         // Vor dem Exit-Code prüfen: ein wegen zu viel Ausgabe beendeter Prozess endet nicht mit 0.
@@ -59,7 +59,7 @@ internal fun ausfuehren(befehl: List<String>, zeitlimitMs: Long, maxBytes: Int =
         return daten
     } catch (e: InterruptedException) {
         Thread.currentThread().interrupt()
-        throw UngueltigeDatei("$name abgebrochen", e)
+        throw UngueltigeDatei("$name abgebrochen", e, voruebergehend = true)
     } finally {
         beenden(prozess)
     }

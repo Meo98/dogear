@@ -193,10 +193,11 @@ internal fun backendBauen(
 
 /**
  * Ob die eigene Bibliothek Admins bedienen kann (Hybrid-Weiche, I3): nur mit Admin-Token ([mitToken], sonst kein
- * Scan und keine ID-Übernahme) und sobald `buch` mindestens ein Buch hat.
+ * Scan und keine ID-Übernahme) und erst, wenn ein erster vollständiger Vollscan durchlief (nicht schon beim ersten
+ * Buch, sonst sähe ein Admin während des Erstscans eine halbe Bibliothek).
  */
 internal fun nativBereitFuer(mitToken: Boolean, db: BibliothekDb?): suspend () -> Boolean = {
-    mitToken && db != null && !withContext(Dispatchers.IO) { db.leer() }
+    mitToken && db != null && withContext(Dispatchers.IO) { db.erstscanFertig() }
 }
 
 /**

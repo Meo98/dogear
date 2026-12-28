@@ -59,7 +59,12 @@ class HybridBereitTest {
         override suspend fun dateiAusliefern(a: Aufrufer, id: String, call: ApplicationCall) = TODO()
         override suspend fun spurAusliefern(a: Aufrufer, id: String, index: Int, call: ApplicationCall) = TODO()
         override suspend fun loeschen(a: Aufrufer, id: String): Boolean = TODO()
-        override suspend fun scanAnstossen(a: Aufrufer) = TODO()
+        var scans = 0
+        var scanFehler = false
+        override suspend fun scanAnstossen(a: Aufrufer) {
+            scans++
+            if (scanFehler) throw java.io.IOException("ABS weg")
+        }
         override suspend fun alle(a: Aufrufer): List<Lesestand> = listOf(Lesestand(name, 0.0, null, false, null, null, 0))
         override suspend fun weiter(a: Aufrufer): List<Buch> = TODO()
         override suspend fun von(a: Aufrufer, id: String): Fortschritt? = TODO()
@@ -93,13 +98,42 @@ class HybridBereitTest {
     }
 
     @Test
-    fun bereitNurMitTokenUndBuechern() = runBlocking {
-        assertFalse(nativBereitFuer(mitToken = true, db = db)(), "buch leer")
+    fun bereitErstNachErstemVollstaendigemVollscan() = runBlocking {
+        assertFalse(nativBereitFuer(mitToken = true, db = db)(), "noch kein Vollscan")
         assertFalse(nativBereitFuer(mitToken = true, db = null)())
         val pfad = Files.createDirectories(ordner.resolve("buecher"))
         TestMedien.epub(pfad.resolve("Eins.epub"), titel = "Eins")
-        Scanner(db, listOf(db.wurzel(pfad, WurzelArt.BUECHER)), Extraktion(), CoverAblage(ordner.resolve("s"), ordner.resolve("c"))).vollscan()
+        val wurzel = db.wurzel(pfad, WurzelArt.BUECHER)
+        val cover = CoverAblage(ordner.resolve("s"), ordner.resolve("c"))
+        // Ein Teilscan legt Bücher an, ist aber kein erster Vollscan: Admins bleiben über ABS.
+        Scanner(db, listOf(wurzel), Extraktion(), cover).teilscan(wurzel, "Eins.epub", weg = false)
+        assertTrue(db.zeilen().isNotEmpty(), "Buch ist da")
+        assertFalse(nativBereitFuer(mitToken = true, db = db)(), "Erstscan noch nicht fertig")
+        // Ein Vollscan mit offline wirkender Wurzel zählt nicht.
+        val offline = db.wurzel(ordner.resolve("gibt-es-nicht"), WurzelArt.HOERBUECHER)
+        Scanner(db, listOf(wurzel, offline), Extraktion(), cover).vollscan()
+        assertFalse(nativBereitFuer(mitToken = true, db = db)(), "unvollständiger Vollscan")
+        Scanner(db, listOf(wurzel), Extraktion(), cover).vollscan()
         assertTrue(nativBereitFuer(mitToken = true, db = db)())
         assertFalse(nativBereitFuer(mitToken = false, db = db)(), "ohne Token")
+    }
+
+    @Test
+    fun adminScanStoesstAuchAbsAn() = runBlocking {
+        val nativ = Fake("nativ")
+        val abs = Fake("abs")
+        val bib = HybridBibliothek(nativ, abs, istAdmin = { it == "TOKEN-ADMIN" })
+        bib.scanAnstossen(admin)
+        assertEquals(1, nativ.scans)
+        assertEquals(1, abs.scans, "ABS legt das Item an, damit die ID-Übernahme greift")
+        // Fällt der ABS-Scan aus, läuft der eigene trotzdem.
+        abs.scanFehler = true
+        bib.scanAnstossen(admin)
+        assertEquals(2, nativ.scans)
+        // Leser: nur ABS.
+        abs.scanFehler = false
+        bib.scanAnstossen(Aufrufer("TOKEN-LESER") { Ich("usr_l", "leser1") })
+        assertEquals(2, nativ.scans)
+        assertEquals(3, abs.scans)
     }
 }

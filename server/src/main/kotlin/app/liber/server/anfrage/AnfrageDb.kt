@@ -99,6 +99,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             if (version < 8) migrierenAuf8(st)
             if (version < 9) migrierenAuf9(st)
             if (version < 10) migrierenAuf10(st)
+            if (version < 11) migrierenAuf11(st)
         }
     }
 
@@ -407,6 +408,40 @@ class AnfrageDb(pfad: Path) : Closeable {
             }
             if ("erneut_lesen" !in spalten) st.execute("ALTER TABLE buch ADD COLUMN erneut_lesen INTEGER NOT NULL DEFAULT 0")
             st.execute("PRAGMA user_version = 10")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 11 (Review Fix-Welle C):
+     * - `wartet_auf_abs.gewartet`/`zuletzt`: Die Wartezeit zählt nur, solange ABS erreichbar ist. `zuletzt` ist die
+     *   letzte erfolgreiche Prüfung (NULL = pausiert); bestehende Einträge zählen ab `erstmals` weiter.
+     * - `buch.erneut_versuche`/`erneut_ab`: begrenztes, gestaffeltes Neulesen nach Zeitüberschreitungen.
+     * - `zustand`: einfache Schlüssel/Wert-Marken (z. B. erster vollständiger Vollscan).
+     * `buch.abs_id_offen` kennt ab hier auch 2 (eigene ID, gegen ABS geprüft, bleibt eigen). Eine Transaktion.
+     */
+    private fun migrierenAuf11(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            fun spalten(tabelle: String) = st.executeQuery("PRAGMA table_info($tabelle)").use { rs ->
+                buildList { while (rs.next()) add(rs.getString("name")) }
+            }
+            val warten = spalten("wartet_auf_abs")
+            if ("gewartet" !in warten) st.execute("ALTER TABLE wartet_auf_abs ADD COLUMN gewartet INTEGER NOT NULL DEFAULT 0")
+            if ("zuletzt" !in warten) {
+                st.execute("ALTER TABLE wartet_auf_abs ADD COLUMN zuletzt INTEGER")
+                st.execute("UPDATE wartet_auf_abs SET zuletzt = erstmals")
+            }
+            val buch = spalten("buch")
+            if ("erneut_versuche" !in buch) st.execute("ALTER TABLE buch ADD COLUMN erneut_versuche INTEGER NOT NULL DEFAULT 0")
+            if ("erneut_ab" !in buch) st.execute("ALTER TABLE buch ADD COLUMN erneut_ab INTEGER")
+            st.execute("CREATE TABLE IF NOT EXISTS zustand (schluessel TEXT PRIMARY KEY, wert TEXT NOT NULL)")
+            st.execute("PRAGMA user_version = 11")
             verbindung.commit()
         } catch (e: Exception) {
             verbindung.rollback()

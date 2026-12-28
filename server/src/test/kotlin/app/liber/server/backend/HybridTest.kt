@@ -182,7 +182,8 @@ class HybridTest {
         backend.bibliothek.scanAnstossen(Aufrufer("TOKEN-LESER", backend.konten::ich))
         assertTrue(abs.anfragen.any { it.first == "TOKEN-LESER" && it.second == "POST /api/libraries/lib/scan" })
         backend.bibliothek.scanAnstossen(Aufrufer("TOKEN-ADMIN", backend.konten::ich))
-        assertTrue(abs.anfragen.none { it.first == "TOKEN-ADMIN" && it.second.endsWith("/scan") }, "Admin: eigener Scanner")
+        // Review Fix-Welle C: Der Admin stösst zusätzlich den ABS-Scan an, damit ABS das Item anlegt (ID-Übernahme).
+        assertTrue(abs.anfragen.any { it.first == "TOKEN-ADMIN" && it.second == "POST /api/libraries/lib/scan" }, "Admin: auch ABS-Scan")
     }
 
     @Test

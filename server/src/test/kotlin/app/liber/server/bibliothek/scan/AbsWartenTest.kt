@@ -232,12 +232,12 @@ class AbsWartenTest {
     }
 
     @Test
-    fun migrationAuf10() {
+    fun migrationAuf10Und11() {
         epub("M.epub")
         runBlocking { scanner().vollscan() }
         items = listOf(item("li_m", "M.epub"))
         runBlocking { scanner().vollscan() }
-        assertEquals("10", wert("PRAGMA user_version"))
+        assertEquals("11", wert("PRAGMA user_version"))
         // Stand vor Schema 10 herstellen.
         sql("DROP TABLE wartet_auf_abs")
         sql("ALTER TABLE buch DROP COLUMN abs_id_offen")
@@ -246,7 +246,7 @@ class AbsWartenTest {
         anfrageDb.close()
         AnfrageDb(ordner.resolve("liber.db")).use { wieder ->
             val zweite = BibliothekDb(wieder)
-            assertEquals("10", wieder.verbindung.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { it.getString(1) } })
+            assertEquals("11", wieder.verbindung.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { it.getString(1) } })
             assertTrue(zweite.zeile("li_m")!!.absIdOffen, "bestehende Bücher: Herkunft unbekannt")
             assertFalse(zweite.zeile("li_m")!!.erneutLesen)
             assertTrue(zweite.wartende().isEmpty())

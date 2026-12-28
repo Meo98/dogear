@@ -114,7 +114,7 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `BUECHER_DIR` | `$MEDIEN_DIR/buecher` | E-book folder of the own library; must lie inside `MEDIEN_DIR` |
 | `HOERBUECHER_DIR` | `$MEDIEN_DIR/hoerbuecher` | Audiobook folder of the own library; must lie inside `MEDIEN_DIR` and not inside `BUECHER_DIR` |
 | `LIBER_SCAN_ZEIT` | `03:30` | Local time (`HH:mm`) of the nightly full scan of the own library; invalid values fall back to `03:30` (logged) |
-| `LIBER_ABS_WARTEN_H` | `24` | Hours a new book that Audiobookshelf does not know yet waits for its Audiobookshelf item before it gets an ID of its own (whole hours ≥ 0). While Audiobookshelf is unreachable, no new book is added at all; a later full scan re-keys a book to its Audiobookshelf ID once Audiobookshelf reports its path (as long as it has no local reading progress) |
+| `LIBER_ABS_WARTEN_H` | `24` | Hours a new book that Audiobookshelf does not know yet waits for its Audiobookshelf item before it gets an ID of its own (whole hours ≥ 0). The wait only counts while Audiobookshelf is reachable; while it is unreachable, no new book is added at all. Waiting books are re-checked by short follow-up scans of their folder (after 2, 5, 15 and 60 minutes); a later full scan re-keys a book to its Audiobookshelf ID once Audiobookshelf reports its path (as long as it has no local reading progress) |
 
 The Nix package (`nix build .#server`) presets `LIBER_WEB_DIR` and `READIUM`; values
 you set yourself win.

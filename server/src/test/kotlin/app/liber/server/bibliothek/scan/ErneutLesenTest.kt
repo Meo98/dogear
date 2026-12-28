@@ -42,6 +42,8 @@ class ErneutLesenTest {
     }
 
     private val aufrufe = AtomicInteger()
+    private var jetzt = 1_000_000L
+    private val stunde = 60L * 60 * 1000
 
     /** Wie das PDF gerade «gelesen» wird. */
     private var pdf: (Path) -> Gelesen = { throw UngueltigeDatei("PDF-Zeitlimit von 30000 ms überschritten", voruebergehend = true) }
@@ -50,6 +52,7 @@ class ErneutLesenTest {
         db, listOf(buecher),
         Extraktion(pdf = { p -> aufrufe.incrementAndGet(); pdf(p) }),
         ablage,
+        uhr = { jetzt },
     )
 
     @Test
@@ -61,7 +64,11 @@ class ErneutLesenTest {
         assertTrue(z.erneutLesen, "nur vorläufig ungültig")
         assertEquals(1, aufrufe.get())
 
-        // Nächster Lauf ohne Dateiänderung: wieder gelesen, jetzt mit Erfolg.
+        // Vor Ablauf des Abstands (1 h) nicht erneut.
+        scanner.vollscan()
+        assertEquals(1, aufrufe.get())
+        // Danach ohne Dateiänderung: wieder gelesen, jetzt mit Erfolg.
+        jetzt += stunde
         pdf = { Gelesen(Metadaten(titel = "Endlich gelesen"), null) }
         scanner.vollscan()
         assertEquals(2, aufrufe.get())
@@ -86,6 +93,70 @@ class ErneutLesenTest {
         assertFalse(z.erneutLesen)
         scanner.vollscan()
         assertEquals(1, aufrufe.get(), "kaputt heisst: erst bei Dateiänderung neu")
+    }
+
+    @Test
+    fun hoechstensDreiVersucheDannDauerhaftBisDateiaenderung() = runBlocking {
+        val datei = TestMedien.pdf(buecherPfad.resolve("Zaeh.pdf"))
+        scanner.vollscan() // Versuch 1
+        jetzt += stunde
+        scanner.vollscan() // Versuch 2
+        assertEquals(2, aufrufe.get())
+        jetzt += stunde
+        scanner.vollscan()
+        assertEquals(2, aufrufe.get(), "Abstand wächst: nach 2 Versuchen noch nicht")
+        jetzt += 6 * stunde
+        scanner.vollscan() // Versuch 3
+        assertEquals(3, aufrufe.get())
+        val z = db.zeilen().single()
+        assertTrue(z.buch.ungueltig)
+        assertFalse(z.erneutLesen, "nach 3 Versuchen dauerhaft ungültig")
+        jetzt += 100 * stunde
+        scanner.vollscan()
+        assertEquals(3, aufrufe.get(), "kein weiterer Versuch ohne Dateiänderung")
+
+        // Die Datei ändert sich: wieder von vorn (ein Versuch, danach wieder mit Abstand).
+        TestMedien.pdf(datei, titel = "Neu kopiert", seiten = 3)
+        scanner.vollscan()
+        assertEquals(4, aufrufe.get())
+        assertTrue(db.zeilen().single().erneutLesen)
+        assertEquals(1, db.zeilen().single().erneutVersuche)
+    }
+
+    @Test
+    fun ffprobeZeitlimitWirdBegrenztErneutVersucht() = runBlocking {
+        val proben = AtomicInteger()
+        val audio = object : app.liber.server.bibliothek.lesen.AudioLeser() {
+            override fun proben(pfad: Path): app.liber.server.bibliothek.lesen.AudioProbe {
+                proben.incrementAndGet()
+                throw UngueltigeDatei("ffprobe: Zeitlimit von 30000 ms überschritten", voruebergehend = true)
+            }
+        }
+        val hoer = Files.createDirectories(ordner.resolve("hoer/Langes Hoerbuch"))
+        Files.write(hoer.resolve("01.mp3"), ByteArray(64))
+        val hoerWurzel = db.wurzel(ordner.resolve("hoer"), WurzelArt.HOERBUECHER)
+        val s = Scanner(db, listOf(hoerWurzel), Extraktion(audio = audio), ablage, uhr = { jetzt })
+        s.vollscan()
+        assertTrue(db.zeilen().single().erneutLesen)
+        jetzt += stunde
+        s.vollscan()
+        jetzt += 6 * stunde
+        s.vollscan()
+        assertEquals(3, proben.get())
+        assertFalse(db.zeilen().single().erneutLesen)
+        jetzt += 100 * stunde
+        s.vollscan()
+        assertEquals(3, proben.get())
+    }
+
+    @Test
+    fun prozessZeitlimitIstVoruebergehend() {
+        val fehler = assertFailsWith<UngueltigeDatei> {
+            app.liber.server.bibliothek.lesen.ausfuehren(listOf("sleep", "5"), 200)
+        }
+        assertTrue(fehler.voruebergehend)
+        val code = assertFailsWith<UngueltigeDatei> { app.liber.server.bibliothek.lesen.ausfuehren(listOf("false"), 5_000) }
+        assertFalse(code.voruebergehend)
     }
 
     @Test

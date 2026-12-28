@@ -68,6 +68,15 @@ data class ScanBericht(
     val umgeschluesselt: Int = 0,
 )
 
+/** Nach-Teilscans für Kandidaten, die auf ABS warten (Review Fix-Welle C, I1): nach 2, 5, 15 und 60 min. */
+internal val NACHLAUF_MS: List<Long> = listOf(2L, 3L, 10L, 45L).map { it * 60_000 }
+
+/** Höchstens so oft wird ein Buch mit vorübergehendem Lesefehler gelesen, danach gilt es bis zur Dateiänderung als ungültig. */
+internal const val ERNEUT_MAX = 3
+
+/** Abstand vor dem 2. und 3. Versuch. */
+internal val ERNEUT_ABSTAND_MS: List<Long> = listOf(60L * 60 * 1000, 6L * 60 * 60 * 1000)
+
 /** So viele Bücher schreibt der Scanner je Transaktion (E9). */
 internal const val STAPEL = 100
 
@@ -131,6 +140,10 @@ class Scanner(
     private val absIds: AbsIdQuelle? = null,
     private val gesperrt: String? = null,
     private val absWartenMs: Long = Einstellungen.ABS_WARTEN_VORGABE_MS,
+    /** Scope für die Nach-Teilscans wartender Kandidaten; null = keine (Tests ohne Nachlauf). */
+    private val nachlaufScope: CoroutineScope? = null,
+    /** Abstände zwischen den Nach-Teilscans (zusammengezählt 2, 5, 15, 60 min). */
+    private val nachlaufMs: List<Long> = NACHLAUF_MS,
 ) {
     init {
         require(parallel >= 1) { "parallel muss mindestens 1 sein" }
@@ -260,7 +273,14 @@ class Scanner(
     private enum class Art { NEU, GEAENDERT, VERSCHOBEN, UNVERAENDERT, ZURUECKGESTELLT }
 
     /** [speicherung] bzw. [ort] ist das Geschriebene; beide null: nichts zu schreiben. */
-    private class Ergebnis(val art: Art, val ungueltig: Boolean, val speicherung: Speicherung? = null, val ort: Ortsangabe? = null)
+    private class Ergebnis(
+        val art: Art,
+        val ungueltig: Boolean,
+        val speicherung: Speicherung? = null,
+        val ort: Ortsangabe? = null,
+        /** Teilbaum (Wurzel, oberster Eintrag) eines zurückgestellten Kandidaten für den Nachlauf. */
+        val nachlauf: Pair<Long, String>? = null,
+    )
 
     /** Ein zu bearbeitender Kandidat; [alt] ist null bei einem neuen Buch. */
     private class Arbeit(val k: Kandidat, val alt: BuchZeile?, val treffer: Treffer?)
@@ -344,12 +364,13 @@ class Scanner(
         }
 
         // ABS-IDs nur holen, wenn es neue Bücher oder (im Vollscan) offene eigene IDs gibt (E19, I1).
-        val brauchtIndex = arbeiten.any { it.alt == null } || (nachtraeglich && zeilen.any { it.absIdOffen })
+        val brauchtIndex = arbeiten.any { it.alt == null } || (nachtraeglich && zeilen.any { it.absIdOffen && !it.absIdGeprueft })
         val quelle = absIds
         val index: AbsIdIndex? = if (quelle != null && brauchtIndex) absIdIndexVersuchen(quelle) else null
         val neueIds = NeueIds(index, mitQuelle = quelle != null, jetzt)
 
         var bericht = ScanBericht()
+        val nachlaufZiele = HashSet<Pair<Long, String>>()
         for (stapel in arbeiten.chunked(STAPEL)) {
             val ergebnisse = coroutineScope {
                 stapel.map { a -> async(arbeiter) { bearbeiten(a, jetzt, fingerprints, neueIds) } }.awaitAll()
@@ -357,6 +378,7 @@ class Scanner(
             stapelweise(ergebnisse.mapNotNull { it.speicherung }, { it.zeile.buch.relPfad }, db::speichernStapel)
             stapelweise(ergebnisse.mapNotNull { it.ort }, { it.relPfad }, db::ortNachfuehrenStapel)
             for (e in ergebnisse) {
+                e.nachlauf?.let { nachlaufZiele += it }
                 bericht = when (e.art) {
                     Art.NEU -> bericht.copy(neu = bericht.neu + 1)
                     Art.GEAENDERT -> bericht.copy(geaendert = bericht.geaendert + 1)
@@ -389,6 +411,11 @@ class Scanner(
             log.info("{} neue Bücher warten auf ihr ABS-Item (höchstens {} h)", bericht.zurueckgestellt, absWartenMs / 3_600_000)
         }
         val umgeschluesselt = if (nachtraeglich && index != null) nachtraeglichUebernehmen(index) else 0
+        nachlaufPlanen(nachlaufZiele)
+        // Erster vollständiger Vollscan (I3): alle Wurzeln gelistet, nichts ausgelassen, ABS-Index nicht ausgefallen.
+        if (nachtraeglich && unsicher.isEmpty() && gelistet.all { it.vollstaendig } && !(quelle != null && brauchtIndex && index == null)) {
+            db.erstscanFertigSetzen(jetzt)
+        }
 
         val uebernommen = neueIds.uebernommen()
         if (bericht.neu > 0) {
@@ -410,7 +437,7 @@ class Scanner(
     private fun nachtraeglichUebernehmen(index: AbsIdIndex): Int {
         var anzahl = 0
         val nachWurzel = wurzeln.associateBy { it.id }
-        for (z in db.zeilen().filter { it.absIdOffen }) {
+        for (z in db.zeilen().filter { it.absIdOffen && !it.absIdGeprueft }) {
             val w = nachWurzel[z.wurzelId] ?: continue
             val pfad = w.pfad.resolve(z.buch.relPfad)
             val real = try {
@@ -418,14 +445,19 @@ class Scanner(
             } catch (e: IOException) {
                 null
             }
-            val abs = index.ids(listOfNotNull(pfad, real)).singleOrNull() ?: continue
+            val ids = index.ids(listOfNotNull(pfad, real))
+            // ABS kennt den Pfad (noch) nicht: offen lassen, ein späterer Vollscan fragt wieder.
+            if (ids.isEmpty()) continue
             val alt = z.buch.id
-            if (abs == alt) {
+            if (alt in ids && ids.size == 1) {
                 db.absIdBestaetigen(alt)
                 continue
             }
-            if (db.zeile(abs) != null || db.hatLokalenFortschritt(alt)) {
-                log.info("{} bleibt bei seiner ID: ABS-ID {} vergeben oder lokaler Fortschritt", z.buch.relPfad, abs)
+            val abs = ids.singleOrNull()
+            if (abs == null || db.zeile(abs) != null || db.hatLokalenFortschritt(alt)) {
+                // Klärt sich nicht von selbst: geprüft, kein nächtlicher ABS-Abgleich mehr für dieses Buch.
+                log.debug("{} bleibt bei seiner ID: ABS-ID mehrdeutig ({}), vergeben oder lokaler Fortschritt", z.buch.relPfad, ids.size)
+                db.absIdGeprueftSetzen(alt)
                 continue
             }
             try {
@@ -448,6 +480,46 @@ class Scanner(
             }
         }
         return anzahl
+    }
+
+    /** Teilbäume, die auf ihren Nachlauf warten, und der laufende Nachlauf (beides unter `synchronized(nachlaufOffen)`). */
+    private val nachlaufOffen = HashSet<Pair<Long, String>>()
+    private var nachlaufJob: Job? = null
+
+    /**
+     * Plant für [ziele] (Wurzel, oberster Eintrag) begrenzte Nach-Teilscans nach [nachlaufMs] (Review Fix-Welle C, I1):
+     * Ein angefordertes Buch, auf dessen ABS-Item der Lauf noch wartete, kommt so ohne den Nachtscan dazu. Es läuft
+     * höchstens ein Nachlauf; neue Ziele kommen in den laufenden. Ziele, die nach dem letzten Abstand noch warten,
+     * bleiben dem nächsten regulären Lauf überlassen.
+     */
+    private fun nachlaufPlanen(ziele: Set<Pair<Long, String>>) {
+        val scope = nachlaufScope ?: return
+        if (ziele.isEmpty() || nachlaufMs.isEmpty()) return
+        synchronized(nachlaufOffen) {
+            nachlaufOffen += ziele
+            if (nachlaufJob?.isActive == true) return
+            nachlaufJob = scope.launch {
+                try {
+                    for (abstand in nachlaufMs) {
+                        delay(abstand)
+                        val runde = synchronized(nachlaufOffen) { nachlaufOffen.toList().also { nachlaufOffen.clear() } }
+                        if (runde.isEmpty()) break
+                        for ((wurzelId, schluessel) in runde) {
+                            val w = wurzeln.firstOrNull { it.id == wurzelId } ?: continue
+                            try {
+                                teilscan(w, schluessel, weg = false)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                log.warn("Nach-Teilscan {} fehlgeschlagen: {}", schluessel, e.toString())
+                            }
+                        }
+                    }
+                } finally {
+                    synchronized(nachlaufOffen) { nachlaufOffen.clear() }
+                }
+            }
+        }
     }
 
     /**
@@ -497,7 +569,8 @@ class Scanner(
     /** Die ID eines neuen Buchs: aus ABS, eigene (UUID, gilt als offen) oder noch keine (warten). */
     private sealed interface IdWahl {
         data class Abs(val id: String) : IdWahl
-        data class Eigen(val id: String) : IdWahl
+        /** [geprueft]: ABS meldet den Pfad mehrdeutig oder mit vergebener ID (bleibt eigen). */
+        data class Eigen(val id: String, val geprueft: Boolean) : IdWahl
         data object Warten : IdWahl
     }
 
@@ -513,9 +586,10 @@ class Scanner(
         fun uebernommen(): Int = vergeben.count { db.zeile(it) != null }
 
         fun fuer(k: Kandidat): IdWahl {
-            if (!mitQuelle) return IdWahl.Eigen(UUID.randomUUID().toString())
+            if (!mitQuelle) return IdWahl.Eigen(UUID.randomUUID().toString(), geprueft = false)
             if (index == null) {
-                db.wartetSeit(k.wurzel.id, k.relPfad, jetzt)
+                // ABS nicht erreichbar: merken, aber die Wartezeit steht still.
+                db.wartenPausieren(k.wurzel.id, k.relPfad, jetzt)
                 return IdWahl.Warten
             }
             val pfade = listOfNotNull(
@@ -528,18 +602,19 @@ class Scanner(
             )
             val ids = index.ids(pfade)
             if (ids.isEmpty()) {
-                val seit = db.wartetSeit(k.wurzel.id, k.relPfad, jetzt)
-                if (jetzt - seit < absWartenMs) return IdWahl.Warten
-                log.info("{} hat seit {} h kein ABS-Item: eigene ID", k.relPfad, (jetzt - seit) / 3_600_000)
-                return IdWahl.Eigen(UUID.randomUUID().toString())
+                val gewartet = db.gewartet(k.wurzel.id, k.relPfad, jetzt)
+                if (gewartet < absWartenMs) return IdWahl.Warten
+                log.info("{} hat seit {} h kein ABS-Item: eigene ID", k.relPfad, gewartet / 3_600_000)
+                return IdWahl.Eigen(UUID.randomUUID().toString(), geprueft = false)
             }
             val abs = ids.singleOrNull()
             if (abs != null && db.zeile(abs) == null && vergeben.add(abs)) {
                 log.debug("{} übernimmt die ABS-ID {}", k.relPfad, abs)
                 return IdWahl.Abs(abs)
             }
-            log.info("ABS-ID für {} mehrdeutig oder schon vergeben: neue ID", k.relPfad)
-            return IdWahl.Eigen(UUID.randomUUID().toString())
+            // Klärt sich nicht durch Warten: eigene ID, gleich als geprüft (kein nächtlicher Abgleich).
+            log.debug("ABS-ID für {} mehrdeutig oder schon vergeben: neue ID", k.relPfad)
+            return IdWahl.Eigen(UUID.randomUUID().toString(), geprueft = true)
         }
     }
 
@@ -549,8 +624,13 @@ class Scanner(
         val alt = a.alt
         val altDateien = alt?.let { db.dateien(it.buch.id) }.orEmpty()
         val summe = k.dateien.sumOf { it.groesse }
-        // Wechselt ein Buch zwischen Einzeldatei und Ordner oder war es nur vorübergehend ungültig, wird es neu gelesen.
-        val dateienGleich = alt != null && !alt.erneutLesen && alt.istDatei == k.istDatei && gleicheDateien(altDateien, k)
+        // Wechselt ein Buch zwischen Einzeldatei und Ordner, wird es neu gelesen; war es nur vorübergehend
+        // ungültig, auch ohne Dateiänderung, sobald sein Abstand um ist (höchstens ERNEUT_MAX Versuche).
+        val unveraendert = alt != null && alt.istDatei == k.istDatei && gleicheDateien(altDateien, k)
+        val erneutFaellig = alt != null && alt.erneutLesen && (alt.erneutAb ?: 0) <= jetzt
+        val dateienGleich = unveraendert && !erneutFaellig
+        // Bisherige Versuche zählen nur ohne Dateiänderung; eine geänderte Datei beginnt von vorn.
+        val bisherVersuche = if (alt != null && unveraendert) alt.erneutVersuche else 0
         val fingerprint = if (dateienGleich && alt?.fingerprint != null && alt.fingerprint.substringBefore(':') == summe.toString()) {
             alt.fingerprint
         } else {
@@ -583,7 +663,9 @@ class Scanner(
 
         // Die ID eines neuen Buchs steht vor dem Lesen fest: Wer auf ABS wartet, wird gar nicht erst gelesen.
         val wahl = if (alt == null) neueIds.fuer(k) else null
-        if (wahl == IdWahl.Warten) return Ergebnis(Art.ZURUECKGESTELLT, false)
+        if (wahl == IdWahl.Warten) {
+            return Ergebnis(Art.ZURUECKGESTELLT, false, nachlauf = k.wurzel.id to k.relPfad.substringBefore('/'))
+        }
         val e = extrahieren(k) ?: return null
         val id = alt?.buch?.id ?: when (wahl) {
             is IdWahl.Abs -> wahl.id
@@ -591,6 +673,7 @@ class Scanner(
             else -> error("keine ID")
         }
         val offenNeu = wahl is IdWahl.Eigen
+        val geprueftNeu = (wahl as? IdWahl.Eigen)?.geprueft == true
         val vonHand = alt?.vonHand.orEmpty()
         val coverInfo = if (Feld.COVER !in vonHand && e.cover != null) {
             try {
@@ -602,15 +685,35 @@ class Scanner(
         } else {
             null
         }
-        val zeile = uebernehmen(id, alt, k, e, fingerprint, summe, jetzt, coverInfo, offenNeu)
+        val neuLesen = Neulesen(offenNeu, geprueftNeu, bisherVersuche)
+        val zeile = uebernehmen(id, alt, k, e, fingerprint, summe, jetzt, coverInfo, neuLesen)
         val dateien = k.dateien.map { d -> dateiZeile(d, dbArt(d, e.primaer)) }
         val (spuren, kapitel) = spurenUndKapitel(alt, altDateien, k, e)
         // In der Schreib-Transaktion gegen die dann gespeicherte Zeile neu bilden: Ein inzwischen von Hand
         // gesetztes Feld bleibt so stehen. Ist ein bekanntes Buch inzwischen weg, wird es nicht neu angelegt.
         val neuBerechnen: (BuchZeile?) -> BuchZeile? = { aktuell ->
-            if (alt != null && aktuell == null) null else uebernehmen(id, aktuell, k, e, fingerprint, summe, jetzt, coverInfo, offenNeu)
+            if (alt != null && aktuell == null) null else uebernehmen(id, aktuell, k, e, fingerprint, summe, jetzt, coverInfo, neuLesen)
         }
         return Ergebnis(art, e.ungueltig, Speicherung(zeile, dateien, spuren, kapitel, ftsText(zeile.buch), neuBerechnen))
+    }
+
+    /** ID-Stand eines neuen Buchs und bisherige Versuche für das Neulesen (an [uebernehmen]). */
+    private class Neulesen(val offen: Boolean, val geprueft: Boolean, val bisherVersuche: Int)
+
+    /**
+     * Setzt das Neulesen nach einer Extraktion: Ohne vorübergehenden Fehler ([erneut] false) nichts mehr offen.
+     * Sonst zählt dieser Versuch mit; unter [ERNEUT_MAX] kommt der nächste nach [ERNEUT_ABSTAND_MS], danach bleibt
+     * das Buch bis zur nächsten Dateiänderung, wie es ist.
+     */
+    private fun BuchZeile.mitNeulesen(erneut: Boolean, bisher: Int, jetzt: Long, k: Kandidat): BuchZeile {
+        if (!erneut) return copy(erneutLesen = false, erneutVersuche = 0, erneutAb = null)
+        val versuche = bisher + 1
+        if (versuche >= ERNEUT_MAX) {
+            log.warn("{}: {} Versuche mit Zeitüberschreitung, bis zur nächsten Dateiänderung ungültig", k.relPfad, versuche)
+            return copy(erneutLesen = false, erneutVersuche = versuche, erneutAb = null)
+        }
+        val abstand = ERNEUT_ABSTAND_MS[minOf(versuche - 1, ERNEUT_ABSTAND_MS.size - 1)]
+        return copy(erneutLesen = true, erneutVersuche = versuche, erneutAb = jetzt + abstand)
     }
 
     /** Extrahiert; bei [LeserAusgelastet] mit wachsendem Abstand erneut, bis [ausgelastetGrenzeMs]. */
@@ -639,7 +742,7 @@ class Scanner(
 
     /**
      * Neue Zeile aus [e]; Felder in `von_hand` und alles, was der Scan nicht kennt, kommen aus [alt].
-     * [offenNeu]: ein neues Buch mit eigener ID (`abs_id_offen`); ein bekanntes behält seinen Stand.
+     * [n]: ID-Stand eines neuen Buchs (ein bekanntes behält seinen) und bisherige Versuche für das Neulesen.
      */
     private fun uebernehmen(
         id: String,
@@ -650,7 +753,7 @@ class Scanner(
         summe: Long,
         jetzt: Long,
         coverInfo: CoverInfo?,
-        offenNeu: Boolean,
+        n: Neulesen,
     ): BuchZeile {
         val m = e.meta
         val hand = alt?.vonHand.orEmpty()
@@ -696,9 +799,9 @@ class Scanner(
             gescannt = jetzt,
             fehltSeit = null,
             vonHand = hand,
-            absIdOffen = alt?.absIdOffen ?: offenNeu,
-            erneutLesen = e.erneut,
-        )
+            absIdOffen = alt?.absIdOffen ?: n.offen,
+            absIdGeprueft = alt?.absIdGeprueft ?: n.geprueft,
+        ).mitNeulesen(e.erneut, n.bisherVersuche, jetzt, k)
         if (alt == null || inhalt(alt) == inhalt(zeile)) return zeile
         return zeile.copy(buch = zeile.buch.copy(geaendert = jetzt))
     }

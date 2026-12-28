@@ -27,7 +27,7 @@ internal const val MAX_COVER_BYTES = 10 * 1024 * 1024
  * ([zusammenfuehren]), mit Titel. [primaer] ist der `relPfad` der primären E-Book-Datei (null bei
  * einem reinen Hörbuch). [hoerbuch] gibt es, sobald mindestens eine Audiodatei lesbar war, auch
  * neben einem E-Book (Ruling 7). [cover] sind rohe Bildbytes (JPEG, PNG, GIF oder WebP).
- * [erneut]: ungültig nur wegen eines vorübergehenden Fehlers (z. B. PDF-Zeitlimit); der nächste Lauf liest neu.
+ * [erneut]: ein Leser scheiterte nur vorübergehend (PDF- oder ffprobe-Zeitlimit); ein späterer Lauf liest neu.
  */
 data class Extrakt(
     val meta: Metadaten,
@@ -100,7 +100,7 @@ class Extraktion(
             if (leser == null) {
                 if (format == BuchFormat.HOERBUCH) ungueltig = true
             } else {
-                val geprobt = audios.mapNotNull { d -> lesenOderNull(d.pfad) { leser.proben(d.pfad) }?.let { d to it } }
+                val geprobt = audios.mapNotNull { d -> lesenOderNull(d.pfad, { erneut = true }) { leser.proben(d.pfad) }?.let { d to it } }
                 if (geprobt.isEmpty()) {
                     if (format == BuchFormat.HOERBUCH) ungueltig = true
                 } else {
@@ -137,7 +137,7 @@ class Extraktion(
             cover = cover,
             ungueltig = ungueltig,
             primaer = primaer?.relPfad,
-            erneut = ungueltig && erneut,
+            erneut = erneut,
         )
     }
 

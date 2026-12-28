@@ -114,7 +114,7 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `BUECHER_DIR` | `$MEDIEN_DIR/buecher` | E-Book-Ordner der eigenen Bibliothek; muss in `MEDIEN_DIR` liegen |
 | `HOERBUECHER_DIR` | `$MEDIEN_DIR/hoerbuecher` | Hörbuch-Ordner der eigenen Bibliothek; muss in `MEDIEN_DIR` und nicht in `BUECHER_DIR` liegen |
 | `LIBER_SCAN_ZEIT` | `03:30` | Ortszeit (`HH:mm`) des nächtlichen Vollscans der eigenen Bibliothek; Ungültiges fällt auf `03:30` zurück (mit Log) |
-| `LIBER_ABS_WARTEN_H` | `24` | So viele Stunden wartet ein neues Buch, das Audiobookshelf noch nicht kennt, auf sein Audiobookshelf-Item, bevor es eine eigene ID bekommt (ganze Stunden ≥ 0). Ist Audiobookshelf nicht erreichbar, kommt gar kein neues Buch dazu; ein späterer Vollscan schlüsselt ein Buch auf seine Audiobookshelf-ID um, sobald Audiobookshelf seinen Pfad meldet (solange es keinen lokalen Lesestand hat) |
+| `LIBER_ABS_WARTEN_H` | `24` | So viele Stunden wartet ein neues Buch, das Audiobookshelf noch nicht kennt, auf sein Audiobookshelf-Item, bevor es eine eigene ID bekommt (ganze Stunden ≥ 0). Die Wartezeit zählt nur, solange Audiobookshelf erreichbar ist; ist es nicht erreichbar, kommt gar kein neues Buch dazu. Wartende Bücher prüfen kurze Nach-Scans ihres Ordners erneut (nach 2, 5, 15 und 60 Minuten); ein späterer Vollscan schlüsselt ein Buch auf seine Audiobookshelf-ID um, sobald Audiobookshelf seinen Pfad meldet (solange es keinen lokalen Lesestand hat) |
 
 Das Nix-Paket (`nix build .#server`) belegt `LIBER_WEB_DIR` und `READIUM` vor; selbst
 gesetzte Werte gewinnen.
