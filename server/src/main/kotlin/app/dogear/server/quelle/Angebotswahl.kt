@@ -63,3 +63,10 @@ fun passtZumBuch(releaseTitel: String, releaseAutor: String?, buchTitel: String,
     val tragend = kern.count { it !in ALLERWELTS_GEFALTET }
     return tragend >= 2 || abschnitte.flatten().any { it in nachnamen }
 }
+
+/**
+ * Wie [passtZumBuch], aber das Release darf zu einem von mehreren Titeln passen: Originaltitel, Übersetzungen
+ * (Shelfmark `titles_by_language`) und der Titel des Funds aus der Suche. Leere Liste = passt nie.
+ */
+fun passtZumBuch(releaseTitel: String, releaseAutor: String?, buchTitel: Collection<String>, autoren: List<String>): Boolean =
+    buchTitel.any { passtZumBuch(releaseTitel, releaseAutor, it, autoren) }

@@ -49,6 +49,23 @@ class AngebotswahlTest {
     }
 
     @Test
+    fun auchUebersetzteTitelPassen() {
+        // Shelfmark liefert als Buch oft den Originaltitel; deutsche Releases tragen den deutschen.
+        val titel = listOf("The Trial", "Der Process", "Der Prozess")
+        val kafka = listOf("Franz Kafka")
+        assertTrue(passtZumBuch("Franz Kafka - Der Process (German) EPUB", null, titel, kafka))
+        assertTrue(passtZumBuch("Kafka .Franz.-.Der.Prozess.ebook.german.epub", null, titel, kafka))
+        assertTrue(passtZumBuch("Franz Kafka - The Trial (ENG)", null, titel, kafka))
+        assertFalse(passtZumBuch("Franz Kafka - Das Schloss", null, titel, kafka))
+        assertFalse(passtZumBuch("Pendas .Devin.O.-.Der.Auschwitz-Prozess.ebook.german.epub", null, titel, kafka))
+        // Markovik bleibt draussen, auch mit mehreren Titeln.
+        val lavoyerTitel = listOf(lavoyer, "Jede Frau", "Every Woman")
+        assertFalse(passtZumBuch("Markovik .Erik.-.Wie.Sie.jede.Frau.Rumkriegen.ebook.german.epub", null, lavoyerTitel, lavoyerAutoren))
+        assertTrue(passtZumBuch("Agota.Lavoyer.Jede.Frau.2024.German.EPUB", null, lavoyerTitel, lavoyerAutoren))
+        assertFalse(passtZumBuch("Franz Kafka - Der Process", null, emptyList(), kafka))
+    }
+
+    @Test
     fun kerntitelMussZusammenhaengendVorkommen() {
         assertFalse(passt("Franz Kafka - Die grosse Verwandlung", titel = "Die Verwandlung", autoren = listOf("Franz Kafka")))
         assertTrue(passt("Franz.Kafka.Die.Verwandlung.1915", titel = "Die Verwandlung", autoren = listOf("Franz Kafka")))

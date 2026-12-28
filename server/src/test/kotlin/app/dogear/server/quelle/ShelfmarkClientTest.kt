@@ -387,7 +387,7 @@ class ShelfmarkClientTest {
         db2.close()
     }
 
-    /** Buchdaten wie `GET /api/metadata/book/hardcover/29886` live (Hardcover: `language` null). */
+    /** Buchdaten wie im live `GET /api/releases` (Hardcover: `language` null, Originaltitel). */
     private val prozessBuch =
         """{"provider":"hardcover","provider_id":"29886","title":"The Trial","authors":["Franz Kafka"],"language":null,""" +
             """"titles_by_language":{"English":"The Trial","German":"Der Prozess","de":"Der Prozess","en":"The Trial"}}"""
@@ -396,35 +396,47 @@ class ShelfmarkClientTest {
         """{"source":"prowlarr","source_id":"$id","title":"$titel","format":null,"language":null,"size_bytes":$groesse,""" +
             """"seeders":null,"content_type":"book","extra":{"author":null,"grabs":$grabs}}"""
 
-    /** Hauptsuche: englische und unmarkierte Releases (live gekürzt). */
-    private val hauptsuche = """{"book":$prozessBuch,"releases":[""" +
-        release("e1", "Franz Kafka - The Trial (ENG) [epub]", 525_000, grabs = 402) + "," +
-        release("d1", "Kafka, Franz - Der Prozess", 4_356_048) + "," +
-        release("d2", "Kafka .Franz.-.Der.Prozess.ebook.german.epub", 321_774) + "]}"
+    private fun antwortMit(buch: String?, vararg releases: String) =
+        """{"book":${buch ?: "null"},"releases":[${releases.joinToString(",")}]}"""
 
-    /** Zusatzsuche «der prozess German»: nur Prowlarr, ein schon bekanntes und ein neues Release. */
-    private val zusatzsuche = """{"book":$prozessBuch,"releases":[""" +
-        release("d2", "Kafka .Franz.-.Der.Prozess.ebook.german.epub", 321_774) + "," +
-        release("d3", "Franz.Kafka.Der.Prozess.German.Retail.EPUB", 1_200_000, grabs = 5) + "]}"
+    private val englisch = release("e1", "Franz Kafka - The Trial (ENG) [epub]", 525_000, grabs = 402)
+    private val unmarkiert = release("d1", "Kafka, Franz - Der Prozess", 4_356_048)
+    private val deutsch = release("d2", "Kafka .Franz.-.Der.Prozess.ebook.german.epub", 321_774)
+    private val neuDeutsch = release("d3", "Franz.Kafka.Der.Prozess.German.Retail.EPUB", 1_200_000, grabs = 5)
 
-    @Test
-    fun deutscherFundSuchtZusaetzlichMitGerman() = runTest {
-        val gesehen = mutableListOf<String>()
-        val sm = client(standardSprache = "de") { req ->
-            when (req.url.encodedPath) {
-                "/api/metadata/book/hardcover/29886" -> respond(prozessBuch, HttpStatusCode.OK, json)
-                "/api/releases" -> {
-                    val q = req.url.parameters["manual_query"]
-                    gesehen += "${q ?: "-"}|${req.url.parameters["source"] ?: "-"}|${req.url.parameters["content_type"]}"
-                    respond(if (q == null) hauptsuche else zusatzsuche, HttpStatusCode.OK, json)
-                }
-                else -> error("unerwartet: ${req.url}")
+    /** Zusatzsuche «der prozess German»: ein schon bekanntes und ein neues Release. */
+    private val zusatzsuche = antwortMit(prozessBuch, deutsch, neuDeutsch)
+
+    /** Shelfmark-Attrappe; zählt Release-Suchen als «manual_query|source». */
+    private fun prozessClient(haupt: String, zusatz: String? = zusatzsuche, suchen: MutableList<String>) =
+        client(standardSprache = "de") { req ->
+            assertEquals("/api/releases", req.url.encodedPath, "nur Release-Suchen")
+            val q = req.url.parameters["manual_query"]
+            suchen += "${q ?: "-"}|${req.url.parameters["source"] ?: "-"}|${req.url.parameters["content_type"]}"
+            when {
+                q == null -> respond(haupt, HttpStatusCode.OK, json)
+                zusatz == null -> respond("""{"error":"Unable to reach download source."}""", HttpStatusCode.InternalServerError, json)
+                else -> respond(zusatz, HttpStatusCode.OK, json)
             }
         }
+
+    @Test
+    fun zusatzsucheNurOhnePassendesDeutschesRelease() = runTest {
+        // Normale Suche hat schon ein passendes, deutsch markiertes Release: keine zweite Indexer-Abfrage.
+        val suchen = mutableListOf<String>()
+        val sm = prozessClient(antwortMit(prozessBuch, englisch, unmarkiert, deutsch), suchen = suchen)
         val liste = sm.angebote("hardcover:29886", Art.BUCH)
-        // Deutscher Titel aus titles_by_language, nur bei Prowlarr (Szene-Tags).
-        assertEquals(setOf("-|-|ebook", "der prozess German|prowlarr|ebook"), gesehen.toSet())
-        assertEquals(2, gesehen.size)
+        assertEquals(listOf("-|-|ebook"), suchen)
+        assertEquals("Kafka .Franz.-.Der.Prozess.ebook.german.epub", liste.first().titel)
+    }
+
+    @Test
+    fun deutscherFundSuchtSonstZusaetzlichMitGerman() = runTest {
+        // Nur Englisches und Unmarkiertes: Zusatzsuche mit deutschem Titel, nur bei Prowlarr.
+        val suchen = mutableListOf<String>()
+        val sm = prozessClient(antwortMit(prozessBuch, englisch, unmarkiert), suchen = suchen)
+        val liste = sm.angebote("hardcover:29886", Art.BUCH)
+        assertEquals(listOf("-|-|ebook", "der prozess German|prowlarr|ebook"), suchen)
         // Vereinigt ohne Doppel; deutsch markierte vorn, Englisch trotz vieler Grabs hinten.
         assertEquals(
             listOf(
@@ -435,74 +447,83 @@ class ShelfmarkClientTest {
             ),
             liste.map { it.titel },
         )
+        // Gemerkt: Anfordern sucht nicht nochmals.
+        assertEquals("d3", sm.waehlen("hardcover:29886", Art.BUCH, null)?.aufgabeId)
+        assertEquals(2, suchen.size)
+    }
+
+    @Test
+    fun deutschMarkiertAberUnpassendZaehltNicht() = runTest {
+        // Ein deutsches Release eines anderen Buchs verhindert die Zusatzsuche nicht.
+        val suchen = mutableListOf<String>()
+        val fremd = release("x1", "Pendas .Devin.O.-.Der.Auschwitz-Prozess.-.Voelkermord.vor.Gericht.ebook.german.epub", 1_563_625)
+        prozessClient(antwortMit(prozessBuch, englisch, fremd), suchen = suchen).angebote("hardcover:29886", Art.BUCH)
+        assertEquals(2, suchen.size)
     }
 
     @Test
     fun zusatzsucheDarfScheitern() = runTest {
-        val sm = client(standardSprache = "de") { req ->
-            when (req.url.encodedPath) {
-                "/api/metadata/book/hardcover/29886" -> respond(prozessBuch, HttpStatusCode.OK, json)
-                "/api/releases" ->
-                    if (req.url.parameters["manual_query"] == null) respond(hauptsuche, HttpStatusCode.OK, json)
-                    else respond("""{"error":"Unable to reach download source."}""", HttpStatusCode.InternalServerError, json)
-                else -> error("unerwartet: ${req.url}")
-            }
-        }
-        assertEquals(3, sm.angebote("hardcover:29886", Art.BUCH).size)
+        val suchen = mutableListOf<String>()
+        val sm = prozessClient(antwortMit(prozessBuch, englisch, unmarkiert), zusatz = null, suchen = suchen)
+        assertEquals(2, sm.angebote("hardcover:29886", Art.BUCH).size)
+        assertEquals(2, suchen.size)
     }
 
     @Test
-    fun ohneBuchdatenNurHauptsuche() = runTest {
-        var releaseSuchen = 0
-        val sm = client(standardSprache = "de") { req ->
-            when (req.url.encodedPath) {
-                "/api/metadata/book/hardcover/29886" -> respond("""{"error":"Book not found"}""", HttpStatusCode.NotFound, json)
-                "/api/releases" -> {
-                    releaseSuchen++
-                    assertNull(req.url.parameters["manual_query"])
-                    respond(hauptsuche, HttpStatusCode.OK, json)
-                }
-                else -> error("unerwartet: ${req.url}")
-            }
-        }
-        // Sprache dann aus der Einstellung: deutsch markierte trotzdem vorn.
+    fun ohneBuchdatenKeineZusatzsuche() = runTest {
+        val suchen = mutableListOf<String>()
+        val sm = prozessClient(antwortMit(null, englisch, unmarkiert), suchen = suchen)
         val liste = sm.angebote("hardcover:29886", Art.BUCH)
-        assertEquals(1, releaseSuchen)
-        assertEquals("Kafka .Franz.-.Der.Prozess.ebook.german.epub", liste.first().titel)
+        assertEquals(1, suchen.size)
+        // Sprache dann aus der Einstellung: Englisch hinten.
+        assertEquals("Kafka, Franz - Der Prozess", liste.first().titel)
     }
 
     @Test
     fun fremdsprachigerFundOhneZusatzsuche() = runTest {
-        var releaseSuchen = 0
-        val englisch = prozessBuch.replace("\"language\":null", "\"language\":\"en\"")
-        val sm = client(standardSprache = "de") { req ->
-            when (req.url.encodedPath) {
-                "/api/metadata/book/hardcover/29886" -> respond(englisch, HttpStatusCode.OK, json)
-                "/api/releases" -> {
-                    releaseSuchen++
-                    assertNull(req.url.parameters["manual_query"])
-                    respond(hauptsuche, HttpStatusCode.OK, json)
-                }
-                else -> error("unerwartet: ${req.url}")
-            }
-        }
+        val suchen = mutableListOf<String>()
+        val buch = prozessBuch.replace("\"language\":null", "\"language\":\"en\"")
+        val sm = prozessClient(antwortMit(buch, englisch, unmarkiert), suchen = suchen)
         val liste = sm.angebote("hardcover:29886", Art.BUCH)
-        assertEquals(1, releaseSuchen)
+        assertEquals(1, suchen.size)
         assertEquals("Franz Kafka - The Trial (ENG) [epub]", liste.first().titel)
     }
 
     @Test
-    fun automatischeWahlNimmtBestBewertetes() = runTest {
-        val sm = client(standardSprache = "de") { req ->
-            when (req.url.encodedPath) {
-                "/api/metadata/book/hardcover/29886" -> respond(prozessBuch.replace("\"The Trial\",\"authors", "\"Der Prozess\",\"authors"), HttpStatusCode.OK, json)
-                "/api/releases" -> respond(
-                    if (req.url.parameters["manual_query"] == null) hauptsuche.replace("\"title\":\"The Trial\"", "\"title\":\"Der Prozess\"") else zusatzsuche,
+    fun ohneStandardspracheNieZusatzsuche() = runTest {
+        var suchen = 0
+        val sm = client { req ->
+            suchen++
+            assertNull(req.url.parameters["manual_query"])
+            respond(antwortMit(prozessBuch, englisch, unmarkiert), HttpStatusCode.OK, json)
+        }
+        sm.angebote("hardcover:29886", Art.BUCH)
+        assertEquals(1, suchen)
+    }
+
+    @Test
+    fun automatischeWahlKenntUebersetzteTitel() = runTest {
+        // Buch «The Trial», nur ein deutsches Release: früher KeinPassendesAngebot.
+        val sm = client { respond(antwortMit(prozessBuch, unmarkiert), HttpStatusCode.OK, json) }
+        assertEquals("d1", sm.waehlen("hardcover:29886", Art.BUCH, null)?.aufgabeId)
+    }
+
+    @Test
+    fun automatischeWahlKenntTitelDesFunds() = runTest {
+        // Die Suche zeigte «Franz Kafka, Der Proceß»; /api/releases liefert «The Trial» ohne Übersetzungen.
+        val sm = client { req ->
+            if (req.url.encodedPath == "/api/metadata/search") {
+                respond(
+                    """{"books":[{"provider":"hardcover","provider_id":"29886","title":"Der Proceß","authors":["Franz Kafka"]}]}""",
                     HttpStatusCode.OK, json,
                 )
-                else -> error("unerwartet: ${req.url}")
+            } else {
+                val buch = """{"provider":"hardcover","provider_id":"29886","title":"The Trial","authors":["Franz Kafka"]}"""
+                respond(antwortMit(buch, release("p1", "Kafka, Franz - Der Proceß", 900_000)), HttpStatusCode.OK, json)
             }
         }
-        assertEquals("d3", sm.waehlen("hardcover:29886", Art.BUCH, null)?.aufgabeId)
+        assertFailsWith<KeinPassendesAngebot> { sm.waehlen("hardcover:29886", Art.BUCH, null) }
+        sm.suche("Kafka Proceß")
+        assertEquals("p1", sm.waehlen("hardcover:29886", Art.BUCH, null)?.aufgabeId)
     }
 }
