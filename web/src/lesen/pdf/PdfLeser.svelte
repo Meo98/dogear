@@ -278,6 +278,8 @@
   }
   .zoom .knopf {
     min-width: 2.5rem;
+    /* Schmaler als .knopf, sonst passt die Leiste bei 390 px nicht. */
+    padding: 0 0.75rem;
   }
   .zoom .an {
     background: var(--primary);

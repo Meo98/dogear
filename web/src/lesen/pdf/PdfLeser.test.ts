@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import type { Fortschritt } from '../../lib/api/modelle';
+import pdfLeserQuelle from './PdfLeser.svelte?raw';
+import { cssRegel } from '../../../test/cssRegel';
 
 // PDF.js wird ersetzt: getDocument merkt sich die Parameter, der Viewer seine Optionen und Sprünge.
 const pdf = vi.hoisted(() => ({
@@ -172,5 +174,13 @@ describe('PdfLeser', () => {
     fortschritt = () => new Response(null, { status: 204 });
     render(PdfLeser, { id: 'p1', titel: 'Die Verwandlung' });
     await waitFor(() => expect(pdf.spruenge).toEqual([{ pageNumber: 1 }]));
+  });
+});
+
+describe('PdfLeser Leiste', () => {
+  it('zoomKnoepfeSchmal', () => {
+    // Bei 390 px lief die Leiste 7 px über, «Breite» war abgeschnitten: die Knöpfe hatten das
+    // breite Polster von .knopf (1,5rem je Seite).
+    expect(cssRegel(pdfLeserQuelle, '.zoom .knopf')['padding']).toBe('0 0.75rem');
   });
 });
