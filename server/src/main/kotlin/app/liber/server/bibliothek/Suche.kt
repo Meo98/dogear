@@ -64,14 +64,51 @@ private fun praefix(wort: String): String = "\"" + wort.replace("\"", "\"\"") + 
  * [MAX_SUCHWOERTER] Wörter begrenzt.
  */
 internal fun ftsAusdruck(q: String): String? {
-    val w = woerter(q.take(MAX_SUCHLAENGE)).distinct().take(MAX_SUCHWOERTER)
+    val w = suchwoerter(q)
     if (w.isEmpty()) return null
-    return w.joinToString(" AND ") { wort ->
-        val anders = when {
-            UMLAUT.containsMatchIn(wort) -> umschrift(wort)
-            UMSCHRIFT.containsMatchIn(wort) -> wort.replace("ae", "a").replace("oe", "o").replace("ue", "u")
-            else -> null
-        }
-        if (anders == null || anders == wort) praefix(wort) else "(${praefix(wort)} OR ${praefix(anders)})"
-    }
+    return w.joinToString(" AND ") { wort -> oder(varianten(wort), ::praefix) }
 }
+
+/** Mindestlänge eines Worts für die Teilwort-Suche; kürzere Wörter treffen nur als Wortanfang. */
+internal const val MIN_TEILWORT = 3
+
+/**
+ * Ausdrücke einer Suche (E13): [wortanfang] für `buch_fts` (wie [ftsAusdruck]); [teilwort] für die
+ * Trigramm-Tabelle `buch_tri` mit allen Wörtern ab [MIN_TEILWORT] Zeichen, [kurz] die kürzeren Wörter als
+ * Wortanfang in `buch_fts`, die ein Teilwort-Treffer zusätzlich erfüllen muss. [teilwort] null heisst:
+ * keine Teilwort-Suche; [kurz] null: kein kurzes Wort.
+ */
+data class Suchausdruck(val wortanfang: String, val teilwort: String?, val kurz: String?)
+
+/**
+ * [Suchausdruck] zur Nutzereingabe [q], null, wenn nach der Normalisierung kein Wort bleibt. Gleiche
+ * Normalisierung, Grenzen und gleicher Schutz wie [ftsAusdruck]: Im Trigramm-Ausdruck steht jedes Wort als
+ * Zeichenkette in Anführungszeichen (ohne Stern, eine Zeichenkette trifft dort überall im Text), alle mit `AND`.
+ */
+internal fun suchausdruck(q: String): Suchausdruck? {
+    val wortanfang = ftsAusdruck(q) ?: return null
+    val (lang, kurz) = suchwoerter(q).partition { it.length >= MIN_TEILWORT }
+    if (lang.isEmpty()) return Suchausdruck(wortanfang, null, null)
+    val teilwort = lang.joinToString(" AND ") { wort -> oder(varianten(wort), ::zeichenkette) }
+    val kurzAusdruck = kurz.takeIf { it.isNotEmpty() }?.joinToString(" AND ") { wort -> oder(varianten(wort), ::praefix) }
+    return Suchausdruck(wortanfang, teilwort, kurzAusdruck)
+}
+
+/** Normalisierte Suchwörter der Eingabe, ohne Doppel, auf [MAX_SUCHLAENGE] Zeichen und [MAX_SUCHWOERTER] Wörter begrenzt. */
+private fun suchwoerter(q: String): List<String> = woerter(q.take(MAX_SUCHLAENGE)).distinct().take(MAX_SUCHWOERTER)
+
+/** Das Wort und, wenn es einen Umlaut bzw. `ae/oe/ue` enthält, seine andere Schreibweise. */
+private fun varianten(wort: String): List<String> {
+    val anders = when {
+        UMLAUT.containsMatchIn(wort) -> umschrift(wort)
+        UMSCHRIFT.containsMatchIn(wort) -> wort.replace("ae", "a").replace("oe", "o").replace("ue", "u")
+        else -> null
+    }
+    return if (anders == null || anders == wort) listOf(wort) else listOf(wort, anders)
+}
+
+private fun oder(varianten: List<String>, form: (String) -> String): String =
+    if (varianten.size == 1) form(varianten[0]) else varianten.joinToString(" OR ", "(", ")", transform = form)
+
+/** Ein Wort als FTS5-Zeichenkette ohne Präfix-Stern; ein `"` im Wort wird verdoppelt. */
+private fun zeichenkette(wort: String): String = "\"" + wort.replace("\"", "\"\"") + "\""

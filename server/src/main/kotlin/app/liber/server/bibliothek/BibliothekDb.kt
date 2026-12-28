@@ -242,20 +242,27 @@ class BibliothekDb(private val db: AnfrageDb) {
                 }
             }
         }
-        // FTS-Zeile über die rowid (= buch.nr) ersetzen; ein DELETE über die Spalte `buch` wäre ein Tabellenscan.
+        // FTS-Zeilen über die rowid (= buch.nr) ersetzen; ein DELETE über die Spalte `buch` wäre ein Tabellenscan.
         val nr = verbindung.prepareStatement("SELECT nr FROM buch WHERE id = ?").use { ps ->
             ps.setString(1, id)
             ps.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
         }
-        verbindung.prepareStatement("DELETE FROM buch_fts WHERE rowid = ?").use { ps ->
-            ps.setLong(1, nr)
-            ps.executeUpdate()
+        for (tabelle in listOf("buch_fts", "buch_tri")) {
+            verbindung.prepareStatement("DELETE FROM $tabelle WHERE rowid = ?").use { ps ->
+                ps.setLong(1, nr)
+                ps.executeUpdate()
+            }
         }
         verbindung.prepareStatement(
             "INSERT INTO buch_fts (rowid, buch, titel, personen, reihe, beschreibung) VALUES (?, ?, ?, ?, ?, ?)",
         ).use { ps ->
             ps.setLong(1, nr); ps.setString(2, id); ps.setString(3, fts.titel); ps.setString(4, fts.personen)
             ps.setString(5, fts.reihe); ps.setString(6, fts.beschreibung)
+            ps.executeUpdate()
+        }
+        // Teilwort-Suche (E13): gleicher Suchtext ohne Beschreibung.
+        verbindung.prepareStatement("INSERT INTO buch_tri (rowid, titel, personen, reihe) VALUES (?, ?, ?, ?)").use { ps ->
+            ps.setLong(1, nr); ps.setString(2, fts.titel); ps.setString(3, fts.personen); ps.setString(4, fts.reihe)
             ps.executeUpdate()
         }
     }
@@ -319,6 +326,28 @@ class BibliothekDb(private val db: AnfrageDb) {
                 "ORDER BY bm25(buch_fts, 0.0, 10.0, 5.0, 3.0, 1.0) LIMIT ?",
             ausdruck, max.toLong(),
         ) { rs -> rs.getString(1) }
+    }
+
+    /**
+     * Buch-IDs zu [s] (E13): zuerst die Wortanfang-Treffer aus `buch_fts` wie [suchen] mit Zeichenkette, dann
+     * die übrigen Teilwort-Treffer aus `buch_tri` (alle langen Wörter irgendwo im Text, die kurzen als
+     * Wortanfang), je beste zuerst, ohne Doppel, höchstens [max].
+     */
+    fun suchen(s: Suchausdruck, max: Int = 200): List<String> = synchronized(db) {
+        val treffer = LinkedHashSet(suchen(s.wortanfang, max))
+        if (s.teilwort == null || treffer.size >= max) return@synchronized treffer.toList()
+        val kurz = if (s.kurz == null) "" else " AND buch_tri.rowid IN (SELECT rowid FROM buch_fts WHERE buch_fts MATCH ?)"
+        val werte = listOfNotNull(s.teilwort, s.kurz) + (max + treffer.size).toLong()
+        val teil = liste(
+            "SELECT b.id FROM buch_tri JOIN buch b ON b.nr = buch_tri.rowid WHERE buch_tri MATCH ?$kurz " +
+                "ORDER BY bm25(buch_tri, 10.0, 5.0, 3.0) LIMIT ?",
+            *werte.toTypedArray(),
+        ) { rs -> rs.getString(1) }
+        for (id in teil) {
+            if (treffer.size >= max) break
+            treffer.add(id)
+        }
+        treffer.toList()
     }
 
     private fun buchSchreiben(z: BuchZeile) {

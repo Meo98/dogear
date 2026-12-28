@@ -196,7 +196,7 @@ class BibliothekDbTest {
             val version = wieder.verbindung.createStatement().use { st ->
                 st.executeQuery("PRAGMA user_version").use { it.getInt(1) }
             }
-            assertEquals(8, version)
+            assertEquals(9, version)
             val zweite = BibliothekDb(wieder)
             assertEquals(z, zweite.zeile("b1"))
             assertEquals(spuren, zweite.spuren("b1"))

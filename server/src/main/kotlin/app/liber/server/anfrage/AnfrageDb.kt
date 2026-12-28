@@ -97,6 +97,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             if (version < 6) migrierenAuf6(st)
             if (version < 7) migrierenAuf7(st)
             if (version < 8) migrierenAuf8(st)
+            if (version < 9) migrierenAuf9(st)
         }
     }
 
@@ -342,6 +343,35 @@ class AnfrageDb(pfad: Path) : Closeable {
             )
             st.execute("CREATE INDEX IF NOT EXISTS fortschritt_lokal_buch ON fortschritt_lokal(buch)")
             st.execute("PRAGMA user_version = 8")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 9: Teilwort-Suche (E13). `buch_tri` ist eine FTS5-Tabelle mit Trigrammen über denselben schon
+     * normalisierten Suchtext wie `buch_fts` (Titel, Personen, Reihe; die Beschreibung nicht, wie in 0.8.0),
+     * rowid = `buch.nr`. Bestehende Bücher werden aus `buch_fts` befüllt. Ein Trigger entfernt beim Löschen
+     * eines Buchs dessen Zeilen aus beiden Suchtabellen. Alles in einer Transaktion.
+     */
+    private fun migrierenAuf9(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            st.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS buch_tri USING fts5(titel, personen, reihe, " +
+                    "tokenize='trigram remove_diacritics 1')",
+            )
+            st.execute("DELETE FROM buch_tri")
+            st.execute("INSERT INTO buch_tri (rowid, titel, personen, reihe) SELECT rowid, titel, personen, reihe FROM buch_fts")
+            st.execute(
+                "CREATE TRIGGER IF NOT EXISTS buch_suche_loeschen AFTER DELETE ON buch BEGIN " +
+                    "DELETE FROM buch_fts WHERE rowid = old.nr; DELETE FROM buch_tri WHERE rowid = old.nr; END",
+            )
+            st.execute("PRAGMA user_version = 9")
             verbindung.commit()
         } catch (e: Exception) {
             verbindung.rollback()

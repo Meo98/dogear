@@ -81,7 +81,7 @@ class NativeBibliothek(
 
     override suspend fun suchen(a: Aufrufer, q: String): List<Buch> {
         a.nurAdmin(istAdmin)
-        val ausdruck = ftsAusdruck(q) ?: return emptyList()
+        val ausdruck = suchausdruck(q) ?: return emptyList()
         return io {
             val ids = db.suchen(ausdruck, MAX_TREFFER)
             if (ids.isEmpty()) return@io emptyList()
