@@ -12,6 +12,9 @@
   import FundDetail from './seiten/FundDetail.svelte';
   import Verlauf from './seiten/Verlauf.svelte';
   import Lesen from './seiten/Lesen.svelte';
+  import Hoeren from './seiten/Hoeren.svelte';
+  import MiniPlayer from './hoeren/MiniPlayer.svelte';
+  import { spieler } from './hoeren/spieler.svelte';
   import AngeboteBlatt from './suche/AngeboteBlatt.svelte';
   import VorhandenDialog from './suche/VorhandenDialog.svelte';
   import { anforderer } from './suche/anforderer.svelte';
@@ -22,10 +25,14 @@
   // Beim Start die Sitzung prüfen; ohne gültige Sitzung geht es zu /anmelden.
   void pruefen();
 
-  // Anderes Konto (oder abgemeldet): Anforder-Zustand der alten Sitzung vergessen.
+  // Anderes Konto (oder abgemeldet): Anforder-Zustand der alten Sitzung vergessen; ohne Anmeldung
+  // läuft auch keine Wiedergabe weiter (ohne Speichern: die Sitzung ist weg).
   $effect(() => {
-    void sitzung.benutzer;
-    untrack(() => anforderer.zuruecksetzen());
+    const benutzer = sitzung.benutzer;
+    untrack(() => {
+      anforderer.zuruecksetzen();
+      if (benutzer === null) void spieler.verwerfen();
+    });
   });
 </script>
 
@@ -50,12 +57,17 @@
         <Verlauf />
       {:else if route.ziel.seite === 'lesen'}
         {#key route.ziel.id}<Lesen id={route.ziel.id} />{/key}
+      {:else if route.ziel.seite === 'hoeren'}
+        {#key route.ziel.id}<Hoeren id={route.ziel.id} />{/key}
       {:else}
         <Leer ziel={route.ziel} />
       {/if}
     {/snippet}
     {#snippet konto()}
       <KontoMenue />
+    {/snippet}
+    {#snippet unten()}
+      <MiniPlayer />
     {/snippet}
   </Rahmen>
   <AngeboteBlatt />

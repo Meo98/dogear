@@ -7,7 +7,8 @@
   import Verweis from '../Verweis.svelte';
   import { gehe, type Ziel } from '../router';
 
-  let { ziel, kinder, konto }: { ziel: Ziel; kinder: Snippet; konto?: Snippet } = $props();
+  // `unten`: Mini-Player, schmal über der Navigation, breit unten im Inhalt neben der Rail.
+  let { ziel, kinder, konto, unten }: { ziel: Ziel; kinder: Snippet; konto?: Snippet; unten?: Snippet } = $props();
 
   const breit = new MediaQuery('(min-width: 840px)');
   const ohneRahmen = $derived(
@@ -52,9 +53,15 @@
     {#if breit.current}
       <Navigation lage="links" aktiv={ziel.seite} />
     {/if}
-    <main class="inhalt">{@render kinder()}</main>
+    <main class="inhalt">
+      {@render kinder()}
+      {#if unten && breit.current}<div class="unten-breit">{@render unten()}</div>{/if}
+    </main>
     {#if !breit.current}
-      <Navigation lage="unten" aktiv={ziel.seite} />
+      <div class="fuss">
+        {#if unten}<div class="unten-schmal">{@render unten()}</div>{/if}
+        <Navigation lage="unten" aktiv={ziel.seite} />
+      </div>
     {/if}
   </div>
 {/if}
@@ -83,12 +90,33 @@
     padding: 0.5rem 1rem;
     background: var(--surface);
   }
-  .rahmen > :global(.navigation) {
+  .rahmen > :global(.navigation),
+  .fuss {
     grid-area: navigation;
   }
-  .rahmen:not(.breit) > :global(.navigation) {
+  .fuss {
     position: sticky;
     bottom: 0;
+  }
+  .unten-schmal {
+    padding: 0 0.5rem 0.5rem;
+  }
+  .unten-schmal:empty {
+    display: none;
+  }
+  /* Breit: fest unten neben der Rail (5rem); der Inhalt bekommt darunter Platz. */
+  .unten-breit {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    left: 6rem;
+    z-index: 1;
+  }
+  .unten-breit:empty {
+    display: none;
+  }
+  .inhalt:has(.unten-breit:not(:empty)) {
+    padding-bottom: 6rem;
   }
   .rahmen.breit > :global(.navigation) {
     position: sticky;

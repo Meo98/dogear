@@ -24,6 +24,7 @@
   import { gehe } from '../lib/router';
   import { ohneHtml } from '../lib/text';
   import { vonVornSetzen } from '../lesen/fortschritt';
+  import { wiedergabeVerwerfen } from '../hoeren/spieler.svelte';
 
   let {
     id,
@@ -97,6 +98,8 @@
     const dauerSek = hoerbuch ? (d.dauerSekunden ?? d.kurz.dauerSekunden) : null;
     // Alle Felder ausdrücklich, wie der Server-Vertrag sie kennt (fertig/dauer null = nichts dazu sagen).
     const stand = { fertig: null, dauer: null, ...vonVornSetzen(hoerbuch, dauerSek ?? undefined) };
+    // C11: eine laufende Wiedergabe (auch in anderen Tabs) schriebe sonst die alte Stelle zurück.
+    if (hoerbuch) await wiedergabeVerwerfen(d.kurz.id);
     try {
       await api.fortschrittSetzen(d.kurz.id, stand);
     } catch (e) {
@@ -142,6 +145,8 @@
       } else {
         falsch = await api.falschesBuch(d.kurz.id);
       }
+      // C11: ein gelöschtes Buch spielt nirgends weiter.
+      void wiedergabeVerwerfen(d.kurz.id);
       gehe({ seite: 'bibliothek' }, undefined, true);
     } catch (e) {
       // z. B. 403: der Server sagt, warum (fehlendes Löschrecht in ABS).
