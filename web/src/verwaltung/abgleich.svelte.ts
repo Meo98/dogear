@@ -22,7 +22,7 @@ class Abgleich {
   buch = $state<BuchKurz | null>(null);
   titel = $state('');
   autor = $state('');
-  anbieter = $state('google');
+  anbieter = $state('openlibrary');
   ergebnis = $state<Suche | null>(null);
   /** Meldung zum Übernehmen (409, 422, 502, abgelaufen …); bleibt stehen, bis neu gesucht oder übernommen wird. */
   fehler = $state<string | null>(null);
@@ -48,7 +48,8 @@ class Abgleich {
     this.onFertig = onFertig ?? null;
     this.titel = buch.titel;
     this.autor = buch.autor ?? '';
-    this.anbieter = buch.format === 'HOERBUCH' ? 'audible.de' : 'google';
+    // Open Library für Bücher und Comics: Google Books liefert ohne API-Schlüssel oft nichts (429).
+    this.anbieter = buch.format === 'HOERBUCH' ? 'audible.de' : 'openlibrary';
     this.fehler = null;
     this.uebernimmt = false;
     this.veraltet = false;

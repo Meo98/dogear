@@ -98,5 +98,8 @@ data class TrefferUebernehmen(
     val stand: Long,
 )
 
-/** Metadaten-Anbieter, die ABS selbst abfragt (Wert von `provider` in `/api/search/books`). */
-val METADATEN_ANBIETER: List<String> = listOf("google", "openlibrary", "audible.de", "itunes")
+/**
+ * Metadaten-Anbieter, die ABS selbst abfragt (Wert von `provider` in `/api/search/books`). Open Library zuerst:
+ * die Vorgabe für Bücher und Comics (Audible.de für Hörbücher).
+ */
+val METADATEN_ANBIETER: List<String> = listOf("openlibrary", "google", "audible.de", "itunes")

@@ -280,10 +280,10 @@ describe('Verwaltung', () => {
     // Die Liste trägt den Anzeigetitel (Unterstriche schon zu Leerzeichen); mit ihm wird gesucht.
     uebersicht = () =>
       json(200, { ...VOLL, dateinamenTitel: [eintrag('li_n', 'Kafka Amerika', 'Kafka/Kafka_Amerika.epub')] });
-    const suche = new URLSearchParams({ anbieter: 'google', titel: 'Kafka Amerika', autor: 'Franz Kafka' });
+    const suche = new URLSearchParams({ anbieter: 'openlibrary', titel: 'Kafka Amerika', autor: 'Franz Kafka' });
     const treffer = {
       trefferId: 't1',
-      anbieter: 'google',
+      anbieter: 'openlibrary',
       titel: 'Amerika',
       untertitel: null,
       autoren: 'Franz Kafka',

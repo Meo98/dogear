@@ -96,10 +96,10 @@ describe('AbgleichBlatt', () => {
     const zeile = await zeigen();
     expect(suchfeld('Titel').value).toBe('Kafka Der Process');
     expect(suchfeld('Autor').value).toBe('Franz Kafka');
-    for (const name of ['Google Books', 'Open Library', 'Audible.de', 'iTunes']) {
-      expect(screen.getByRole('button', { name })).toBeTruthy();
-    }
-    expect(screen.getByRole('button', { name: 'Google Books' }).getAttribute('aria-pressed')).toBe('true');
+    // Open Library zuerst, wie die Vorgabe für Bücher und Comics.
+    const chips = within(screen.getByRole('group', { name: 'Anbieter' })).getAllByRole('button');
+    expect(chips.map((c) => c.textContent?.trim())).toEqual(['Open Library', 'Google Books', 'Audible.de', 'iTunes']);
+    expect(screen.getByRole('button', { name: 'Open Library' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(zeile).getByText('Roman')).toBeTruthy();
     expect(within(zeile).getByText('Franz Kafka, Max Brod')).toBeTruthy();
     expect(within(zeile).getByText('1925')).toBeTruthy();
@@ -175,8 +175,6 @@ describe('AbgleichBlatt', () => {
     suche = () => json(200, []);
     render(AbgleichBlatt);
     abgleich.oeffnen(buch, 1700);
-    await screen.findByText(/Keine Treffer/);
-    await fireEvent.click(screen.getByRole('button', { name: 'Open Library' }));
     expect(await screen.findByText('Keine Treffer')).toBeTruthy();
   });
 
@@ -184,6 +182,8 @@ describe('AbgleichBlatt', () => {
     suche = () => json(200, []);
     render(AbgleichBlatt);
     abgleich.oeffnen(buch, 1700);
+    await screen.findByText('Keine Treffer');
+    await fireEvent.click(screen.getByRole('button', { name: 'Google Books' }));
     expect(
       await screen.findByText('Keine Treffer. Google Books begrenzt Anfragen ohne API-Schlüssel – anderen Anbieter versuchen.'),
     ).toBeTruthy();
@@ -193,8 +193,6 @@ describe('AbgleichBlatt', () => {
     suche = () => json(200, []);
     render(AbgleichBlatt);
     abgleich.oeffnen(buch, 1700);
-    await screen.findByText(/Keine Treffer/);
-    await fireEvent.click(screen.getByRole('button', { name: 'Open Library' }));
     expect(await screen.findByText('Keine Treffer')).toBeTruthy();
     expect(screen.queryByText(/begrenzt Anfragen/)).toBeNull();
   });

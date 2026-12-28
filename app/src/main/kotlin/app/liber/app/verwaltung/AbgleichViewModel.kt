@@ -62,7 +62,8 @@ class AbgleichViewModel(
     val titel = MutableStateFlow(buch.titel)
     val autor = MutableStateFlow(buch.autor.orEmpty())
 
-    private val _anbieter = MutableStateFlow(if (buch.format == BuchFormat.HOERBUCH) "audible.de" else "google")
+    // Open Library für Bücher und Comics: Google Books liefert ohne API-Schlüssel oft nichts (429).
+    private val _anbieter = MutableStateFlow(if (buch.format == BuchFormat.HOERBUCH) "audible.de" else "openlibrary")
     val anbieter: StateFlow<String> = _anbieter.asStateFlow()
 
     /** Ergebnis der Suche; null = (noch) nicht gesucht, z. B. ohne Titel. */

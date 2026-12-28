@@ -79,25 +79,25 @@ describe('abgleich', () => {
     expect(abgleich.ergebnis).toEqual({ art: 'fertig', treffer: [treffer] });
   });
 
-  it('buchStartetMitGoogle', async () => {
+  it('buchStartetMitOpenLibrary', async () => {
     abgleich.oeffnen(buch({ autor: null }), 1700);
-    expect(abgleich.anbieter).toBe('google');
+    expect(abgleich.anbieter).toBe('openlibrary');
     expect(abgleich.titel).toBe('Kafka Der Process');
     expect(abgleich.autor).toBe('');
     const p = parameter(suchen()[0]);
-    expect(p.get('anbieter')).toBe('google');
+    expect(p.get('anbieter')).toBe('openlibrary');
     expect(p.get('autor')).toBe('');
     await fertig();
     // Ein anderer Anbieter sucht sofort neu.
-    abgleich.anbieterWaehlen('openlibrary');
+    abgleich.anbieterWaehlen('google');
     expect(suchen()).toHaveLength(2);
-    expect(parameter(suchen()[1]).get('anbieter')).toBe('openlibrary');
+    expect(parameter(suchen()[1]).get('anbieter')).toBe('google');
   });
 
   it('neueSucheBrichtAlteAb', async () => {
     let ersteLoesen: (r: Response) => void = () => {};
     antwort = (a) =>
-      a.pfad.includes('anbieter=google')
+      a.pfad.includes('anbieter=openlibrary')
         ? new Promise<Response>((r) => (ersteLoesen = r))
         : json(200, [{ ...treffer, trefferId: 't2', anbieter: 'itunes' }]);
     abgleich.oeffnen(buch(), 1700);

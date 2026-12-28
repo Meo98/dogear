@@ -504,7 +504,7 @@ describe('Detail', () => {
   it('abgleichenOeffnetBlattUndLaedtNeu', async () => {
     const treffer = {
       trefferId: 't1',
-      anbieter: 'google',
+      anbieter: 'openlibrary',
       titel: 'Der Proceß',
       untertitel: null,
       autoren: 'Franz Kafka',
@@ -514,7 +514,7 @@ describe('Detail', () => {
       beschreibung: null,
       hatCover: true,
     };
-    const suche = new URLSearchParams({ anbieter: 'google', titel: 'Der Process', autor: 'Franz Kafka' });
+    const suche = new URLSearchParams({ anbieter: 'openlibrary', titel: 'Der Process', autor: 'Franz Kafka' });
     const stand = { buchId: 'li_1', titel: 'Der Process', autoren: [], reihe: null, reihenNummer: null, beschreibung: null };
     antwortAuf['GET /api/verwaltung/buch/li_1/metadaten'] = () => json(200, { ...stand, stand: 1700 });
     antwortAuf[`GET /api/verwaltung/buch/li_1/treffer?${suche}`] = () => json(200, [treffer]);

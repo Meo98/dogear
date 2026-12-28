@@ -284,8 +284,8 @@ export interface TrefferUebernehmen {
   stand: number;
 }
 
-/** Metadaten-Anbieter, die ABS selbst abfragt (wie METADATEN_ANBIETER in Kotlin). */
-export const METADATEN_ANBIETER = ['google', 'openlibrary', 'audible.de', 'itunes'] as const;
+/** Metadaten-Anbieter, die ABS selbst abfragt (wie METADATEN_ANBIETER in Kotlin); die Vorgabe für Bücher zuerst. */
+export const METADATEN_ANBIETER = ['openlibrary', 'google', 'audible.de', 'itunes'] as const;
 
 /** Chip-Texte der Anbieter. */
 export const ANBIETER_NAME: Record<string, string> = {

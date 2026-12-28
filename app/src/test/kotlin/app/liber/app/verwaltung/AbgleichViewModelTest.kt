@@ -103,8 +103,9 @@ class AbgleichViewModelTest {
         assertEquals("Buch 1", vm.titel.value)
         assertEquals("Anna A", vm.autor.value)
 
+        // Bücher und Comics: Open Library (Google Books liefert ohne API-Schlüssel oft nichts).
         val buch = neu(api(), BuchFormat.EPUB)
-        assertEquals("google", buch.anbieter.value)
+        assertEquals("openlibrary", buch.anbieter.value)
     }
 
     @Test
@@ -112,7 +113,7 @@ class AbgleichViewModelTest {
         val ersteLaeuft = CompletableDeferred<Unit>()
         val ersteAbgebrochen = CompletableDeferred<Unit>()
         val vm = neu(api(suche = { req ->
-            if (req.url.parameters["anbieter"] == "google") {
+            if (req.url.parameters["anbieter"] == "openlibrary") {
                 ersteLaeuft.complete(Unit)
                 try {
                     awaitCancellation()
@@ -125,13 +126,13 @@ class AbgleichViewModelTest {
         assertEquals(Laden.Laeuft, vm.treffer.value)
         // Erst wechseln, wenn die erste Anfrage wirklich beim Server liegt.
         withTimeout(5000) { ersteLaeuft.await() }
-        vm.anbieterWaehlen("openlibrary")
+        vm.anbieterWaehlen("google")
         // Die erste Anfrage ist wirklich abgebrochen (Job.cancel), nicht nur ignoriert.
         withTimeout(5000) { ersteAbgebrochen.await() }
         assertEquals(listOf("t2"), fertigeTreffer(vm).map { it.trefferId })
-        assertEquals(listOf("google", "openlibrary"), suchen.toList())
+        assertEquals(listOf("openlibrary", "google"), suchen.toList())
         // Derselbe Anbieter nochmals: keine neue Suche.
-        vm.anbieterWaehlen("openlibrary")
+        vm.anbieterWaehlen("google")
         assertEquals(2, suchen.size)
     }
 
@@ -223,12 +224,12 @@ class AbgleichViewModelTest {
     fun `keineTrefferGoogleZeigtHinweis`() = runBlocking<Unit> {
         val vm = neu(api(suche = { respond(liste(), HttpStatusCode.OK, json) }))
         fertigeTreffer(vm)
+        assertEquals("Keine Treffer", vm.keineTrefferText())
+        vm.anbieterWaehlen("google")
+        fertigeTreffer(vm)
         assertEquals(
             "Keine Treffer. Google Books begrenzt Anfragen ohne API-Schlüssel – anderen Anbieter versuchen.",
             vm.keineTrefferText(),
         )
-        vm.anbieterWaehlen("openlibrary")
-        fertigeTreffer(vm)
-        assertEquals("Keine Treffer", vm.keineTrefferText())
     }
 }
