@@ -94,7 +94,7 @@ fun main() {
     )
     // Der Abgleich läuft im Hintergrund im Namen des Admin-Kontos (Scan nach «fertig»).
     val hintergrund = adminToken?.let { Aufrufer(it, backend.konten::ich) }
-    val abgleich = anfragen?.let { Abgleich(it, shelfmark, backend.bibliothek, hintergrund) }
+    val abgleich = anfragen?.let { Abgleich(it, shelfmark, backend.bibliothek, hintergrund, idTauglich = idTauglichFuer(backend.art, nativ?.db)) }
     abgleich?.starten()
     val speicher = anfragen?.let { VorschlagSpeicher(it) }
     val vorschlaege = VorschlagDienst(
@@ -187,6 +187,16 @@ internal fun backendBauen(
         val dienst = nativ ?: throw IllegalStateException("LIBER_BACKEND=nativ braucht liber.db")
         Backend(BackendArt.NATIV, AbsKonten(abs), dienst.bibliothek, fortschritte(dienst))
     }
+}
+
+/**
+ * Welche Buch-IDs der Abgleich in Anfragen speichern darf (Fix-Welle C, I2): unter `nativ` keine eigene ID, die
+ * ABS nicht kennt (`abs_id_offen`), denn Nicht-Admins lesen über ABS und fänden das Buch sonst nicht. IDs, die
+ * nicht in `buch` stehen, kommen vom ABS-Weg und passen immer. Unter `abs` (oder ohne [db]) passt jede.
+ */
+internal fun idTauglichFuer(art: BackendArt, db: BibliothekDb?): (String) -> Boolean {
+    if (art != BackendArt.NATIV || db == null) return { true }
+    return { id -> db.zeile(id)?.absIdOffen != true }
 }
 
 /** Höchstens so gross darf `ABS_ADMIN_TOKEN_FILE` sein. */

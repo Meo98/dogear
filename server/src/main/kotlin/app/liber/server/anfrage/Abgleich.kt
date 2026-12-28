@@ -49,7 +49,9 @@ fun schonVorhanden(titel: String, autoren: List<String>, buecher: List<BuchKurz>
  * Gleicht offene Anfragen alle [takt] ms mit der Shelfmark-Aktivität ab und ordnet fertige
  * Downloads einem Buch der [bibliothek] zu. Mit [hintergrund] (Admin-Aufrufer) im Hintergrund
  * (inkl. Bibliotheks-Scan), sonst beim Abruf der Anfragen im Namen des Benutzers ([zuordnenFuer]).
- * Fehler werden geloggt, nie geworfen.
+ * Fehler werden geloggt, nie geworfen. Eine Buch-ID wird nur gespeichert, wenn [idTauglich] sie annimmt (unter
+ * `nativ`: nur IDs, die auch der ABS-Weg kennt, Fix-Welle C, I2); sonst bleibt die Anfrage offen und kommt beim
+ * nächsten Durchgang erneut dran (blockierend, läuft auf `Dispatchers.IO`).
  */
 class Abgleich(
     private val db: AnfrageDb,
@@ -58,6 +60,7 @@ class Abgleich(
     private val hintergrund: Aufrufer?,
     private val takt: Long = 15_000,
     private val uhr: () -> Long = System::currentTimeMillis,
+    private val idTauglich: (String) -> Boolean = { true },
 ) {
     companion object {
         /** So lange nach «fertig» wird in ABS nach dem Buch gesucht. */
@@ -201,6 +204,10 @@ class Abgleich(
             val treffer = buecher.firstOrNull { b ->
                 b.hinzugefuegt >= a.erstellt - VORLAUF_MS && titelPasst(a.titel, b.titel) && autorPasst(a.autoren, b)
             } ?: continue
+            if (!io { idTauglich(treffer.id) }) {
+                log.info("Anfrage {}: Buch {} hat noch keine ABS-ID, später erneut", a.id, treffer.id)
+                continue
+            }
             io { db.aktualisieren(a.id, AnfrageStand.IN_BIBLIOTHEK, null, null, treffer.id, uhr()) }
         }
     }
