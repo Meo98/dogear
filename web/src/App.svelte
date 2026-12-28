@@ -8,11 +8,23 @@
   import Bibliothek from './seiten/Bibliothek.svelte';
   import Detail from './seiten/Detail.svelte';
   import Anmelden from './seiten/Anmelden.svelte';
+  import Suche from './seiten/Suche.svelte';
+  import FundDetail from './seiten/FundDetail.svelte';
+  import AngeboteBlatt from './suche/AngeboteBlatt.svelte';
+  import VorhandenDialog from './suche/VorhandenDialog.svelte';
+  import { anforderer } from './suche/anforderer.svelte';
+  import { untrack } from 'svelte';
   import { route } from './lib/router';
   import { pruefen, sitzung } from './lib/sitzung.svelte';
 
   // Beim Start die Sitzung prüfen; ohne gültige Sitzung geht es zu /anmelden.
   void pruefen();
+
+  // Anderes Konto (oder abgemeldet): Anforder-Zustand der alten Sitzung vergessen.
+  $effect(() => {
+    void sitzung.benutzer;
+    untrack(() => anforderer.zuruecksetzen());
+  });
 </script>
 
 {#if route.ziel.seite === 'anmelden'}
@@ -28,6 +40,10 @@
         <Bibliothek />
       {:else if route.ziel.seite === 'buch'}
         <Detail id={route.ziel.id} />
+      {:else if route.ziel.seite === 'suche'}
+        <Suche />
+      {:else if route.ziel.seite === 'fund'}
+        <FundDetail />
       {:else}
         <Leer ziel={route.ziel} />
       {/if}
@@ -36,6 +52,8 @@
       <KontoMenue />
     {/snippet}
   </Rahmen>
+  <AngeboteBlatt />
+  <VorhandenDialog />
 {/if}
 
 <Meldung />

@@ -45,6 +45,8 @@ interface Optionen {
   lange?: boolean;
   /** Anfrage überlebt das Schliessen der Seite (Fortschritt beim Verlassen). */
   keepalive?: boolean;
+  /** Abbruch durch den Aufrufer (z. B. Angebote-Blatt geschlossen). */
+  signal?: AbortSignal;
 }
 
 /** Ein Pfadsegment kodieren, damit eine ID nie aus ihrem Segment ausbricht. */
@@ -57,7 +59,9 @@ async function aufruf(pfad: string, o: Optionen = {}): Promise<Response> {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(o.body);
   }
-  if (o.lange) init.signal = AbortSignal.timeout(LANGE_SUCHE);
+  const signale = [o.lange ? AbortSignal.timeout(LANGE_SUCHE) : null, o.signal ?? null].filter((x) => x != null);
+  if (signale.length === 1) init.signal = signale[0];
+  else if (signale.length > 1) init.signal = AbortSignal.any(signale);
   if (o.keepalive) init.keepalive = true;
   try {
     return await fetch(pfad, init);
@@ -153,8 +157,8 @@ export const api = {
   suche: (text: string) => holen<Suchergebnis>(`/api/suche?q=${s(text)}`),
 
   /** Release-Suche über Indexer: dauert teils über eine Minute, daher das lange Zeitlimit. */
-  angebote: (quelleId: string, art: Art) =>
-    holen<Angebot[]>(`/api/quelle/angebote?quelleId=${s(quelleId)}&art=${s(art)}`, { lange: true }),
+  angebote: (quelleId: string, art: Art, signal?: AbortSignal) =>
+    holen<Angebot[]>(`/api/quelle/angebote?quelleId=${s(quelleId)}&art=${s(art)}`, { lange: true, signal }),
 
   /** Ohne `angebotId` sucht der Server die Releases ggf. neu, daher ebenfalls das lange Zeitlimit. */
   anfordern: (a: AnfordernAnfrage) => holen<Anfrage>('/api/anfragen', { methode: 'POST', body: a, lange: true }),

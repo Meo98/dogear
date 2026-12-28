@@ -1,14 +1,10 @@
 <script lang="ts" module>
   import type { Art, Fund } from '../lib/api/modelle';
   import { meldung } from '../lib/ui/Meldung.svelte';
+  import { anforderer } from '../suche/anforderer.svelte';
 
-  /**
-   * Platzhalter bis Task 12 (Angebote-Blatt): sagt nur, wo die andere Version zu wählen ist.
-   * Task 12 ersetzt ihn durch `anforderer.blattOeffnen(fund, art)`.
-   */
-  function angeboteOeffnenPlatzhalter(fund: Fund, _art: Art) {
-    meldung(`Andere Version von «${fund.titel}» bitte über die Suche wählen`);
-  }
+  /** Vorgabe: das globale Angebote-Blatt (App.svelte) mit der anderen Version öffnen. */
+  const angeboteOeffnen = (fund: Fund, art: Art) => void anforderer.blattOeffnen(fund, art);
 
   /** Formate, die einer der Leser öffnen kann (wie `lesbar` in DetailScreen.kt). */
   const LESBAR = new Set(['EPUB', 'PDF', 'CBR', 'CBZ']);
@@ -31,7 +27,7 @@
 
   let {
     id,
-    oeffneAngebote = angeboteOeffnenPlatzhalter,
+    oeffneAngebote = angeboteOeffnen,
   }: { id: string; oeffneAngebote?: (fund: Fund, art: Art) => void } = $props();
 
   type Zustand = { art: 'laedt' } | { art: 'fehler'; text: string } | { art: 'fertig'; buch: BuchDetail };
@@ -139,20 +135,27 @@
     if (!f || !d) return;
     frage = null;
     loescht = true;
+    let falsch: FalscheVersion | null = null;
     try {
       if (f === 'loeschen') {
         await api.buchLoeschen(d.kurz.id);
-        gehe({ seite: 'bibliothek' }, undefined, true);
       } else {
-        const falsch = await api.falschesBuch(d.kurz.id);
-        gehe({ seite: 'bibliothek' }, undefined, true);
-        oeffneAngebote(fundAus(falsch, d), falsch.art);
+        falsch = await api.falschesBuch(d.kurz.id);
       }
+      gehe({ seite: 'bibliothek' }, undefined, true);
     } catch (e) {
       // z. B. 403: der Server sagt, warum (fehlendes Löschrecht in ABS).
       meldung(fehlerText(e, 'Löschen fehlgeschlagen'));
+      return;
     } finally {
       loescht = false;
+    }
+    if (!falsch) return;
+    // Ausserhalb des Lösch-try: das Buch ist schon weg, ein Fehler hier ist kein Löschfehler.
+    try {
+      oeffneAngebote(fundAus(falsch, d), falsch.art);
+    } catch (e) {
+      meldung(fehlerText(e, 'Angebote konnten nicht geöffnet werden'));
     }
   }
 

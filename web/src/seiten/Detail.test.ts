@@ -4,6 +4,7 @@ import Detail from './Detail.svelte';
 import Meldung from '../lib/ui/Meldung.svelte';
 import { gehe, route } from '../lib/router';
 import type { BuchDetail, BuchKurz } from '../lib/api/modelle';
+import { anforderer } from '../suche/anforderer.svelte';
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -221,6 +222,37 @@ describe('Detail', () => {
       'BUCH',
     );
     expect(route.ziel).toEqual({ seite: 'bibliothek' });
+  });
+
+  it('falschAngeboteFehlerIstKeinLoeschfehler', async () => {
+    buch = () => json(200, detail({}, { ausAnfrage: true }));
+    antwortAuf['POST /api/buch/li_1/falsch'] = () =>
+      json(200, { quelleId: 'hardcover:7', art: 'BUCH', titel: 'Der Proceß', autoren: ['Franz Kafka'] });
+    const oeffneAngebote = vi.fn(() => {
+      throw new Error('Blatt kaputt');
+    });
+    render(Meldung);
+    render(Detail, { props: { id: 'li_1', oeffneAngebote } });
+    await menue('Falsches Buch … andere Version wählen');
+    await fireEvent.click(screen.getByRole('button', { name: 'Löschen und andere wählen' }));
+    await vi.waitFor(() => expect(oeffneAngebote).toHaveBeenCalledTimes(1));
+    expect(route.ziel).toEqual({ seite: 'bibliothek' });
+    expect(screen.queryByText('Löschen fehlgeschlagen')).toBeNull();
+    expect(screen.getByText('Blatt kaputt')).toBeTruthy();
+  });
+
+  it('falschOeffnetStandardmaessigDasBlatt', async () => {
+    anforderer.zuruecksetzen();
+    buch = () => json(200, detail({}, { ausAnfrage: true }));
+    antwortAuf['POST /api/buch/li_1/falsch'] = () =>
+      json(200, { quelleId: 'hardcover:7', art: 'HOERBUCH', titel: 'Der Proceß', autoren: ['Franz Kafka'] });
+    render(Detail, { props: { id: 'li_1' } });
+    await menue('Falsches Buch … andere Version wählen');
+    await fireEvent.click(screen.getByRole('button', { name: 'Löschen und andere wählen' }));
+    await vi.waitFor(() => expect(anforderer.blatt?.fund.quelleId).toBe('hardcover:7'));
+    expect(anforderer.blatt?.art).toBe('HOERBUCH');
+    expect(aufrufe.some((a) => a.pfad === '/api/quelle/angebote?quelleId=hardcover%3A7&art=HOERBUCH')).toBe(true);
+    anforderer.blattSchliessen();
   });
 
   it('falschOhneTitelNimmtBuchTitel', async () => {
