@@ -68,7 +68,18 @@ describe('BearbeitenBlatt', () => {
     expect(feld('Reihe').value).toBe('Romane');
     expect(feld('Nr.').value).toBe('2');
     expect(feld('Beschreibung').value).toBe('Zeile eins\nZeile zwei');
-    expect(screen.getByText('Mehrere mit Komma trennen')).toBeTruthy();
+    expect(screen.getByText('Mehrere mit Komma trennen, höchstens 10 Autoren')).toBeTruthy();
+  });
+
+  it('feldlaengenWieServer', async () => {
+    oeffnen();
+    await screen.findByDisplayValue('Kafka_Der_Process');
+    // Grenzen aus Regeln.kt: Titel 300, Reihe 200, Nr. 20, Beschreibung 20000; Autor: 10 × 200 samt «, ».
+    expect(feld('Titel').maxLength).toBe(300);
+    expect(feld('Reihe').maxLength).toBe(200);
+    expect(feld('Nr.').maxLength).toBe(20);
+    expect(feld('Beschreibung').maxLength).toBe(20000);
+    expect(feld('Autor').maxLength).toBe(10 * 200 + 9 * 2);
   });
 
   it('autorenAnKommaGetrennt', async () => {

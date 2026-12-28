@@ -13,6 +13,18 @@
 
   const istFeld = (f: string): f is Feld => Object.hasOwn(FELDER, f);
 
+  /** Höchstlängen wie `metadatenPruefen` (Regeln.kt); der Server prüft trotzdem. */
+  const MAX_AUTOREN = 10;
+  const MAX_AUTOR = 200;
+  const MAX = {
+    titel: 300,
+    // Ein Feld für alle Autoren: bis zu 10 × 200 Zeichen samt «, » dazwischen.
+    autoren: MAX_AUTOREN * MAX_AUTOR + (MAX_AUTOREN - 1) * 2,
+    reihe: 200,
+    reihenNummer: 20,
+    beschreibung: 20_000,
+  } as const satisfies Record<Feld, number>;
+
   /** «Autor» im Formular: an Komma getrennt, getrimmt, Leere fallen weg (V5). */
   export function autorenAus(text: string): string[] {
     return text
@@ -150,10 +162,11 @@
           <input
             id="{id}-autoren"
             bind:value={autor}
+            maxlength={MAX.autoren}
             aria-invalid={ungueltig('autoren')}
             aria-describedby={beschrieben('autoren', `${id}-autoren-hilfe`)}
           />
-          <small id="{id}-autoren-hilfe">Mehrere mit Komma trennen</small>
+          <small id="{id}-autoren-hilfe">Mehrere mit Komma trennen, höchstens {MAX_AUTOREN} Autoren</small>
           {@render hinweis('autoren')}
         </div>
         <div class="reihe">
@@ -166,6 +179,7 @@
             id="{id}-beschreibung"
             rows="8"
             bind:value={beschreibung}
+            maxlength={MAX.beschreibung}
             aria-invalid={ungueltig('beschreibung')}
             aria-describedby={beschrieben('beschreibung')}
           ></textarea>
@@ -187,6 +201,7 @@
     <input
       id="{id}-{f}"
       value={wert}
+      maxlength={MAX[f]}
       oninput={(e) => setzen(e.currentTarget.value)}
       aria-invalid={ungueltig(f)}
       aria-describedby={beschrieben(f)}
