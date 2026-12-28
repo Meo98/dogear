@@ -13,6 +13,7 @@ import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -34,11 +35,12 @@ class IdentitaetTest {
         istDatei: Boolean = true,
         wurzelId: Long = 1,
         fehltSeit: Long? = null,
+        groesse: Long? = 100,
     ) = BuchZeile(
         buch = Buch(
             id = id, titel = id, untertitel = null, autoren = emptyList(), sprecher = emptyList(),
             reihen = emptyList(), format = BuchFormat.EPUB, hinzugefuegt = 1, geaendert = 1, dauer = null,
-            groesse = null, beschreibung = null, isbn = null, genres = emptyList(), gruppe = wurzelId.toString(),
+            groesse = groesse, beschreibung = null, isbn = null, genres = emptyList(), gruppe = wurzelId.toString(),
             relPfad = relPfad, fehlt = fehltSeit != null, ungueltig = false,
         ),
         wurzelId = wurzelId, istDatei = istDatei, dev = dev, ino = ino, fingerprint = fingerprint,
@@ -208,6 +210,60 @@ class IdentitaetTest {
         // Ohne fehlende Bücher wird nie gerechnet.
         zuordnen(kandidat("Neu.epub", ino = 10), bestand(listOf(zeilen[0]), vorhanden = setOf("Da.epub")), fp)
         assertEquals(1, aufrufe)
+    }
+
+    @Test
+    fun kopieVorVerschobenemOriginalStiehltNicht() {
+        // Original verschoben (gleiche ino), Kopie liegt in der Sortierung davor: das Original behält die ID.
+        val b = bestand(listOf(zeile("a", "Alt/Buch.epub", ino = 42, fingerprint = "100:aa")))
+        var aufrufe = 0
+        val ergebnis = zuordnenAlle(listOf(kandidat("A-Kopie.epub", ino = 7), kandidat("Z/Buch.epub", ino = 42)), b) {
+            aufrufe++; "100:aa"
+        }
+        assertEquals(listOf(Zuordnung.Neu, Zuordnung.Bekannt("a", Treffer.INODE)), ergebnis)
+        // Die ID ist nach Durchgang 2 vergeben, die Kopie braucht keinen Fingerprint mehr.
+        assertEquals(0, aufrufe)
+    }
+
+    @Test
+    fun pfadVorInodeUeberAlleKandidaten() {
+        // Kandidat 1 hat die ino von "b", Kandidat 2 liegt auf dem Pfad von "b": der Pfad gewinnt.
+        val b = Bestand(listOf(zeile("b", "B.epub", ino = 42, fingerprint = "100:aa")), emptyList(), emptySet()) { false }
+        val ergebnis = zuordnenAlle(listOf(kandidat("A.epub", ino = 42), kandidat("B.epub", ino = 99)), b) { "100:aa" }
+        assertEquals(listOf(Zuordnung.Neu, Zuordnung.Bekannt("b", Treffer.PFAD)), ergebnis)
+    }
+
+    @Test
+    fun zuordnenAlleVergibtJedeIdEinmal() {
+        val b = bestand(listOf(zeile("a", "Alt.epub", ino = 1, fingerprint = "100:aa")))
+        val ergebnis = zuordnenAlle(listOf(kandidat("K1.epub", ino = 5), kandidat("K2.epub", ino = 6)), b) { "100:aa" }
+        assertEquals(listOf(Zuordnung.Bekannt("a", Treffer.FINGERPRINT), Zuordnung.Neu), ergebnis)
+    }
+
+    @Test
+    fun nurLeereDateienSindNeu() {
+        val leer = "0:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        val b = bestand(listOf(zeile("a", "Alt.epub", ino = 42, fingerprint = leer, groesse = 0)))
+        assertEquals(Zuordnung.Neu, zuordnen(kandidat("Neu.epub", ino = 42, groesse = 0), b, keinFp))
+        assertEquals(Zuordnung.Neu, zuordnen(kandidat("Neu.epub", ino = 43, groesse = 0), b, keinFp))
+    }
+
+    @Test
+    fun inodeOhneFingerprintPrueftBuchGroesse() {
+        val passt = bestand(listOf(zeile("a", "Alt.epub", ino = 42, groesse = 100)))
+        assertEquals(Zuordnung.Bekannt("a", Treffer.INODE), zuordnen(kandidat("Neu.epub", ino = 42), passt, keinFp))
+        val anders = bestand(listOf(zeile("a", "Alt.epub", ino = 42, groesse = 5000)))
+        assertEquals(Zuordnung.Neu, zuordnen(kandidat("Neu.epub", ino = 42), anders, keinFp))
+        val ohne = bestand(listOf(zeile("a", "Alt.epub", ino = 42, groesse = null)))
+        assertEquals(Zuordnung.Neu, zuordnen(kandidat("Neu.epub", ino = 42), ohne, keinFp))
+    }
+
+    @Test
+    fun pfadTrifftSchonVergebeneIdWirft() {
+        val b = bestand(listOf(zeile("hier", "Da.epub", ino = 1)), vorhanden = setOf("Da.epub"), gesehen = setOf("hier"))
+        assertFailsWith<IllegalStateException> { zuordnen(kandidat("Da.epub", ino = 1), b, keinFp) }
+        val c = bestand(listOf(zeile("hier", "Da.epub", ino = 1)), vorhanden = setOf("Da.epub"))
+        assertFailsWith<IllegalStateException> { zuordnenAlle(listOf(kandidat("Da.epub"), kandidat("Da.epub")), c) { "x" } }
     }
 
     private fun datei(name: String, bytes: ByteArray): GefundeneDatei {

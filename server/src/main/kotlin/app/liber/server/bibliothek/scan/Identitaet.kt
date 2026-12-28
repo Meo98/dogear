@@ -90,38 +90,77 @@ class Bestand(
 }
 
 /**
- * Ordnet [k] einem gespeicherten Buch zu (Ruling 11/12): Ignorierliste (Pfad oder `(dev, ino)`), dann
- * exakter Pfad, dann unter den fehlenden und in diesem Lauf noch nicht gesehenen Büchern eindeutig
- * `(dev, ino)`, sonst eindeutig der Fingerprint, sonst neu. [fp] (Fingerprint von [k]) wird nur
- * aufgerufen, wenn ein fehlendes Buch mit gleicher Grössensumme ihn braucht.
- *
- * Schutz gegen falsches Zusammenlegen: Ordner und Einzeldatei werden nie verwechselt, und ein
- * ino-Treffer zählt nur, wenn die Grössensumme zum gespeicherten Fingerprint passt (sonst hat das
- * Dateisystem die ino einer gelöschten Datei an eine fremde vergeben).
+ * Ordnet einen einzelnen Kandidaten zu, siehe [zuordnenAlle]. Für einen ganzen Scanlauf nicht
+ * einzeln aufrufen: Dann könnte eine Kopie über den Fingerprint eine ID nehmen, die ein später
+ * gelaufener Kandidat über die ino bekommen hätte.
  */
-fun zuordnen(k: Kandidat, b: Bestand, fp: () -> String): Zuordnung {
-    // Pfad relativ zur Wurzel oder absolut; die Pflege der Liste (Etappe 2) legt die Form fest.
-    if (k.relPfad in b.ignoriertPfade || k.pfad.toString() in b.ignoriertPfade) return Zuordnung.Ignoriert
-    if (k.dev != null && k.ino != null && (k.dev to k.ino) in b.ignoriertInodes) return Zuordnung.Ignoriert
+fun zuordnen(k: Kandidat, b: Bestand, fp: () -> String): Zuordnung = zuordnenAlle(listOf(k), b) { fp() }.single()
 
-    b.nachPfad[k.wurzel.id to k.relPfad]?.let { return Zuordnung.Bekannt(it.buch.id, Treffer.PFAD) }
+/**
+ * Ordnet alle [kandidaten] eines Laufs gespeicherten Büchern zu (Ruling 11/12); Ergebnis in derselben
+ * Reihenfolge. Drei Durchgänge, damit ein stärkerer Treffer nie einem schwächeren weichen muss:
+ * 1. Ignorierliste (Pfad oder `(dev, ino)`), dann exakter Pfad (Wurzel + relpfad).
+ * 2. Unter den fehlenden, noch nicht vergebenen Büchern eindeutig `(dev, ino)`.
+ * 3. Für den Rest eindeutig der Fingerprint, sonst [Zuordnung.Neu].
+ *
+ * Vergeben gilt eine ID, wenn sie in [Bestand.gesehen] steht oder in einem früheren Durchgang oder
+ * für einen früheren Kandidaten zugeordnet wurde. [fp] wird je Kandidat höchstens einmal und nur
+ * aufgerufen, wenn ein offenes fehlendes Buch mit gleicher Grössensumme ihn braucht.
+ *
+ * Schutz gegen falsches Zusammenlegen: Ordner und Einzeldatei werden nie verwechselt; ein Kandidat
+ * ohne Bytes (keine Dateien oder nur leere) trifft nie über ino oder Fingerprint; ein ino-Treffer
+ * zählt nur, wenn die Grössensumme zum gespeicherten Fingerprint passt (ersatzweise zu
+ * `buch.groesse`, ohne beides kein ino-Treffer). Sonst hätte das Dateisystem die ino einer
+ * gelöschten Datei an eine fremde vergeben.
+ *
+ * Wirft IllegalStateException, wenn ein Pfadtreffer eine schon vergebene ID trifft (zweimal derselbe
+ * Pfad in einem Lauf: Fehler des Aufrufers).
+ */
+fun zuordnenAlle(kandidaten: List<Kandidat>, b: Bestand, fp: (Kandidat) -> String): List<Zuordnung> {
+    val ergebnis = arrayOfNulls<Zuordnung>(kandidaten.size)
+    val vergeben = HashSet(b.gesehen)
+    fun offen(k: Kandidat) = b.fehlende.filter { it.buch.id !in vergeben && it.istDatei == k.istDatei }
 
-    val summe = k.dateien.sumOf { it.groesse }
-    val offen = b.fehlende.filter { it.buch.id !in b.gesehen && it.istDatei == k.istDatei }
-
-    if (k.dev != null && k.ino != null) {
-        val perInode = offen.filter { z ->
-            z.dev == k.dev && z.ino == k.ino && fingerprintSumme(z.fingerprint).let { it == null || it == summe }
+    // 1. Ignorierliste und Pfad.
+    kandidaten.forEachIndexed { i, k ->
+        // Pfad relativ zur Wurzel oder absolut; die Pflege der Liste (Etappe 2) legt die Form fest.
+        if (k.relPfad in b.ignoriertPfade || k.pfad.toString() in b.ignoriertPfade ||
+            (k.dev != null && k.ino != null && (k.dev to k.ino) in b.ignoriertInodes)
+        ) {
+            ergebnis[i] = Zuordnung.Ignoriert
+            return@forEachIndexed
         }
-        perInode.singleOrNull()?.let { return Zuordnung.Bekannt(it.buch.id, Treffer.INODE) }
+        val z = b.nachPfad[k.wurzel.id to k.relPfad] ?: return@forEachIndexed
+        check(vergeben.add(z.buch.id)) { "Buch ${z.buch.id} in diesem Lauf schon vergeben (Pfad ${k.relPfad})" }
+        ergebnis[i] = Zuordnung.Bekannt(z.buch.id, Treffer.PFAD)
     }
 
-    // Ohne Dateien gibt es keinen Inhalt zum Vergleichen; "0:" darf nie zwei Items verbinden.
-    if (k.dateien.isEmpty()) return Zuordnung.Neu
-    val gleicheGroesse = offen.filter { fingerprintSumme(it.fingerprint) == summe }
-    if (gleicheGroesse.isEmpty()) return Zuordnung.Neu
-    val eigener = fp()
-    return gleicheGroesse.filter { it.fingerprint == eigener }.singleOrNull()
-        ?.let { Zuordnung.Bekannt(it.buch.id, Treffer.FINGERPRINT) }
-        ?: Zuordnung.Neu
+    // 2. (dev, ino) unter den fehlenden.
+    kandidaten.forEachIndexed { i, k ->
+        if (ergebnis[i] != null || k.dev == null || k.ino == null) return@forEachIndexed
+        val summe = k.dateien.sumOf { it.groesse }
+        if (summe == 0L) return@forEachIndexed
+        val treffer = offen(k).filter { z ->
+            z.dev == k.dev && z.ino == k.ino && (fingerprintSumme(z.fingerprint) ?: z.buch.groesse) == summe
+        }.singleOrNull() ?: return@forEachIndexed
+        vergeben += treffer.buch.id
+        ergebnis[i] = Zuordnung.Bekannt(treffer.buch.id, Treffer.INODE)
+    }
+
+    // 3. Fingerprint für den Rest.
+    kandidaten.forEachIndexed { i, k ->
+        if (ergebnis[i] != null) return@forEachIndexed
+        ergebnis[i] = Zuordnung.Neu
+        val summe = k.dateien.sumOf { it.groesse }
+        // Ohne Bytes gibt es keinen Inhalt zum Vergleichen; "0:" darf nie zwei Items verbinden.
+        if (summe == 0L) return@forEachIndexed
+        val gleicheGroesse = offen(k).filter { fingerprintSumme(it.fingerprint) == summe }
+        if (gleicheGroesse.isEmpty()) return@forEachIndexed
+        val eigener = fp(k)
+        val treffer = gleicheGroesse.filter { it.fingerprint == eigener }.singleOrNull() ?: return@forEachIndexed
+        vergeben += treffer.buch.id
+        ergebnis[i] = Zuordnung.Bekannt(treffer.buch.id, Treffer.FINGERPRINT)
+    }
+
+    return ergebnis.map { it!! }
 }
