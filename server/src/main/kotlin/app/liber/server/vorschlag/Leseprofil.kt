@@ -1,9 +1,9 @@
 package app.liber.server.vorschlag
 
-import app.liber.server.abs.AbsFortschritt
-import app.liber.server.abs.AbsItem
-import app.liber.server.abs.anteil
-import app.liber.server.abs.zuKurz
+import app.liber.server.bibliothek.Buch
+import app.liber.server.bibliothek.Lesestand
+import app.liber.server.bibliothek.gelesen
+import app.liber.server.bibliothek.zuKurz
 import app.liber.shared.VerlaufEintrag
 
 /** Höchste gelesene Nummer einer Reihe; null, wenn kein gelesener Band eine Nummer trägt. */
@@ -19,39 +19,33 @@ data class Leseprofil(
 private const val MAX_AUTOREN = 3
 private const val MAX_REIHEN = 3
 private const val MAX_VERLAUF = 100
-private val reiheMitNummer = Regex("^(.*?)(?: #([0-9.]+))?$")
 
-private fun AbsFortschritt.gelesen(): Boolean = progress > 0 || (ebookProgress ?: 0.0) > 0 || isFinished
-
-/** Items, zu denen der Benutzer Fortschritt hat, mit ihrem Fortschrittseintrag. */
-private fun gelesene(items: List<AbsItem>, fortschritt: List<AbsFortschritt>): List<Pair<AbsItem, AbsFortschritt>> {
-    val nachId = fortschritt.filter { it.libraryItemId != null }.associateBy { it.libraryItemId!! }
-    return items.mapNotNull { item -> nachId[item.id]?.takeIf { it.gelesen() }?.let { item to it } }
+/** Bücher, zu denen der Benutzer einen gelesenen Stand hat, mit diesem Stand. */
+private fun gelesene(buecher: List<Buch>, staende: List<Lesestand>): List<Pair<Buch, Lesestand>> {
+    val nachId = staende.associateBy { it.buchId }
+    return buecher.mapNotNull { b -> nachId[b.id]?.takeIf { it.gelesen() }?.let { b to it } }
 }
 
 /** Gewicht eines Buchs im Profil: fertig 2, angefangen 1. */
-private fun AbsFortschritt.gewicht(): Int = if (isFinished) 2 else 1
+private fun Lesestand.gewicht(): Int = if (fertig) 2 else 1
 
-fun leseprofil(items: List<AbsItem>, fortschritt: List<AbsFortschritt>): Leseprofil {
-    val gelesen = gelesene(items, fortschritt)
+fun leseprofil(buecher: List<Buch>, staende: List<Lesestand>): Leseprofil {
+    val gelesen = gelesene(buecher, staende)
 
     val autorGewicht = linkedMapOf<String, Int>()
     val genres = linkedMapOf<String, Int>()
     // Reihenname -> (Gewicht, höchste Nummer)
     val reihen = linkedMapOf<String, Pair<Int, Double?>>()
 
-    for ((item, f) in gelesen) {
-        val w = f.gewicht()
-        val meta = item.media.metadata
-        meta.authorName?.split(", ")?.map { it.trim() }?.filter { it.isNotEmpty() }?.forEach {
-            autorGewicht.merge(it, w, Int::plus)
-        }
-        meta.genres.map { it.trim() }.filter { it.isNotEmpty() }.forEach { genres.merge(it, w, Int::plus) }
-        val roh = meta.seriesName?.substringBefore(", ")?.trim()?.takeIf { it.isNotEmpty() }
-        if (roh != null) {
-            val m = reiheMitNummer.matchEntire(roh)
-            val name = m?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() } ?: roh
-            val nummer = m?.groupValues?.get(2)?.takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+    for ((b, s) in gelesen) {
+        val w = s.gewicht()
+        b.autoren.map { it.trim() }.filter { it.isNotEmpty() }.forEach { autorGewicht.merge(it, w, Int::plus) }
+        b.genres.map { it.trim() }.filter { it.isNotEmpty() }.forEach { genres.merge(it, w, Int::plus) }
+        // Nur die erste Reihe zählt; eine Folge, die keine Zahl ist, heisst «ohne Nummer».
+        val reihe = b.reihen.firstOrNull()
+        val name = reihe?.name?.trim()?.takeIf { it.isNotEmpty() }
+        if (name != null) {
+            val nummer = reihe.folge?.toDoubleOrNull()
             reihen.merge(name, w to nummer) { alt, neu ->
                 val hoechste = listOfNotNull(alt.second, neu.second).maxOrNull()
                 (alt.first + neu.first) to hoechste
@@ -68,14 +62,14 @@ fun leseprofil(items: List<AbsItem>, fortschritt: List<AbsFortschritt>): Lesepro
 }
 
 /** Verlauf: alles mit Fortschritt oder fertig, neueste zuerst, höchstens 100. */
-fun verlauf(items: List<AbsItem>, fortschritt: List<AbsFortschritt>): List<VerlaufEintrag> =
-    gelesene(items, fortschritt)
-        .sortedByDescending { (_, f) -> f.lastUpdate }
+fun verlauf(buecher: List<Buch>, staende: List<Lesestand>): List<VerlaufEintrag> =
+    gelesene(buecher, staende)
+        .sortedByDescending { (_, s) -> s.aktualisiert }
         .take(MAX_VERLAUF)
-        .map { (item, f) ->
+        .map { (b, s) ->
             VerlaufEintrag(
-                buch = item.zuKurz(f.anteil()),
-                zuletzt = f.lastUpdate,
-                fertigAm = if (f.isFinished) f.finishedAt else null,
+                buch = b.zuKurz(s.anteil),
+                zuletzt = s.aktualisiert,
+                fertigAm = if (s.fertig) s.fertigAm else null,
             )
         }

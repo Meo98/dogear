@@ -4,6 +4,7 @@ import app.liber.server.Einstellungen
 import app.liber.server.abs.AbsClient
 import app.liber.server.anfrage.Abgleich
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.backend.Backend
 import app.liber.server.quelle.ShelfmarkClient
 import app.liber.server.liber
 import app.liber.shared.LiberJson
@@ -203,8 +204,9 @@ class ComicTest {
             }))
             val sm = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine { respond("", HttpStatusCode.NotFound) }))
             val db = AnfrageDb(Files.createTempDirectory("liber-comic").resolve("liber.db"))
+            val einst = Einstellungen(0, "http://abs.test", medien, medien.resolve("cache"))
             application {
-                liber(abs, Einstellungen(0, "http://abs.test", medien, medien.resolve("cache")), sm, db, Abgleich(db, sm, abs, adminToken = null))
+                liber(abs, einst, sm, db, Abgleich(db, sm, Backend.abs(abs, einst).bibliothek, hintergrund = null))
             }
             test()
         }

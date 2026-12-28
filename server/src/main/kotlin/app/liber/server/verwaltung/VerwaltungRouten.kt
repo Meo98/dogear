@@ -7,6 +7,9 @@ import app.liber.server.abs.AbsClient
 import app.liber.server.abs.AbsFehler
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.anfrage.GELOESCHT_MELDUNG
+import app.liber.server.backend.Bibliothek
+import app.liber.server.backend.Konten
+import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.nachAbsLoeschung
 import app.liber.server.nichtAngemeldet
 import app.liber.server.token
@@ -166,6 +169,8 @@ internal val VerwaltungKontext = createRouteScopedPlugin("VerwaltungKontext", ::
  */
 fun Route.verwaltungRouten(
     abs: AbsClient,
+    bibliothek: Bibliothek,
+    konten: Konten,
     verwaltung: AbsVerwaltung,
     rechte: RechteCache,
     einst: Einstellungen,
@@ -175,6 +180,8 @@ fun Route.verwaltungRouten(
     coverVorschau: CoverVorschau?,
     coverUploads: CoverUploads = CoverUploads(),
 ) {
+    // Listen und Scan laufen über die Bibliothek, im Namen des Aufrufers (sein Token).
+    fun aufrufer(token: String) = Aufrufer(token, konten::ich)
     // Eine Sperre je Server für «doppelt»-Entfernen (Prüfung + DELETE); selten genug, dass global reicht.
     val doppeltSperre = Mutex()
     route("/verwaltung") {
@@ -190,19 +197,19 @@ fun Route.verwaltungRouten(
         // Lesend, auch im Prüfmodus: fehlende, doppelte und Einträge mit Dateinamen als Titel.
         get("/uebersicht") {
             val (token, _) = call.mitRecht { it.admin || it.aendern || it.loeschen } ?: return@get
-            val items = abs.itemsRoh(token)
+            val buecher = bibliothek.buecher(aufrufer(token))
             call.respond(
                 VerwaltungUebersicht(
-                    fehlend = fehlend(items).map { it.zuEintrag() },
-                    doppelt = doppelteGruppen(items).map { g -> g.map { it.zuEintrag() } },
-                    dateinamenTitel = dateinamenTitel(items).map { it.zuEintrag() },
+                    fehlend = fehlend(buecher).map { it.zuEintrag() },
+                    doppelt = doppelteGruppen(buecher).map { g -> g.map { it.zuEintrag() } },
+                    dateinamenTitel = dateinamenTitel(buecher).map { it.zuEintrag() },
                 ),
             )
         }
         // Scan aller Buch-Bibliotheken mit dem Token des Aufrufers (ABS verlangt Admin).
         post("/scan") {
             val (token, _) = call.mitRecht { it.admin } ?: return@post
-            abs.scan(token)
+            bibliothek.scanAnstossen(aufrufer(token))
             call.respond(HttpStatusCode.Accepted)
         }
         // Entfernt nur den ABS-Eintrag, nie Dateien; der Grund muss bei ABS frisch noch gelten. «fehlt» nur in
@@ -220,11 +227,11 @@ fun Route.verwaltungRouten(
                         if (!item.isMissing && !item.isInvalid) {
                             return@delete call.respond(HttpStatusCode.Conflict, Fehler(EINTRAG_GEAENDERT))
                         }
-                        // itemsRoh liest nur Buch-Bibliotheken: wer dort fehlt, liegt in einer anderen (Podcasts).
-                        val items = abs.itemsRoh(token)
-                        val gelistet = items.firstOrNull { it.id == id }
+                        // Die Bibliothek liest nur Buch-Bibliotheken: wer dort fehlt, liegt in einer anderen (Podcasts).
+                        val buecher = bibliothek.buecher(aufrufer(token))
+                        val gelistet = buecher.firstOrNull { it.id == id }
                             ?: return@delete call.respond(HttpStatusCode.Conflict, Fehler(NUR_BUCH_BIBLIOTHEKEN))
-                        if (bibliothekWirktOffline(items, gelistet.libraryId)) {
+                        if (bibliothekWirktOffline(buecher, gelistet.gruppe)) {
                             return@delete call.respond(HttpStatusCode.Conflict, Fehler(BIBLIOTHEK_NICHT_ERREICHBAR))
                         }
                         verwaltung.eintragEntfernen(token, id)
@@ -233,7 +240,7 @@ fun Route.verwaltungRouten(
                         // Prüfung und DELETE unter einer Sperre: zwei gleichzeitige Anfragen auf beide Einträge
                         // eines Paars fänden sonst beide noch ein Paar und entfernten beide.
                         val entfernt = doppeltSperre.withLock {
-                            if (doppelteGruppen(abs.itemsRoh(token)).none { g -> g.any { it.id == id } }) {
+                            if (doppelteGruppen(bibliothek.buecher(aufrufer(token))).none { g -> g.any { it.id == id } }) {
                                 false
                             } else {
                                 verwaltung.eintragEntfernen(token, id)

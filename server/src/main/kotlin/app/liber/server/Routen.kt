@@ -245,24 +245,22 @@ fun Application.liber(
             }
             get("/verlauf") {
                 val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
-                // Nur mit dem eigenen Token: ABS liefert genau den Fortschritt dieses Benutzers.
-                // Übergang bis Task 4 (verlauf auf Domänenobjekten): nur mit ABS.
-                val roh = abs ?: throw NichtVerfuegbar("Verlauf gerade nicht verfügbar")
-                call.respond(verlauf(roh.itemsRoh(a.token), roh.meFortschritt(a.token)))
+                // Nur im Namen des Aufrufers: das Backend liefert genau den Fortschritt dieses Benutzers.
+                call.respond(verlauf(bib.buecher(a), fortschritte.alle(a)))
             }
             get("/vorschlaege") {
                 val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                 val dienst = vorschlaege
                     ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(QUELLEN_WEG))
                 val ich = a.ich()
-                call.respond(dienst.fuer(ich.id, a.token))
+                call.respond(dienst.fuer(ich.id, a))
             }
             route("/genres") {
                 get {
                     val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                     if (anfragenDb == null) return@get call.genresWeg()
                     val ich = a.ich()
-                    val wahl = vorschlaege?.genreWahl(ich.id, a.token) ?: return@get call.genresWeg()
+                    val wahl = vorschlaege?.genreWahl(ich.id, a) ?: return@get call.genresWeg()
                     call.respond(wahl)
                 }
                 put {
@@ -274,7 +272,7 @@ fun Application.liber(
                         return@put call.respond(HttpStatusCode.BadRequest, Fehler("Unbekanntes Genre oder mehr als $MAX_LIEBLINGSGENRES"))
                     }
                     val ich = a.ich()
-                    if (vorschlaege?.genresSetzen(ich.id, a.token, auswahl.schluessel) != true) return@put call.genresWeg()
+                    if (vorschlaege?.genresSetzen(ich.id, a, auswahl.schluessel) != true) return@put call.genresWeg()
                     call.respond(HttpStatusCode.NoContent)
                 }
             }
@@ -371,7 +369,7 @@ fun Application.liber(
                     val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
                     val anfragen = anfragenDb ?: return@get call.anfragenWeg()
                     val ich = a.ich()
-                    abgleich?.zuordnenFuer(ich.id, a.token)
+                    abgleich?.zuordnenFuer(ich.id, a)
                     call.respond(withContext(Dispatchers.IO) { anfragen.fuerBenutzer(ich.id) })
                 }
                 post("/{id}/nochmals") {
@@ -515,7 +513,7 @@ fun Application.liber(
                 }
             }
             if (abs != null && verwaltung != null && rechte != null) {
-                verwaltungRouten(abs, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads)
+                verwaltungRouten(abs, bib, backend.konten, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads)
             } else {
                 route("/verwaltung/{...}") {
                     handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }

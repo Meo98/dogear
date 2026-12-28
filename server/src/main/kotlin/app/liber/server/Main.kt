@@ -4,6 +4,7 @@ import app.liber.server.abs.AbsClient
 import app.liber.server.anfrage.Abgleich
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.backend.Backend
+import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.lesen.PubProxy
 import app.liber.server.lesen.ReadiumDienst
 import app.liber.server.quelle.CoverDb
@@ -60,14 +61,17 @@ fun main() {
             .onFailure { log.warn("ABS_ADMIN_TOKEN_FILE nicht lesbar: {}", it.message) }
             .getOrNull()
     }
-    val abgleich = anfragen?.let { Abgleich(it, shelfmark, abs, adminToken) }
+    // Der Abgleich läuft im Hintergrund im Namen des Admin-Kontos (Scan nach «fertig»).
+    val hintergrund = adminToken?.let { Aufrufer(it, backend.konten::ich) }
+    val abgleich = anfragen?.let { Abgleich(it, shelfmark, backend.bibliothek, hintergrund) }
     abgleich?.starten()
     val speicher = anfragen?.let { VorschlagSpeicher(it) }
     val vorschlaege = VorschlagDienst(
         shelfmark,
         vorschlagQuellen(einst, shelfmark),
         Aufloeser(shelfmark, speicher ?: FluechtigerAufloesungsCache()),
-        abs,
+        backend.bibliothek,
+        backend.fortschritte,
         speicher,
         anfragen,
         einst.vorschlagSprache,

@@ -4,6 +4,8 @@ import app.liber.server.Einstellungen
 import app.liber.server.abs.AbsClient
 import app.liber.server.anfrage.Abgleich
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.backend.Backend
+import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.liber
 import app.liber.server.quelle.ShelfmarkClient
 import app.liber.server.vorschlag.Aufloeser
@@ -64,13 +66,16 @@ internal object VerwaltungTestHilfe {
         val verwaltung = AbsVerwaltung("http://abs.test", http)
         val rechte = RechteCache(verwaltung, uhr = uhr)
         val sm = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(shelfmarkWeg)))
+        val backend = Backend.abs(abs, einst)
         val speicher = db?.let { VorschlagSpeicher(it) }
         val vorschlaege = VorschlagDienst(
-            sm, listOf(ShelfmarkQuelle(sm)), Aufloeser(sm, speicher ?: FluechtigerAufloesungsCache()), abs, speicher, db,
+            sm, listOf(ShelfmarkQuelle(sm)), Aufloeser(sm, speicher ?: FluechtigerAufloesungsCache()),
+            backend.bibliothek, backend.fortschritte, speicher, db,
         )
+        val hintergrund = adminToken?.let { Aufrufer(it, backend.konten::ich) }
         application {
             liber(
-                abs, einst, sm, db, db?.let { Abgleich(it, sm, abs, adminToken = adminToken) }, vorschlaege,
+                abs, einst, sm, db, db?.let { Abgleich(it, sm, backend.bibliothek, hintergrund) }, vorschlaege,
                 verwaltung = verwaltung, rechte = rechte, coverVorschau = coverVorschau, coverUploads = coverUploads,
             )
         }

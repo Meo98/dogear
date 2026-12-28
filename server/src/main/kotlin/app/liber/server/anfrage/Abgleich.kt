@@ -1,6 +1,8 @@
 package app.liber.server.anfrage
 
-import app.liber.server.abs.AbsClient
+import app.liber.server.backend.Bibliothek
+import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.zuKurz
 import app.liber.server.quelle.ShelfmarkAufgabe
 import app.liber.server.quelle.ShelfmarkClient
 import app.liber.shared.AnfrageStand
@@ -45,15 +47,15 @@ fun schonVorhanden(titel: String, autoren: List<String>, buecher: List<BuchKurz>
 
 /**
  * Gleicht offene Anfragen alle [takt] ms mit der Shelfmark-Aktivität ab und ordnet fertige
- * Downloads einem ABS-Eintrag zu. Mit [adminToken] im Hintergrund (inkl. Bibliotheks-Scan),
- * sonst beim Abruf der Anfragen mit dem Token des Benutzers ([zuordnenFuer]).
+ * Downloads einem Buch der [bibliothek] zu. Mit [hintergrund] (Admin-Aufrufer) im Hintergrund
+ * (inkl. Bibliotheks-Scan), sonst beim Abruf der Anfragen im Namen des Benutzers ([zuordnenFuer]).
  * Fehler werden geloggt, nie geworfen.
  */
 class Abgleich(
     private val db: AnfrageDb,
     private val shelfmark: ShelfmarkClient,
-    private val abs: AbsClient,
-    private val adminToken: String?,
+    private val bibliothek: Bibliothek,
+    private val hintergrund: Aufrufer?,
     private val takt: Long = 15_000,
     private val uhr: () -> Long = System::currentTimeMillis,
 ) {
@@ -67,11 +69,11 @@ class Abgleich(
         /** ABS-Einträge, die so viel vor der Anfrage hinzukamen, gelten noch (Uhren, Scan-Verzug). */
         private const val VORLAUF_MS = 60_000L
 
-        /** Ohne Admin-Token: höchstens so oft je Benutzer die ganze ABS-Bibliothek laden. */
+        /** Ohne Hintergrund-Aufrufer: höchstens so oft je Benutzer die ganze Bibliothek laden. */
         const val ZUORDNEN_PAUSE_MS = 60_000L
     }
 
-    /** Letzte Zuordnung je Benutzer (nur ohne Admin-Token). */
+    /** Letzte Zuordnung je Benutzer (nur ohne Hintergrund-Aufrufer). */
     private val letzteZuordnung = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val log = LoggerFactory.getLogger(Abgleich::class.java)
@@ -98,10 +100,10 @@ class Abgleich(
         }
     }
 
-    /** Ordnet fertige Anfragen von [benutzer] mit dessen eigenem Token zu (ohne Admin-Token). */
-    suspend fun zuordnenFuer(benutzer: String, token: String) {
-        // Mit Admin-Token erledigt das der Hintergrund; sonst gedrosselt, weil die Liste alle 10 s abgefragt wird.
-        if (adminToken != null) return
+    /** Ordnet fertige Anfragen von [benutzer] im Namen von [a] zu (ohne Hintergrund-Aufrufer). */
+    suspend fun zuordnenFuer(benutzer: String, a: Aufrufer) {
+        // Mit Hintergrund-Aufrufer erledigt das der Hintergrund; sonst gedrosselt, weil die Liste alle 10 s abgefragt wird.
+        if (hintergrund != null) return
         val jetzt = uhr()
         val zuletzt = letzteZuordnung[benutzer]
         if (zuletzt != null && jetzt - zuletzt < ZUORDNEN_PAUSE_MS) return
@@ -109,7 +111,7 @@ class Abgleich(
         try {
             val fertige = io { db.offene(uhr() - SUCHDAUER_MS) }
                 .filter { it.benutzer == benutzer && it.anfrage.stand == AnfrageStand.FERTIG }
-            if (fertige.isNotEmpty()) zuordnen(fertige, abs.buecher(token))
+            if (fertige.isNotEmpty()) zuordnen(fertige, kurz(a))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -165,10 +167,10 @@ class Abgleich(
                 }
             }
         }
-        val token = adminToken ?: return
+        val admin = hintergrund ?: return
         if (neuFertig) {
             try {
-                abs.scan(token)
+                bibliothek.scanAnstossen(admin)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -176,8 +178,11 @@ class Abgleich(
             }
         }
         val fertige = io { db.offene(uhr() - SUCHDAUER_MS) }.filter { it.anfrage.stand == AnfrageStand.FERTIG }
-        if (fertige.isNotEmpty()) zuordnen(fertige, abs.buecher(token))
+        if (fertige.isNotEmpty()) zuordnen(fertige, kurz(admin))
     }
+
+    /** Kurzformen ohne Anteil: Zuordnen braucht nur Titel, Autor, Datum und ID. */
+    private suspend fun kurz(a: Aufrufer): List<BuchKurz> = bibliothek.buecher(a).map { it.zuKurz(null) }
 
     private data class Abbild(val stand: AnfrageStand, val fortschritt: Double?, val meldung: String?)
 

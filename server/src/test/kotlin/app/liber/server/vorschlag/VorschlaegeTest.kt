@@ -1,7 +1,11 @@
 package app.liber.server.vorschlag
 
+import app.liber.server.Einstellungen
 import app.liber.server.abs.AbsClient
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.backend.Backend
+import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.Ich
 import app.liber.server.quelle.ShelfmarkClient
 import app.liber.shared.Art
 import app.liber.shared.Fund
@@ -18,6 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import java.nio.file.Files
+import java.nio.file.Paths
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -138,16 +143,29 @@ class VorschlaegeTest {
     ): VorschlagDienst {
         val shelfmark = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(smHandler)))
         val abs = AbsClient("http://abs.test", AbsClient.httpClient(MockEngine(absHandler)))
+        val backend = Backend.abs(abs, einst)
         val cache = aufloesCache ?: if (mitDb) speicher else FluechtigerAufloesungsCache()
         val aufloeser = Aufloeser(shelfmark, cache, uhr)
         val s = if (mitDb) speicher else null
         val d = if (mitDb) db else null
+        val bib = backend.bibliothek
+        val fort = backend.fortschritte
         return if (scope == null) {
-            VorschlagDienst(shelfmark, quellen, aufloeser, abs, s, d, uhr = uhr, warteMs = warteMs)
+            VorschlagDienst(shelfmark, quellen, aufloeser, bib, fort, s, d, uhr = uhr, warteMs = warteMs)
         } else {
-            VorschlagDienst(shelfmark, quellen, aufloeser, abs, s, d, uhr = uhr, scope = scope, warteMs = warteMs)
+            VorschlagDienst(shelfmark, quellen, aufloeser, bib, fort, s, d, uhr = uhr, scope = scope, warteMs = warteMs)
         }
     }
+
+    private val einst = Einstellungen(0, "http://abs.test", Paths.get("/tmp/medien"), Paths.get("/tmp/cache"))
+
+    /** Aufrufer zum Token; der Dienst bekommt den Benutzer getrennt, `ich()` liefert nur der Vollständigkeit halber. */
+    private fun aufrufer(token: String) = Aufrufer(token) { Ich("usr_a", "a") }
+
+    private suspend fun VorschlagDienst.fuer(benutzer: String, token: String) = fuer(benutzer, aufrufer(token))
+
+    private suspend fun VorschlagDienst.genresSetzen(benutzer: String, token: String, schluessel: List<String>) =
+        genresSetzen(benutzer, aufrufer(token), schluessel)
 
     private fun Vorschlaege.fuerDich() = reihen.firstOrNull { it.genre == null }?.funde.orEmpty()
 

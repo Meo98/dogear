@@ -2,9 +2,11 @@ package app.liber.server.verwaltung
 
 import app.liber.server.abs.AbsItem
 import app.liber.server.abs.AbsReihe
-import app.liber.server.abs.zuKurz
 import app.liber.server.anfrage.normalisiert
+import app.liber.server.bibliothek.Buch
 import app.liber.server.bibliothek.anzeigeTitel
+import app.liber.server.bibliothek.autorText
+import app.liber.server.bibliothek.zuKurz
 import app.liber.shared.MetadatenAendern
 import app.liber.shared.MetadatenStand
 import app.liber.shared.TrefferFeld
@@ -19,25 +21,25 @@ import kotlinx.serialization.json.put
 // Regeln der Verwaltungsübersicht (Plan Teil 7, Rulings 3–5). ABS 2.38.0 kennt selbst keine Doppelten.
 
 /** Sortierschlüssel: Anzeigetitel ohne Gross-/Kleinschreibung und Satzzeichen. */
-private fun AbsItem.titelSchluessel(): String = normalisiert(anzeigeTitel(media.metadata.title))
+private fun Buch.titelSchluessel(): String = normalisiert(anzeigeTitel(titel))
 
-/** Einträge, deren Dateien ABS nicht findet oder die es für ungültig hält, nach Titel sortiert. */
-internal fun fehlend(items: List<AbsItem>): List<AbsItem> =
-    items.filter { it.isMissing || it.isInvalid }.sortedBy { it.titelSchluessel() }
+/** Einträge, deren Dateien fehlen oder die ungültig sind, nach Titel sortiert. */
+internal fun fehlend(buecher: List<Buch>): List<Buch> =
+    buecher.filter { it.fehlt || it.ungueltig }.sortedBy { it.titelSchluessel() }
 
 /** Ab so vielen fehlenden Einträgen einer Bibliothek kann sie als nicht erreichbar gelten (Ruling V3b). */
 private const val OFFLINE_MIN_FEHLEND = 5
 
 /**
- * Wirkt die Bibliothek [bibliothekId] nicht erreichbar (Medienordner nicht eingehängt)? Ja, wenn darin
- * mindestens [OFFLINE_MIN_FEHLEND] Einträge fehlen (`isMissing`) und das mehr als 20 % ihrer Einträge sind.
- * Ungültige Einträge (`isInvalid`, etwa leere Ordner) zählen nicht: Sie sprechen nicht für einen
+ * Wirkt die Bibliothek [gruppe] nicht erreichbar (Medienordner nicht eingehängt)? Ja, wenn darin
+ * mindestens [OFFLINE_MIN_FEHLEND] Einträge fehlen (`fehlt`) und das mehr als 20 % ihrer Einträge sind.
+ * Ungültige Einträge (`ungueltig`, etwa leere Ordner) zählen nicht: Sie sprechen nicht für einen
  * weggefallenen Ordner. Dann entfernt Liber keinen fehlenden Eintrag, sonst gingen bei einem kurz fehlenden
  * Laufwerk alle verloren.
  */
-internal fun bibliothekWirktOffline(items: List<AbsItem>, bibliothekId: String): Boolean {
-    val eintraege = items.filter { it.libraryId == bibliothekId }
-    val fehlen = eintraege.count { it.isMissing }
+internal fun bibliothekWirktOffline(buecher: List<Buch>, gruppe: String): Boolean {
+    val eintraege = buecher.filter { it.gruppe == gruppe }
+    val fehlen = eintraege.count { it.fehlt }
     return fehlen >= OFFLINE_MIN_FEHLEND && fehlen * 5 > eintraege.size
 }
 
@@ -49,15 +51,15 @@ private fun isbnSchluessel(isbn: String?): String? =
  * Gruppen doppelter Einträge (ab 2), über Union-Find aus zwei Schlüsseln:
  * A = normalisierter Anzeigetitel (ab 2 Zeichen) | normalisierter Autor | Format,
  * B = ISBN | Format. Buch und Hörbuch oder EPUB und PDF sind darum nie doppelt; ohne Autor
- * trifft ein Eintrag über A nur andere ohne Autor. In der Gruppe nach `addedAt`, die Gruppen nach
+ * trifft ein Eintrag über A nur andere ohne Autor. In der Gruppe nach `hinzugefuegt`, die Gruppen nach
  * dem Titel ihres ersten Eintrags.
  *
  * Die Bibliothek gehört bewusst nicht zum Schlüssel: Dasselbe Buch in zwei Buch-Bibliotheken ist doppelt
  * (Liber zeigt alle Buch-Bibliotheken als eine). Umlaute und «ß» werden nicht umgeschrieben («Proceß» ≠
  * «Process»): lieber ein Doppelter zu wenig als ein falsch entfernter.
  */
-internal fun doppelteGruppen(items: List<AbsItem>): List<List<AbsItem>> {
-    val eltern = IntArray(items.size) { it }
+internal fun doppelteGruppen(buecher: List<Buch>): List<List<Buch>> {
+    val eltern = IntArray(buecher.size) { it }
     fun wurzel(i: Int): Int {
         var x = i
         while (eltern[x] != x) {
@@ -67,21 +69,21 @@ internal fun doppelteGruppen(items: List<AbsItem>): List<List<AbsItem>> {
         return x
     }
     val ersterZuSchluessel = HashMap<String, Int>()
-    items.forEachIndexed { i, item ->
-        val format = item.zuKurz(null).format
-        val titel = item.titelSchluessel()
+    buecher.forEachIndexed { i, b ->
+        val format = b.format
+        val titel = b.titelSchluessel()
         val schluessel = buildList {
-            if (titel.length >= 2) add("t|$titel|${normalisiert(item.media.metadata.authorName.orEmpty())}|$format")
-            isbnSchluessel(item.media.metadata.isbn)?.let { add("i|$it|$format") }
+            if (titel.length >= 2) add("t|$titel|${normalisiert(b.autorText().orEmpty())}|$format")
+            isbnSchluessel(b.isbn)?.let { add("i|$it|$format") }
         }
         for (s in schluessel) {
             val j = ersterZuSchluessel.putIfAbsent(s, i) ?: continue
             eltern[wurzel(i)] = wurzel(j)
         }
     }
-    return items.indices.groupBy { wurzel(it) }.values
+    return buecher.indices.groupBy { wurzel(it) }.values
         .filter { it.size >= 2 }
-        .map { g -> g.map { items[it] }.sortedBy { it.addedAt } }
+        .map { g -> g.map { buecher[it] }.sortedBy { it.hinzugefuegt } }
         .sortedBy { it.first().titelSchluessel() }
 }
 
@@ -100,12 +102,12 @@ internal fun siehtWieDateinameAus(titel: String): Boolean {
 }
 
 /** Einträge, deren roher Titel wie ein Dateiname aussieht ([siehtWieDateinameAus]), nach Titel sortiert. */
-internal fun dateinamenTitel(items: List<AbsItem>): List<AbsItem> =
-    items.filter { siehtWieDateinameAus(it.media.metadata.title) }.sortedBy { it.titelSchluessel() }
+internal fun dateinamenTitel(buecher: List<Buch>): List<Buch> =
+    buecher.filter { siehtWieDateinameAus(it.titel) }.sortedBy { it.titelSchluessel() }
 
-/** Ein Eintrag für die Verwaltungslisten; `pfad` ist der relative ABS-Pfad. */
-internal fun AbsItem.zuEintrag(): VerwaltungsEintrag =
-    VerwaltungsEintrag(buch = zuKurz(null), pfad = relPath, fehlt = isMissing, ungueltig = isInvalid)
+/** Ein Eintrag für die Verwaltungslisten; `pfad` ist der relative Pfad. */
+internal fun Buch.zuEintrag(): VerwaltungsEintrag =
+    VerwaltungsEintrag(buch = zuKurz(null), pfad = relPfad, fehlt = fehlt, ungueltig = ungueltig)
 
 // --- Metadaten bearbeiten (Ruling 10) ---
 

@@ -4,6 +4,8 @@ import app.liber.server.abs.AbsFortschritt
 import app.liber.server.abs.AbsItem
 import app.liber.server.abs.AbsMedia
 import app.liber.server.abs.AbsMetadaten
+import app.liber.server.abs.zuBuch
+import app.liber.server.abs.zuLesestand
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -18,7 +20,7 @@ class LeseprofilTest {
     ) = AbsItem(
         id = id,
         media = AbsMedia(AbsMetadaten(title = "T$id", authorName = autor, seriesName = reihe, genres = genres)),
-    )
+    ).zuBuch()
 
     private fun fort(
         id: String,
@@ -28,7 +30,7 @@ class LeseprofilTest {
         fertigAm: Long? = null,
     ) = AbsFortschritt(
         libraryItemId = id, progress = progress, isFinished = fertig, lastUpdate = zuletzt, finishedAt = fertigAm,
-    )
+    ).zuLesestand()!!
 
     @Test
     fun fertigZaehltDoppelt() {
@@ -67,7 +69,7 @@ class LeseprofilTest {
     @Test
     fun ebookProgressZaehltAlsAngefangen() {
         val items = listOf(item("a", autor = "Anna"))
-        val p = leseprofil(items, listOf(AbsFortschritt(libraryItemId = "a", ebookProgress = 0.3)))
+        val p = leseprofil(items, listOf(AbsFortschritt(libraryItemId = "a", ebookProgress = 0.3).zuLesestand()!!))
         assertEquals(listOf("Anna"), p.autoren)
     }
 
@@ -110,5 +112,13 @@ class LeseprofilTest {
         val v = verlauf(items, items.mapIndexed { i, it -> fort(it.id, 0.1, zuletzt = i.toLong()) })
         assertEquals(100, v.size)
         assertEquals("i120", v.first().buch.id)
+    }
+
+    @Test
+    fun reiheOhneNummerZaehltOhneNummer() {
+        // Folge, die keine Zahl ist («1a»), und Reihe ohne Folge: Reihe zählt, aber ohne höchste Nummer.
+        val items = listOf(item("a", reihe = "Saga #1a"), item("b", reihe = "Saga"), item("c", reihe = "Andere #2"))
+        val p = leseprofil(items, listOf(fort("a", 0.1), fort("b", 0.1), fort("c", 0.1)))
+        assertEquals(listOf(ReihenStand("Saga", null), ReihenStand("Andere", 2.0)), p.reihen)
     }
 }

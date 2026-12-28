@@ -1,9 +1,8 @@
 package app.liber.server.abs
 
-import app.liber.server.bibliothek.anzeigeTitel
+import app.liber.server.bibliothek.zuKurz
 import app.liber.shared.AnmeldeAntwort
 import app.liber.shared.BuchDetail
-import app.liber.shared.BuchFormat
 import app.liber.shared.BuchKurz
 import app.liber.shared.LiberJson
 import app.liber.shared.Fortschritt
@@ -109,12 +108,12 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
     suspend fun buecher(token: String): List<BuchKurz> {
         val items = itemsRoh(token)
         val anteile = fortschrittProItem(token)
-        return items.map { it.zuKurz(anteile[it.id]) }
+        return items.map { it.zuBuch().zuKurz(anteile[it.id]) }
     }
 
     suspend fun inArbeit(token: String): List<BuchKurz> {
         val anteile = fortschrittProItem(token)
-        return inArbeitRoh(token).map { it.zuKurz(anteile[it.id]) }
+        return inArbeitRoh(token).map { it.zuBuch().zuKurz(anteile[it.id]) }
     }
 
     /** `GET /api/me/items-in-progress`: Items «Weiterlesen» in der Reihenfolge von ABS, roh. */
@@ -146,7 +145,7 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
         val item = api(token, "/api/items/$id?expanded=1").body<AbsItem>()
         val meta = item.media.metadata
         return BuchDetail(
-            kurz = item.zuKurz(fortschrittOderNull(token, id)),
+            kurz = item.zuBuch().zuKurz(fortschrittOderNull(token, id)),
             beschreibung = meta.descriptionPlain ?: meta.description,
             seiten = null,
             dauerSekunden = item.media.duration?.takeIf { it > 0 },
@@ -312,21 +311,3 @@ internal suspend fun HttpResponse.geprueft(): HttpResponse {
 /** Regel: ebookProgress, wenn > 0, sonst progress. */
 internal fun AbsFortschritt.anteil(): Double = ebookProgress?.takeIf { it > 0 } ?: progress
 
-internal fun AbsItem.zuKurz(fortschritt: Double?): BuchKurz {
-    val m = media
-    val format = when {
-        m.ebookFormat != null -> BuchFormat.ausEndung(m.ebookFormat)
-        m.numAudioFiles > 0 || m.numTracks > 0 -> BuchFormat.HOERBUCH
-        else -> BuchFormat.ANDERES
-    }
-    return BuchKurz(
-        id = id,
-        titel = anzeigeTitel(m.metadata.title),
-        autor = m.metadata.authorName?.takeIf { it.isNotBlank() },
-        reihe = m.metadata.seriesName?.takeIf { it.isNotBlank() },
-        format = format,
-        hinzugefuegt = addedAt,
-        fortschritt = fortschritt,
-        dauerSekunden = m.duration?.takeIf { it > 0 && format == BuchFormat.HOERBUCH },
-    )
-}

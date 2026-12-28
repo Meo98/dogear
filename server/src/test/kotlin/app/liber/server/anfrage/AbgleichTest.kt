@@ -1,6 +1,10 @@
 package app.liber.server.anfrage
 
+import app.liber.server.Einstellungen
+import app.liber.server.backend.Backend
 import app.liber.server.abs.AbsClient
+import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.Ich
 import app.liber.server.quelle.ShelfmarkClient
 import app.liber.shared.AnfrageStand
 import app.liber.shared.Art
@@ -20,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
+import java.nio.file.Paths
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -50,7 +55,16 @@ class AbgleichTest {
 
     private var itemAbrufe = 0
 
-    private fun abs(scans: MutableList<String> = mutableListOf()) = AbsClient(
+    private val einst = Einstellungen(0, "http://abs.test", Paths.get("/tmp/medien"), Paths.get("/tmp/cache"))
+
+    private fun aufrufer(token: String) = Aufrufer(token) { Ich("u", "u") }
+
+    /** Hintergrund-Aufrufer mit dem Admin-Token (früher `adminToken`). */
+    private val admin = aufrufer("ADMIN-TOKEN")
+
+    private fun abs(scans: MutableList<String> = mutableListOf()) = Backend.abs(absClient(scans), einst).bibliothek
+
+    private fun absClient(scans: MutableList<String>) = AbsClient(
         "http://abs.test",
         AbsClient.httpClient(MockEngine { req ->
             when {
@@ -67,7 +81,7 @@ class AbgleichTest {
     fun ladenWirdLaedt() = runTest {
         val db = AnfrageDb(pfad)
         val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", listOf("Franz Kafka"), Art.BUCH, laedt, jetzt = 4_000_000)
-        Abgleich(db, shelfmark(), abs(), adminToken = null, uhr = { 4_100_000 }).einmal()
+        Abgleich(db, shelfmark(), abs(), hintergrund = null, uhr = { 4_100_000 }).einmal()
         val neu = db.eigene("u", a.id)!!
         assertEquals(AnfrageStand.LAEDT, neu.stand)
         assertEquals(0.42, neu.fortschritt)
@@ -79,7 +93,7 @@ class AbgleichTest {
         val db = AnfrageDb(pfad)
         val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", listOf("Franz Kafka"), Art.HOERBUCH, fertig, jetzt = 4_000_000)
         val scans = mutableListOf<String>()
-        Abgleich(db, shelfmark(), abs(scans), adminToken = "ADMIN-TOKEN", uhr = { 4_100_000 }).einmal()
+        Abgleich(db, shelfmark(), abs(scans), hintergrund = admin, uhr = { 4_100_000 }).einmal()
         val neu = db.eigene("u", a.id)!!
         assertEquals(AnfrageStand.IN_BIBLIOTHEK, neu.stand)
         // li_alt war schon vor der Anfrage da und zählt nicht.
@@ -92,7 +106,7 @@ class AbgleichTest {
     fun fertigOhneTrefferBleibtFertig() = runTest {
         val db = AnfrageDb(pfad)
         val a = db.anlegen("u", "hardcover:9", "Das Schloss", listOf("Franz Kafka"), Art.BUCH, fertig, jetzt = 4_000_000)
-        val abgleich = Abgleich(db, shelfmark(), abs(), adminToken = "ADMIN-TOKEN", uhr = { 4_100_000 })
+        val abgleich = Abgleich(db, shelfmark(), abs(), hintergrund = admin, uhr = { 4_100_000 })
         abgleich.einmal()
         assertEquals(AnfrageStand.FERTIG, db.eigene("u", a.id)!!.stand)
         // Bleibt offen (weiter suchen), bis 24 h vorbei sind.
@@ -105,10 +119,10 @@ class AbgleichTest {
     fun zuordnenMitBenutzerTokenOhneAdmin() = runTest {
         val db = AnfrageDb(pfad)
         val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", listOf("Franz Kafka"), Art.HOERBUCH, fertig, jetzt = 4_000_000)
-        val abgleich = Abgleich(db, shelfmark(), abs(), adminToken = null, uhr = { 4_100_000 })
+        val abgleich = Abgleich(db, shelfmark(), abs(), hintergrund = null, uhr = { 4_100_000 })
         abgleich.einmal()
         assertEquals(AnfrageStand.FERTIG, db.eigene("u", a.id)!!.stand)
-        abgleich.zuordnenFuer("u", "TEST-TOKEN")
+        abgleich.zuordnenFuer("u", aufrufer("TEST-TOKEN"))
         assertEquals("li_neu", db.eigene("u", a.id)!!.buchId)
         db.close()
     }
@@ -117,7 +131,7 @@ class AbgleichTest {
     fun fehlschlagWirdUebernommen() = runTest {
         val db = AnfrageDb(pfad)
         val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", listOf("Franz Kafka"), Art.BUCH, fehler, jetzt = 4_000_000)
-        Abgleich(db, shelfmark(), abs(), adminToken = null, uhr = { 4_100_000 }).einmal()
+        Abgleich(db, shelfmark(), abs(), hintergrund = null, uhr = { 4_100_000 }).einmal()
         val neu = db.eigene("u", a.id)!!
         assertEquals(AnfrageStand.FEHLGESCHLAGEN, neu.stand)
         assertEquals("No book files found in download", neu.meldung)
@@ -132,7 +146,7 @@ class AbgleichTest {
         AnfrageDb(pfad).use { it.anlegen("u", "hardcover:1001", "Die Verwandlung", listOf("Franz Kafka"), Art.BUCH, laedt, jetzt = 4_000_000) }
         // Nach dem Neustart: neue DB-Verbindung, neuer Abgleich, nichts im Speicher.
         val db = AnfrageDb(pfad)
-        Abgleich(db, shelfmark(), abs(), adminToken = null, uhr = { 4_100_000 }).einmal()
+        Abgleich(db, shelfmark(), abs(), hintergrund = null, uhr = { 4_100_000 }).einmal()
         assertEquals(AnfrageStand.LAEDT, db.fuerBenutzer("u").single().stand)
         db.close()
     }
@@ -157,7 +171,7 @@ class AbgleichTest {
         val db = AnfrageDb(pfad)
         val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, laedt)
         val (_, log) = mitLog {
-            runBlocking { Abgleich(db, shelfmark { throw java.io.IOException("weg") }, abs(), adminToken = null).einmal() }
+            runBlocking { Abgleich(db, shelfmark { throw java.io.IOException("weg") }, abs(), hintergrund = null).einmal() }
         }
         assertEquals(AnfrageStand.WARTET, db.eigene("u", a.id)!!.stand)
         assertEquals(1, log.size)
@@ -170,12 +184,12 @@ class AbgleichTest {
         val db = AnfrageDb(pfad)
         val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, "1:https://indexer.test/details/weg", jetzt = 0)
         var jetzt = Abgleich.VERSCHWUNDEN_MS - 1
-        val abgleich = Abgleich(db, shelfmark(), abs(), adminToken = null, uhr = { jetzt })
+        val abgleich = Abgleich(db, shelfmark(), abs(), hintergrund = null, uhr = { jetzt })
         abgleich.einmal()
         assertEquals(AnfrageStand.WARTET, db.eigene("u", a.id)!!.stand)
         // Fällt Shelfmark aus, gilt die Aufgabe nicht als verschwunden.
         jetzt = Abgleich.VERSCHWUNDEN_MS + 1
-        Abgleich(db, shelfmark { throw java.io.IOException("weg") }, abs(), adminToken = null, uhr = { jetzt }).let {
+        Abgleich(db, shelfmark { throw java.io.IOException("weg") }, abs(), hintergrund = null, uhr = { jetzt }).let {
             mitLog { runBlocking { it.einmal() } }
         }
         assertEquals(AnfrageStand.WARTET, db.eigene("u", a.id)!!.stand)
@@ -194,7 +208,7 @@ class AbgleichTest {
         // Erneute Anfrage eines längst fertigen Releases: ABS-Eintrag ist älter als die Anfrage.
         val a = db.anlegen("u", "hardcover:1001", "Die Verwandlung", listOf("Franz Kafka"), Art.HOERBUCH, fertig, jetzt = 9_000_000)
         var jetzt = 9_100_000L
-        val abgleich = Abgleich(db, shelfmark(), abs(), adminToken = "ADMIN-TOKEN", uhr = { jetzt })
+        val abgleich = Abgleich(db, shelfmark(), abs(), hintergrund = admin, uhr = { jetzt })
         abgleich.einmal()
         assertEquals(AnfrageStand.FERTIG, db.eigene("u", a.id)!!.stand)
         jetzt += Abgleich.SUCHDAUER_MS + 1
@@ -219,16 +233,16 @@ class AbgleichTest {
         db.anlegen("u", "hardcover:9", "Das Schloss", listOf("Franz Kafka"), Art.BUCH, fertig, jetzt = 4_000_000)
         db.aktualisieren(1, AnfrageStand.FERTIG, null, null, null, jetzt = 4_000_000)
         var jetzt = 4_100_000L
-        val abgleich = Abgleich(db, shelfmark(), abs(), adminToken = null, uhr = { jetzt })
-        abgleich.zuordnenFuer("u", "TEST-TOKEN")
-        abgleich.zuordnenFuer("u", "TEST-TOKEN")
+        val abgleich = Abgleich(db, shelfmark(), abs(), hintergrund = null, uhr = { jetzt })
+        abgleich.zuordnenFuer("u", aufrufer("TEST-TOKEN"))
+        abgleich.zuordnenFuer("u", aufrufer("TEST-TOKEN"))
         assertEquals(1, itemAbrufe)
         jetzt += 60_001
-        abgleich.zuordnenFuer("u", "TEST-TOKEN")
+        abgleich.zuordnenFuer("u", aufrufer("TEST-TOKEN"))
         assertEquals(2, itemAbrufe)
         // Mit Admin-Token ordnet der Hintergrund zu; der Abruf der Liste lädt ABS nie.
-        val mitAdmin = Abgleich(db, shelfmark(), abs(), adminToken = "ADMIN-TOKEN", uhr = { jetzt })
-        mitAdmin.zuordnenFuer("u", "TEST-TOKEN")
+        val mitAdmin = Abgleich(db, shelfmark(), abs(), hintergrund = admin, uhr = { jetzt })
+        mitAdmin.zuordnenFuer("u", aufrufer("TEST-TOKEN"))
         assertEquals(2, itemAbrufe)
         db.close()
     }
@@ -249,7 +263,7 @@ class AbgleichTest {
                 HttpStatusCode.OK, json,
             )
         }
-        val abgleich = Abgleich(db, sm, abs(), adminToken = null, uhr = { 4_100_000 })
+        val abgleich = Abgleich(db, sm, abs(), hintergrund = null, uhr = { 4_100_000 })
         abgleich.einmal()
         val neu = db.eigeneZeile("u", a.id)!!
         assertEquals("Indexer [Link entfernt] antwortet nicht", neu.anfrage.meldung)

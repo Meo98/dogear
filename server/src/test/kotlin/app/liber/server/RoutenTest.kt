@@ -6,6 +6,7 @@ import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.anfrage.FALSCHE_VERSION_MELDUNG
 import app.liber.server.anfrage.GELOESCHT_MELDUNG
 import app.liber.server.anfrage.Ursache
+import app.liber.server.backend.Backend
 import app.liber.server.quelle.ShelfmarkClient
 import app.liber.server.vorschlag.Aufloeser
 import app.liber.server.vorschlag.FluechtigerAufloesungsCache
@@ -89,11 +90,13 @@ class RoutenTest {
     ) = testApplication {
         val abs = AbsClient("http://abs.test", AbsClient.httpClient(MockEngine(handler)))
         val sm = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine(shelfmark)))
+        val backend = Backend.abs(abs, einst)
         val speicher = db?.let { VorschlagSpeicher(it) }
         val vorschlaege = VorschlagDienst(
-            sm, listOf(ShelfmarkQuelle(sm)), Aufloeser(sm, speicher ?: FluechtigerAufloesungsCache()), abs, speicher, db,
+            sm, listOf(ShelfmarkQuelle(sm)), Aufloeser(sm, speicher ?: FluechtigerAufloesungsCache()),
+            backend.bibliothek, backend.fortschritte, speicher, db,
         )
-        application { liber(abs, einst, sm, db, db?.let { Abgleich(it, sm, abs, adminToken = null) }, vorschlaege) }
+        application { liber(abs, einst, sm, db, db?.let { Abgleich(it, sm, backend.bibliothek, hintergrund = null) }, vorschlaege) }
         test()
     }
 

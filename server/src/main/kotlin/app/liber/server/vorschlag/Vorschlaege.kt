@@ -1,9 +1,11 @@
 package app.liber.server.vorschlag
 
-import app.liber.server.abs.AbsClient
-import app.liber.server.abs.zuKurz
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.anfrage.normalisiert
+import app.liber.server.backend.Bibliothek
+import app.liber.server.backend.Fortschritte
+import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.zuKurz
 import app.liber.server.quelle.ShelfmarkClient
 import app.liber.server.quelle.ShelfmarkFehler
 import app.liber.shared.Anfrage
@@ -71,7 +73,8 @@ class VorschlagDienst(
     private val shelfmark: ShelfmarkClient,
     private val quellen: List<VorschlagQuelle>,
     private val aufloeser: Aufloeser,
-    private val abs: AbsClient,
+    private val bibliothek: Bibliothek,
+    private val fortschritte: Fortschritte,
     private val speicher: VorschlagSpeicher?,
     private val anfragenDb: AnfrageDb?,
     private val sprache: String? = "ger",
@@ -91,32 +94,32 @@ class VorschlagDienst(
     /** Ergebnisse mit Hinweis (Quellen weg), kurz gemerkt, damit Wiederholungen tote Quellen nicht belasten. */
     private val negativ = ConcurrentHashMap<String, Vorschlaege>()
 
-    suspend fun fuer(benutzer: String, token: String): Vorschlaege {
+    suspend fun fuer(benutzer: String, a: Aufrufer): Vorschlaege {
         val gemerkt = cacheLesen(benutzer)
         val kurzWeg = negativ[benutzer]?.takeIf { uhr() - it.erstellt < NEGATIV_MS }
         val v = when {
             gemerkt != null && uhr() - gemerkt.second < FRISCH_MS -> gemerkt.first
             gemerkt != null -> {
-                if (kurzWeg == null) anstossen(benutzer, token)
+                if (kurzWeg == null) anstossen(benutzer, a)
                 gemerkt.first
             }
             kurzWeg != null -> kurzWeg
             else -> {
                 // Kalt: rechnet im Dienst-Scope (überlebt einen Verbindungsabbruch) und wartet nur kurz.
-                val laeuft = anstossen(benutzer, token)
+                val laeuft = anstossen(benutzer, a)
                 withContext(Dispatchers.Default) { withTimeoutOrNull(warteMs) { laeuft.await() } }
                     ?: return Vorschlaege(emptyList(), uhr(), WIRD_BERECHNET)
             }
         }
-        return ausliefern(benutzer, token, v)
+        return ausliefern(benutzer, a, v)
     }
 
     /** Berechnung für [benutzer] im Hintergrund; läuft schon eine, ist es diese. */
-    fun anstossen(benutzer: String, token: String): Deferred<Vorschlaege> {
+    fun anstossen(benutzer: String, a: Aufrufer): Deferred<Vorschlaege> {
         val d = laufend.computeIfAbsent(benutzer) {
             scope.async(start = CoroutineStart.LAZY) {
                 try {
-                    berechnenUndMerken(benutzer, token)
+                    berechnenUndMerken(benutzer, a)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -150,19 +153,19 @@ class VorschlagDienst(
     }
 
     /** Genre-Katalog mit Auswahl und Leseprofil; null ohne Datenbank. */
-    suspend fun genreWahl(benutzer: String, token: String): List<GenreWahl>? {
+    suspend fun genreWahl(benutzer: String, a: Aufrufer): List<GenreWahl>? {
         val s = speicher ?: return null
         val gewaehlt = io { s.genres(benutzer) }.toSet()
-        val ausLesen = profilGenres(leseprofil(abs.itemsRoh(token), abs.meFortschritt(token))).toSet()
+        val ausLesen = profilGenres(leseprofil(bibliothek.buecher(a), fortschritte.alle(a))).toSet()
         return GENRES.map { GenreWahl(it.schluessel, it.name, it.schluessel in gewaehlt, it.schluessel in ausLesen) }
     }
 
     /** Setzt die Lieblingsgenres (leert den Cache) und stösst die Neuberechnung an; false ohne Datenbank. */
-    suspend fun genresSetzen(benutzer: String, token: String, schluessel: List<String>): Boolean {
+    suspend fun genresSetzen(benutzer: String, a: Aufrufer, schluessel: List<String>): Boolean {
         val s = speicher ?: return false
         io { s.genresSetzen(benutzer, schluessel) }
         negativ.remove(benutzer)
-        anstossen(benutzer, token)
+        anstossen(benutzer, a)
         return true
     }
 
@@ -170,11 +173,11 @@ class VorschlagDienst(
      * Berechnet und merkt: ohne Hinweis im Cache, mit Hinweis kurz als Negativ-Eintrag. Ändern sich die
      * Lieblingsgenres unterdessen (PUT während der Berechnung), wird mit den neuen nochmals gerechnet.
      */
-    private suspend fun berechnenUndMerken(benutzer: String, token: String): Vorschlaege {
+    private suspend fun berechnenUndMerken(benutzer: String, a: Aufrufer): Vorschlaege {
         var v: Vorschlaege? = null
         repeat(VERSUCHE_BEI_GENREWECHSEL) {
             val vorher = speicher?.let { s -> io { s.genres(benutzer) } }
-            val neu = berechnen(benutzer, token, vorher.orEmpty())
+            val neu = berechnen(benutzer, a, vorher.orEmpty())
             v = neu
             if (speicher == null || io { speicher.genres(benutzer) } == vorher) {
                 if (neu.hinweis == null) {
@@ -189,10 +192,10 @@ class VorschlagDienst(
         return v!!
     }
 
-    private suspend fun berechnen(benutzer: String, token: String, lieblinge: List<String>): Vorschlaege = coroutineScope {
-        val items = abs.itemsRoh(token)
-        val profil = leseprofil(items, abs.meFortschritt(token))
-        val buecher = items.map { it.zuKurz(null) }
+    private suspend fun berechnen(benutzer: String, a: Aufrufer, lieblinge: List<String>): Vorschlaege = coroutineScope {
+        val alle = bibliothek.buecher(a)
+        val profil = leseprofil(alle, fortschritte.alle(a))
+        val buecher = alle.map { it.zuKurz(null) }
         val anfragen = anfragenDb?.let { db -> io { db.fuerBenutzer(benutzer) } }.orEmpty()
         val zaehler = Zaehler()
         val neu = { f: Fund -> !schonDa(f, buecher, anfragen) }
@@ -304,8 +307,9 @@ class VorschlagDienst(
     }
 
     /** Bibliothek und Anfragen frisch herausfiltern, über alle Reihen dedupen, leere Reihen weglassen. */
-    private suspend fun ausliefern(benutzer: String, token: String, v: Vorschlaege): Vorschlaege {
-        val buecher: List<BuchKurz> = abs.buecher(token)
+    private suspend fun ausliefern(benutzer: String, a: Aufrufer, v: Vorschlaege): Vorschlaege {
+        // Nur Titel und Autor zählen beim Herausfiltern, der Anteil nicht: kein `fortschritte.alle` nötig.
+        val buecher: List<BuchKurz> = bibliothek.buecher(a).map { it.zuKurz(null) }
         val anfragen: List<Anfrage> = anfragenDb?.let { db -> io { db.fuerBenutzer(benutzer) } }.orEmpty()
         val gesehen = HashSet<String>()
         val reihen = v.reihen.map { r ->

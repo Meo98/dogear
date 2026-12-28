@@ -5,6 +5,8 @@ import app.liber.server.abs.AbsMedia
 import app.liber.server.abs.AbsMetadaten
 import app.liber.server.abs.AbsName
 import app.liber.server.abs.AbsReihe
+import app.liber.server.abs.zuBuch
+import app.liber.server.bibliothek.Buch
 import app.liber.shared.LiberJson
 import app.liber.shared.MetadatenAendern
 import kotlinx.serialization.json.JsonNull
@@ -21,7 +23,7 @@ import kotlin.test.assertTrue
 
 class RegelnTest {
 
-    /** Ein ausgedachtes ABS-Item; `format` ist die E-Book-Endung oder `"hoerbuch"`. */
+    /** Ein ausgedachtes ABS-Item als Buch; `format` ist die E-Book-Endung oder `"hoerbuch"`. */
     private fun item(
         id: String,
         titel: String,
@@ -42,9 +44,9 @@ class RegelnTest {
             numAudioFiles = if (format == "hoerbuch") 2 else 0,
             ebookFormat = format.takeIf { it != "hoerbuch" },
         ),
-    )
+    ).zuBuch()
 
-    private fun ids(gruppen: List<List<AbsItem>>) = gruppen.map { g -> g.map { it.id } }
+    private fun ids(gruppen: List<List<Buch>>) = gruppen.map { g -> g.map { it.id } }
 
     @Test
     fun fehlendUndUngueltig() {
@@ -161,17 +163,17 @@ class RegelnTest {
     fun doppeltUeberZweiBuchBibliothekenGewollt() {
         // Gewollt: dasselbe Buch in zwei Buch-Bibliotheken ist doppelt (Liber zeigt alle Buch-Bibliotheken als eine).
         val items = listOf(
-            item("a", "Der Process", addedAt = 1).copy(libraryId = "lib_eins"),
-            item("b", "Der Process", addedAt = 2).copy(libraryId = "lib_zwei"),
+            item("a", "Der Process", addedAt = 1).copy(gruppe = "lib_eins"),
+            item("b", "Der Process", addedAt = 2).copy(gruppe = "lib_zwei"),
         )
         assertEquals(listOf(listOf("a", "b")), ids(doppelteGruppen(items)))
     }
 
     /** [fehlen] fehlende und [da] vorhandene Einträge in `lib_eins`, dazu [anderswo] fehlende in `lib_zwei`. */
-    private fun bibliothek(fehlen: Int, da: Int, anderswo: Int = 0): List<AbsItem> =
-        (1..fehlen).map { item("f$it", "Fehlt $it", fehlt = true).copy(libraryId = "lib_eins") } +
-            (1..da).map { item("d$it", "Da $it").copy(libraryId = "lib_eins") } +
-            (1..anderswo).map { item("x$it", "Anderswo $it", fehlt = true).copy(libraryId = "lib_zwei") }
+    private fun bibliothek(fehlen: Int, da: Int, anderswo: Int = 0): List<Buch> =
+        (1..fehlen).map { item("f$it", "Fehlt $it", fehlt = true).copy(gruppe = "lib_eins") } +
+            (1..da).map { item("d$it", "Da $it").copy(gruppe = "lib_eins") } +
+            (1..anderswo).map { item("x$it", "Anderswo $it", fehlt = true).copy(gruppe = "lib_zwei") }
 
     @Test
     fun bibliothekWirktOfflineAbFuenfUndUeberZwanzigProzent() {
@@ -188,7 +190,7 @@ class RegelnTest {
 
     @Test
     fun offlineZaehltNurFehlendeNichtUngueltige() {
-        val items = (1..6).map { item("u$it", "Leer $it", ungueltig = true).copy(libraryId = "lib_eins") }
+        val items = (1..6).map { item("u$it", "Leer $it", ungueltig = true).copy(gruppe = "lib_eins") }
         assertFalse(bibliothekWirktOffline(items, "lib_eins"))
     }
 
