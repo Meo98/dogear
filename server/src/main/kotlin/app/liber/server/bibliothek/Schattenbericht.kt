@@ -3,18 +3,22 @@ package app.liber.server.bibliothek
 import app.liber.server.abs.AbsClient
 import app.liber.server.abs.AbsFehler
 import app.liber.server.abs.AbsItem
+import app.liber.server.abs.AbsMedia
 import app.liber.server.abs.zuBuch
 import app.liber.server.backend.pfadSchluessel
 import app.liber.server.bibliothek.scan.Scanner
 import app.liber.shared.BuchFormat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import java.math.BigDecimal
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -22,7 +26,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Eine Abweichung zwischen ABS und der eigenen Bibliothek an einem Buch. [relPfad] ist «Ordnername/relpfad»
+ * Eine Abweichung zwischen ABS und der eigenen Bibliothek an einem Buch. [relPfad] ist «Wurzelname/relpfad»
  * (nie absolut). [erwartet] nennt die bekannte Regel, nach der Liber bewusst anders entscheidet als ABS (E12);
  * null = echte Abweichung.
  */
@@ -35,17 +39,34 @@ data class SchattenAbweichung(
     val erwartet: String? = null,
 )
 
-/** Ein Buch, das nur auf einer Seite vorkommt: Pfad und Titel, sonst nichts. */
+/**
+ * Ein Buch, das nur auf einer Seite vorkommt: Pfad und Titel, sonst nichts. [mehrdeutig]: Mehrere ABS-Items
+ * haben denselben Pfad, darum ist keins davon zugeordnet.
+ */
 @Serializable
-data class SchattenEintrag(val relPfad: String, val titel: String, val erwartet: String? = null)
+data class SchattenEintrag(
+    val relPfad: String,
+    val titel: String,
+    val erwartet: String? = null,
+    val mehrdeutig: Boolean = false,
+)
 
-/** Je Wurzel: wie viele eigene Bücher die ABS-ID übernommen haben (E19) und wie viele eine eigene ID tragen. */
+/**
+ * Je Wurzel: wie viele eigene Bücher es gibt, wie viele davon die ABS-ID des Items am selben Pfad tragen
+ * (E19) und wie viele nicht (eigene ID, kein oder ein anderes ABS-Gegenstück).
+ */
 @Serializable
 data class SchattenWurzel(val name: String, val buecher: Int, val absIdUebernommen: Int, val neueId: Int)
 
+/** Zeilen eines Felds: echte und erwartete Abweichungen. */
+@Serializable
+data class SchattenZaehler(val echt: Int, val erwartet: Int)
+
 /**
  * Schattenbericht (Ruling 20): ABS gegen die eigene Bibliothek, je Pfad. [gleich] zählt die Paare ohne jede
- * Abweichung. Enthält nur Pfade relativ zu den Ordnern und Buchtitel, keine Tokens, keine absoluten Pfade.
+ * Abweichung. [felder] zählt je Feld (ohne Index, z. B. `spurdauer`) über alle Zeilen, auch die gekürzten.
+ * Höchstens [MAX_ZEILEN] Zeilen je Liste; dann ist [gekuerzt] gesetzt. Enthält nur Pfade relativ zu den
+ * Wurzeln und Buchtitel, keine Tokens, keine absoluten Pfade.
  */
 @Serializable
 data class SchattenBericht(
@@ -58,10 +79,18 @@ data class SchattenBericht(
     val nurNativ: List<SchattenEintrag>,
     val scanLaeuft: Boolean,
     val wurzeln: List<SchattenWurzel> = emptyList(),
+    val felder: Map<String, SchattenZaehler> = emptyMap(),
+    val gekuerzt: Boolean = false,
 )
+
+/** Ein Bericht läuft schon; die Route antwortet 429. */
+class SchattenBerichtLaeuft : Exception("Schattenbericht läuft schon")
 
 /** Höchstens so viele `GET /api/items/{id}` laufen gleichzeitig. */
 internal const val MAX_ITEM_ABRUFE = 4
+
+/** Höchstens so viele Zeilen je Liste im Bericht. */
+internal const val MAX_ZEILEN = 5000
 
 /** Toleranz für Dauern und Kapitelstarts in Sekunden. */
 private const val TOLERANZ_S = 0.5
@@ -80,12 +109,19 @@ internal object Erwartet {
 }
 
 private val TEIL = Regex("^(teil|part)\\s*\\d+$", RegexOption.IGNORE_CASE)
-private val REIHE_IM_NAMEN = Regex(" \\d+(?:[.,]\\d+)? - ")
-private val META_FELDER = setOf("titel", "untertitel", "autor", "sprecher", "reihe")
+
+/** Ordnernamen, die Liber anders zerlegt als ABS (wie `Ordnername.kt`): Jahr vorn und «Reihe NN - Titel». */
+private val JAHR_STRICH = Regex("^ *\\(?([0-9]{4})\\)? * - *(.+)$")
+private val JAHR_KLAMMER = Regex("^ *\\(([0-9]{4})\\) +(.+)$")
+private val LIBER_MUSTER = Regex("^(.+?) (\\d+(?:[.,]\\d+)?) - (.+)$")
+
+/** Felder, bei denen Beigabe- und Tag-Rangfolge erklären können, warum ABS anders liegt (nie `titel`). */
+private val RANGFOLGE_FELDER = setOf("untertitel", "autor", "sprecher", "reihe")
 
 /**
  * Vergleicht ABS (nur lesend, mit dem Token des Aufrufers) mit der eigenen Bibliothek in [db] über den
- * absoluten Pfad (Ruling 5/20). [scanner] null = kein Scanner (dann `scanLaeuft = false`).
+ * absoluten Pfad (Ruling 5/20). [scanner] null = kein Scanner (dann `scanLaeuft = false`). Es läuft höchstens
+ * ein Bericht gleichzeitig, ein zweiter wirft [SchattenBerichtLaeuft].
  */
 class SchattenVergleich(
     private val abs: AbsClient,
@@ -93,32 +129,60 @@ class SchattenVergleich(
     private val wurzeln: List<Wurzel>,
     private val scanner: Scanner?,
     private val uhr: () -> Long = System::currentTimeMillis,
+    private val maxZeilen: Int = MAX_ZEILEN,
 ) {
 
     private class Paar(val wurzel: Wurzel, val zeile: BuchZeile, val item: AbsItem)
 
+    private val laufend = Mutex()
+
+    /** Eindeutige Anzeigenamen der Wurzeln (gleicher Ordnername: mit `~<id>`). */
+    private val wurzelNamen: Map<Long, String> = run {
+        val doppelt = wurzeln.groupBy { it.pfad.fileName?.toString().orEmpty() }.filterValues { it.size > 1 }.keys
+        wurzeln.associate { w ->
+            val name = w.pfad.fileName?.toString().orEmpty()
+            w.id to if (name in doppelt || name.isEmpty()) "$name~${w.id}" else name
+        }
+    }
+
     suspend fun bericht(token: String): SchattenBericht {
+        if (!laufend.tryLock()) throw SchattenBerichtLaeuft()
+        try {
+            return erstellen(token)
+        } finally {
+            laufend.unlock()
+        }
+    }
+
+    private suspend fun erstellen(token: String): SchattenBericht {
         val laeuft = scanner?.laeuft?.value ?: false
         val ordner = abs.bibliotheken(token).filter { it.mediaType == "book" }
             .flatMap { it.folders }.mapNotNull { pfadOderNull(it.fullPath) }
         val items = abs.itemsRoh(token)
         val nativ = withContext(Dispatchers.IO) { wurzeln.flatMap { w -> db.zeilen(w.id).map { w to it } } }
 
-        // ABS nach Pfadschlüssel (lexikalisch und real); bei gleichem Pfad gewinnt das erste Item.
-        val absNach = HashMap<String, AbsItem>()
+        // ABS nach Pfadschlüssel (lexikalisch und real). Mehrere Items an einem Pfad: mehrdeutig, wie AbsIdIndex.
+        val absNach = HashMap<String, MutableSet<AbsItem>>()
         for (item in items) {
             val p = pfadOderNull(item.path) ?: continue
-            for (k in schluessel(p)) absNach.putIfAbsent(k, item)
+            for (k in schluessel(p)) absNach.getOrPut(k) { LinkedHashSet() } += item
         }
+        val mehrdeutig = absNach.values.filter { it.size > 1 }.flatMapTo(HashSet()) { s -> s.map { it.id } }
         val verwendet = HashSet<String>()
         val paare = mutableListOf<Paar>()
         val nurNativ = mutableListOf<Pair<Wurzel, BuchZeile>>()
+        val zeilen = mutableListOf<SchattenAbweichung>()
         for ((w, z) in nativ) {
-            val item = schluessel(w.pfad.resolve(z.buch.relPfad))
-                .firstNotNullOfOrNull { absNach[it] }?.takeIf { it.id !in verwendet }
-            if (item == null) nurNativ += w to z else {
-                verwendet += item.id
-                paare += Paar(w, z, item)
+            val kandidaten = schluessel(w.pfad.resolve(z.buch.relPfad)).flatMapTo(LinkedHashSet()) { absNach[it].orEmpty() }
+            val item = kandidaten.singleOrNull()?.takeIf { it.id !in verwendet && it.id !in mehrdeutig }
+            when {
+                item != null -> {
+                    verwendet += item.id
+                    paare += Paar(w, z, item)
+                }
+                kandidaten.size > 1 || kandidaten.any { it.id in mehrdeutig } ->
+                    zeilen += SchattenAbweichung(nativRel(w, z), "mehrdeutig", "${kandidaten.size} ABS-Items", null)
+                else -> nurNativ += w to z
             }
         }
         val nurAbs = items.filter { it.id !in verwendet }
@@ -127,40 +191,50 @@ class SchattenVergleich(
         val jePaar = coroutineScope {
             paare.map { p -> async { vergleichen(p, token, sperre) } }.awaitAll()
         }
+        zeilen += jePaar.flatten()
 
-        val absIds = items.mapTo(HashSet()) { it.id }
-        val nurAbsEintraege = nurAbs.map { SchattenEintrag(absRel(it, ordner), it.zuBuch().zuKurz(null).titel) }
+        val basen = wurzeln.map { it.pfad to wurzelNamen.getValue(it.id) } + ordnerNamen(ordner)
+        val nurAbsEintraege = nurAbs.map {
+            SchattenEintrag(absRel(it, basen), it.zuBuch().zuKurz(null).titel, mehrdeutig = it.id in mehrdeutig)
+        }
         val nurNativEintraege = nurNativ.map { (w, z) -> SchattenEintrag(nativRel(w, z), z.buch.zuKurz(null).titel) }
+        val felder = zeilen.groupBy { it.feld.substringBefore('[') }.mapValues { (_, l) ->
+            SchattenZaehler(echt = l.count { it.erwartet == null }, erwartet = l.count { it.erwartet != null })
+        }.toSortedMap()
+        val gekuerzt = zeilen.size > maxZeilen || nurAbsEintraege.size > maxZeilen || nurNativEintraege.size > maxZeilen
         return SchattenBericht(
             erstellt = uhr(),
             buecherAbs = items.size,
             buecherNativ = nativ.size,
             gleich = jePaar.count { it.isEmpty() },
-            abweichungen = jePaar.flatten(),
-            nurAbs = teilOrdnerMarkieren(nurAbsEintraege, nurNativEintraege, kind = true),
-            nurNativ = teilOrdnerMarkieren(nurNativEintraege, nurAbsEintraege, kind = false),
+            // Echte zuerst, damit beim Kürzen keine echte Abweichung hinter erwarteten verschwindet.
+            abweichungen = zeilen.sortedBy { it.erwartet != null }.take(maxZeilen),
+            nurAbs = teilOrdnerMarkieren(nurAbsEintraege, nurNativEintraege, kind = true).take(maxZeilen),
+            nurNativ = teilOrdnerMarkieren(nurNativEintraege, nurAbsEintraege, kind = false).take(maxZeilen),
             scanLaeuft = laeuft,
             wurzeln = wurzeln.map { w ->
-                val eigene = nativ.filter { it.first.id == w.id }
-                val uebernommen = eigene.count { it.second.buch.id in absIds }
-                SchattenWurzel(w.pfad.fileName?.toString().orEmpty(), eigene.size, uebernommen, eigene.size - uebernommen)
+                val eigene = nativ.count { it.first.id == w.id }
+                // Nur eine richtige Zuordnung zählt: dieselbe ID wie das ABS-Item am selben Pfad.
+                val uebernommen = paare.count { it.wurzel.id == w.id && it.item.id == it.zeile.buch.id }
+                SchattenWurzel(wurzelNamen.getValue(w.id), eigene, uebernommen, eigene - uebernommen)
             },
+            felder = felder,
+            gekuerzt = gekuerzt,
         )
     }
 
     /** Alle Felder nach Ruling 20 für ein Paar; Spuren und Kapitel nur bei Büchern mit Audio. */
     private suspend fun vergleichen(p: Paar, token: String, sperre: Semaphore): List<SchattenAbweichung> {
-        val rel = nativRel(p.wurzel, p.zeile)
         val a = p.item
         val n = p.zeile.buch
         val ak = a.zuBuch().zuKurz(null)
         val nk = n.zuKurz(null)
         val meta = a.media.metadata
-        val roh = mutableListOf<Triple<String, String?, String?>>()
+        val roh = mutableListOf<Roh>()
         fun feld(name: String, av: String?, nv: String?) {
             val x = av?.takeIf { it.isNotBlank() }
             val y = nv?.takeIf { it.isNotBlank() }
-            if (x != y) roh += Triple(name, x, y)
+            if (x != y) roh += Roh(name, x, y)
         }
         feld("id", a.id, n.id)
         feld("titel", ak.titel, nk.titel)
@@ -172,76 +246,117 @@ class SchattenVergleich(
         val ad = a.media.duration?.takeIf { it > 0 }
         val nd = n.dauer?.takeIf { it > 0 }
         if ((ad == null) != (nd == null) || (ad != null && nd != null && abs(ad - nd) > TOLERANZ_S)) {
-            roh += Triple("dauer", ad?.let(::sek), nd?.let(::sek))
+            roh += Roh("dauer", ad?.let(::sek), nd?.let(::sek))
         }
         feld("cover", jaNein(a.media.coverPath != null), jaNein(p.zeile.cover != null))
         feld("fehlt", jaNein(a.isMissing), jaNein(n.fehlt))
         feld("ungueltig", jaNein(a.isInvalid), jaNein(n.ungueltig))
 
         val (spuren, kapitel) = withContext(Dispatchers.IO) { db.spuren(n.id) to db.kapitel(n.id) }
-        val mitAudio = a.media.numAudioFiles > 0 || a.media.numTracks > 0 || spuren.isNotEmpty()
         val dateien by lazy { db.dateien(n.id) }
-        val erwartetSpuren = HashMap<String, String>()
+        val mitAudio = a.media.numAudioFiles > 0 || a.media.numTracks > 0 || spuren.isNotEmpty()
         // Ein Item, das ABS gerade nicht liefert, kostet nur seine Zeile; 401 (Token weg) bricht den Bericht ab.
-        val detail = if (!mitAudio) null else try {
+        val detail: AbsMedia? = if (!mitAudio) null else try {
             sperre.withPermit { abs.itemRoh(token, a.id) }.media
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: AbsFehler) {
             if (e.status == 401) throw e
-            roh += Triple("abruf", "ABS ${e.status}", null)
+            roh += Roh("abruf", "ABS ${e.status}", null)
+            null
+        } catch (e: Exception) {
+            roh += Roh("abruf", e.javaClass.simpleName, null)
             null
         }
         if (detail != null) {
-            val dat = withContext(Dispatchers.IO) { dateien }
-            val inoZuName = dat.filter { it.ino != null }.associate { it.ino.toString() to it.relPfad }
-            val nachPfad = dat.associateBy { it.relPfad }
-            val aIno = detail.tracks.map { it.contentUrl.substringBefore('?').substringAfterLast('/') }
-            val nIno = spuren.map { nachPfad[it.datei]?.ino?.toString() }
-            fun namen(inos: List<String?>) = inos.joinToString(", ") { i -> i?.let { inoZuName[it] ?: "ino $it" } ?: "?" }
-            if (aIno.size != nIno.size) {
-                roh += Triple("spuren", aIno.size.toString(), nIno.size.toString())
-                if (aIno.size < nIno.size && nIno.containsAll(aIno)) erwartetSpuren["spuren"] = Erwartet.DUPLIKATE
-            } else {
-                if (nIno.none { it == null } && aIno != nIno) {
-                    roh += Triple("spurfolge", namen(aIno), namen(nIno))
-                    // Spuren aus mehreren Ordnern (CD 1, CD 2 …): Disc vor Track entscheidet anders als ABS.
-                    if (spuren.map { it.datei.substringBeforeLast('/', "") }.distinct().size > 1) {
-                        erwartetSpuren["spurfolge"] = Erwartet.DISC
-                    }
-                }
-                detail.tracks.forEachIndexed { i, t ->
-                    if (abs(t.duration - spuren[i].dauer) > TOLERANZ_S) roh += Triple("spurdauer[$i]", sek(t.duration), sek(spuren[i].dauer))
-                }
-            }
-            // Kapitel so, wie die Clients sie sehen: eigene Kapitel, sonst eine je Spur.
-            val aStarts = if (detail.chapters.isNotEmpty()) detail.chapters.map { it.start } else detail.tracks.map { it.startOffset }
-            val nStarts = if (kapitel.isNotEmpty()) kapitel.map { it.start } else spuren.map { it.start }
-            if (aStarts.size != nStarts.size) {
-                roh += Triple("kapitel", aStarts.size.toString(), nStarts.size.toString())
-            } else {
-                aStarts.indices.forEach { i ->
-                    if (abs(aStarts[i] - nStarts[i]) > TOLERANZ_S) roh += Triple("kapitelstart[$i]", sek(aStarts[i]), sek(nStarts[i]))
-                }
-            }
+            roh += spurenVergleichen(detail, spuren, withContext(Dispatchers.IO) { dateien })
+            roh += kapitelVergleichen(detail, spuren, kapitel)
         }
         if (roh.isEmpty()) return emptyList()
         val alleDateien = withContext(Dispatchers.IO) { dateien }
         val namen = alleDateien.map { it.relPfad.substringAfterLast('/').lowercase() }
         val beigabe = alleDateien.any { it.art == "beigabe" }
-        return roh.map { (feld, av, nv) ->
-            val grund = when {
-                feld in erwartetSpuren -> erwartetSpuren[feld]
-                feld.startsWith("kapitel") && spuren.size > 1 -> Erwartet.KAPITEL_JE_DATEI
-                feld == "cover" && av == "nein" && n.format == BuchFormat.PDF -> Erwartet.PDF_COVER
-                feld !in META_FELDER -> null
-                feld == "sprecher" && "reader.txt" in namen -> Erwartet.READER_TXT
+        val rel = nativRel(p.wurzel, p.zeile)
+        val ordnerName = n.relPfad.substringAfterLast('/').let { if (p.zeile.istDatei) it.substringBeforeLast('.') else it }
+        return roh.map { r ->
+            val grund = r.erwartet ?: when {
+                r.feld == "cover" && r.abs == "nein" && n.format == BuchFormat.PDF -> Erwartet.PDF_COVER
+                r.feld == "titel" -> Erwartet.ORDNERNAME.takeIf { titelNachOrdnername(r.abs, r.nativ) }
+                r.feld == "reihe" && reiheNachOrdnername(ordnerName, r.abs, r.nativ) -> Erwartet.ORDNERNAME
+                r.feld !in RANGFOLGE_FELDER -> null
+                r.feld == "sprecher" && "reader.txt" in namen -> Erwartet.READER_TXT
                 beigabe -> Erwartet.BEIGABE
-                feld == "titel" && av != null && nv != null && av.endsWith(nv) -> Erwartet.ORDNERNAME
-                feld == "reihe" && av == null && REIHE_IM_NAMEN.containsMatchIn(n.relPfad.substringAfterLast('/')) -> Erwartet.ORDNERNAME
                 n.format == BuchFormat.HOERBUCH -> Erwartet.TAG_VORRANG
                 else -> null
             }
-            SchattenAbweichung(rel, feld, av, nv, grund)
+            SchattenAbweichung(rel, r.feld, r.abs, r.nativ, grund)
         }
+    }
+
+    /** Eine Zeile vor der Einordnung; [erwartet] nur, wenn der Vergleich selbst den Grund schon kennt. */
+    private data class Roh(val feld: String, val abs: String?, val nativ: String?, val erwartet: String? = null)
+
+    /**
+     * Spuren je Datei: Schlüssel ist die ino (ABS `contentUrl`); fehlt eine native ino, der Dateiname (ABS-`title`
+     * ist der Dateiname). Verglichen werden Anzahl, Reihenfolge und Dauer der gemeinsamen Spuren.
+     */
+    private fun spurenVergleichen(detail: AbsMedia, spuren: List<SpurZeile>, dateien: List<DateiZeile>): List<Roh> {
+        val aus = mutableListOf<Roh>()
+        val nachPfad = dateien.associateBy { it.relPfad }
+        val nachIno = spuren.all { nachPfad[it.datei]?.ino != null }
+        val nSchl = spuren.map { s -> if (nachIno) nachPfad.getValue(s.datei).ino.toString() else s.datei.substringAfterLast('/') }
+        val aSchl = detail.tracks.map { t ->
+            if (nachIno) t.contentUrl.substringBefore('?').substringAfterLast('/') else t.title.substringAfterLast('/')
+        }
+        val nameVon = spuren.indices.associate { nSchl[it] to spuren[it].datei }
+        fun namen(l: List<String>) = l.joinToString(", ") { k -> nameVon[k] ?: if (nachIno) "ino $k" else k }
+        if (aSchl.size != nSchl.size) {
+            val dup = aSchl.size < nSchl.size && nSchl.containsAll(aSchl)
+            aus += Roh("spuren", aSchl.size.toString(), nSchl.size.toString(), Erwartet.DUPLIKATE.takeIf { dup })
+        }
+        // Reihenfolge der gemeinsamen Spuren.
+        val gemeinsam = aSchl.toSet() intersect nSchl.toSet()
+        val aFolge = aSchl.filter { it in gemeinsam }.distinct()
+        val nFolge = nSchl.filter { it in gemeinsam }.distinct()
+        if (aFolge != nFolge) {
+            // Erwartet nur, wenn sich allein die Ordner-Reihenfolge unterscheidet (CD 2 vor CD 1), nie innerhalb eines Ordners.
+            val ordnerVon = { k: String -> nameVon[k]?.substringBeforeLast('/', "") ?: "" }
+            val nurOrdner = nFolge.map(ordnerVon).distinct().size > 1 &&
+                nFolge.groupBy(ordnerVon) == aFolge.groupBy(ordnerVon) &&
+                aFolge.map(ordnerVon).zipWithNext().count { (x, y) -> x != y } == nFolge.map(ordnerVon).distinct().size - 1
+            // Ohne ino (Dateisystem ohne Inode) wird nach Dateiname verglichen; das steht in der Zeile.
+            val hinweis = if (nachIno) "" else " (ino fehlt, nach Dateiname)"
+            aus += Roh("spurfolge", namen(aSchl), namen(nSchl) + hinweis, Erwartet.DISC.takeIf { nurOrdner })
+        }
+        // Dauer je gemeinsamer Spur, mit dem nativen Index.
+        val aDauer = detail.tracks.indices.associate { aSchl[it] to detail.tracks[it].duration }
+        spuren.forEachIndexed { i, s ->
+            val d = aDauer[nSchl[i]] ?: return@forEachIndexed
+            if (abs(d - s.dauer) > TOLERANZ_S) aus += Roh("spurdauer[$i]", sek(d), sek(s.dauer))
+        }
+        return aus
+    }
+
+    /**
+     * Kapitel, wie die Clients sie sehen (eigene Kapitel, sonst eines je Spur). Gleiche Anzahl: Start je Index.
+     * Sonst eine Zeile `kapitel` (bei mehreren Dateien erwartet) und je ABS-Start ohne nativen Start in der Nähe
+     * eine echte Zeile `kapitelstart[i]`.
+     */
+    private fun kapitelVergleichen(detail: AbsMedia, spuren: List<SpurZeile>, kapitel: List<KapitelZeile>): List<Roh> {
+        val aus = mutableListOf<Roh>()
+        val aStarts = if (detail.chapters.isNotEmpty()) detail.chapters.map { it.start } else detail.tracks.map { it.startOffset }
+        val nStarts = if (kapitel.isNotEmpty()) kapitel.map { it.start } else spuren.map { it.start }
+        if (aStarts.size == nStarts.size) {
+            aStarts.indices.forEach { i ->
+                if (abs(aStarts[i] - nStarts[i]) > TOLERANZ_S) aus += Roh("kapitelstart[$i]", sek(aStarts[i]), sek(nStarts[i]))
+            }
+        } else {
+            aus += Roh("kapitel", aStarts.size.toString(), nStarts.size.toString(), Erwartet.KAPITEL_JE_DATEI.takeIf { spuren.size > 1 })
+            aStarts.forEachIndexed { i, s ->
+                if (nStarts.none { abs(it - s) <= TOLERANZ_S }) aus += Roh("kapitelstart[$i]", sek(s), null)
+            }
+        }
+        return aus
     }
 
     /**
@@ -262,18 +377,47 @@ class SchattenVergleich(
         }
     }
 
-    private fun nativRel(w: Wurzel, z: BuchZeile): String = "${w.pfad.fileName}/${z.buch.relPfad}"
+    private fun nativRel(w: Wurzel, z: BuchZeile): String = "${wurzelNamen.getValue(w.id)}/${z.buch.relPfad}"
+
+    /** ABS-Ordner, die keine Wurzel sind, mit eindeutigen Namen (nicht gleich einem Wurzelnamen). */
+    private fun ordnerNamen(ordner: List<Path>): List<Pair<Path, String>> {
+        val belegt = wurzelNamen.values.toMutableSet()
+        return ordner.filter { o -> wurzeln.none { it.pfad == o } }.distinct().mapIndexed { i, o ->
+            val name = o.fileName?.toString().orEmpty()
+            val eindeutig = if (name.isEmpty() || name in belegt) "$name~abs${i + 1}" else name
+            belegt += eindeutig
+            o to eindeutig
+        }
+    }
 
     /** Relativ zu einer Wurzel, sonst zu einem ABS-Ordner, sonst ABS-`relPath`; nie absolut. */
-    private fun absRel(item: AbsItem, ordner: List<Path>): String {
+    private fun absRel(item: AbsItem, basen: List<Pair<Path, String>>): String {
         val p = pfadOderNull(item.path)
         if (p != null) {
-            for (basis in wurzeln.map { it.pfad } + ordner) {
-                if (p.startsWith(basis) && p != basis) return "${basis.fileName}/${basis.relativize(p)}"
+            for ((basis, name) in basen) {
+                if (p.startsWith(basis) && p != basis) return "$name/${basis.relativize(p)}"
             }
         }
         return item.relPath.trimStart('/').ifEmpty { "(ohne Pfad)" }
     }
+}
+
+/** ABS behält den ganzen Ordnernamen, Liber nimmt Jahr bzw. «Reihe NN - » heraus: nur genau diese Formen. */
+private fun titelNachOrdnername(av: String?, nv: String?): Boolean {
+    if (av == null || nv == null) return false
+    JAHR_STRICH.matchEntire(av)?.let { if (it.groupValues[2] == nv) return true }
+    JAHR_KLAMMER.matchEntire(av)?.let { if (it.groupValues[2] == nv) return true }
+    LIBER_MUSTER.matchEntire(av)?.let { if (it.groupValues[3] == nv) return true }
+    return false
+}
+
+/** Nur nativ eine Reihe, und zwar genau die aus «Reihe NN - Titel» im Ordnernamen. */
+private fun reiheNachOrdnername(ordnerName: String, av: String?, nv: String?): Boolean {
+    if (av != null || nv == null) return false
+    val m = LIBER_MUSTER.matchEntire(ordnerName) ?: return false
+    val folge = runCatching { BigDecimal(m.groupValues[2].replace(',', '.')).stripTrailingZeros().toPlainString() }
+        .getOrDefault(m.groupValues[2])
+    return nv == "${m.groupValues[1]} #$folge"
 }
 
 private fun pfadOderNull(text: String): Path? = try {

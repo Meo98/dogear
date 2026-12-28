@@ -10,6 +10,7 @@ import app.liber.server.anfrage.GELOESCHT_MELDUNG
 import app.liber.server.backend.Bibliothek
 import app.liber.server.backend.Konten
 import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.SchattenBerichtLaeuft
 import app.liber.server.bibliothek.SchattenVergleich
 import app.liber.server.nachAbsLoeschung
 import app.liber.server.nichtAngemeldet
@@ -215,7 +216,12 @@ fun Route.verwaltungRouten(
             call.response.header(HttpHeaders.CacheControl, "no-store")
             val (token, _) = call.mitRecht { it.admin } ?: return@get
             val s = schatten ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(SCHATTEN_AUS))
-            call.respond(s.bericht(token))
+            val bericht = try {
+                s.bericht(token)
+            } catch (e: SchattenBerichtLaeuft) {
+                return@get call.respond(HttpStatusCode.TooManyRequests, Fehler(e.message.orEmpty()))
+            }
+            call.respond(bericht)
         }
         // Scan aller Buch-Bibliotheken mit dem Token des Aufrufers (ABS verlangt Admin).
         post("/scan") {

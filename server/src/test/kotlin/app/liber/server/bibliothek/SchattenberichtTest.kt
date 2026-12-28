@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
@@ -137,6 +138,8 @@ class SchattenberichtTest {
         @Volatile var itemPause = 0L
         /** Diese Items beantwortet `GET /api/items/{id}` mit 404 (inzwischen in ABS gelöscht). */
         val itemWeg: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        /** Diese Items liefert ABS als kaputtes JSON. */
+        val itemKaputt: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
         init {
             if (mitAudio) {
@@ -163,9 +166,11 @@ class SchattenberichtTest {
             val token = req.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ").orEmpty()
             anfragen += "${req.method.value} $pfad"
             when {
-                token !in setOf("TEST-TOKEN", "LESER-TOKEN") -> respond("", HttpStatusCode.Unauthorized)
+                // ABLAUF-TOKEN: Rechte noch gecacht bzw. authorize geht, danach ist das Token abgelaufen.
+                token == "ABLAUF-TOKEN" && pfad != "/api/authorize" -> respond("", HttpStatusCode.Unauthorized)
+                token !in setOf("TEST-TOKEN", "LESER-TOKEN", "ABLAUF-TOKEN") -> respond("", HttpStatusCode.Unauthorized)
                 pfad == "/api/authorize" && req.method == HttpMethod.Post -> respond(
-                    VerwaltungTestHilfe.fixture(if (token == "TEST-TOKEN") "authorize-admin.json" else "authorize-leser.json"),
+                    VerwaltungTestHilfe.fixture(if (token == "LESER-TOKEN") "authorize-leser.json" else "authorize-admin.json"),
                     HttpStatusCode.OK, json,
                 )
                 pfad == "/api/libraries" -> respond(
@@ -181,6 +186,8 @@ class SchattenberichtTest {
                     val item = items.firstOrNull { it["id"]!!.jsonPrimitive.content == id }
                     if (item == null || id in itemWeg) {
                         respond("", HttpStatusCode.NotFound)
+                    } else if (id in itemKaputt) {
+                        respond("{kaputt", HttpStatusCode.OK, json)
                     } else {
                         val jetzt = gleichzeitig.incrementAndGet()
                         hoechstens.accumulateAndGet(jetzt, ::maxOf)
@@ -224,6 +231,21 @@ class SchattenberichtTest {
     private fun bericht(d: NativeDienst = gescannt()): SchattenBericht = runBlocking { vergleich(d).bericht("TEST-TOKEN") }
 
     private val anzahl get() = if (mitAudio) 6 else 4
+
+    private fun id(o: JsonObject) = o["id"]!!.jsonPrimitive.content
+
+    /** Ein weiteres ABS-Item nach der Vorlage [vorlage] (Fixture-ID) an [pfad]. */
+    private fun neuesItem(vorlage: String, neueId: String, pfad: Path, titel: String): JsonObject =
+        abs.items.first { id(it) == vorlage }.mit("id", JsonPrimitive(neueId)).mit("path", JsonPrimitive(pfad.toString()))
+            .mit("relPath", JsonPrimitive(medien.relativize(pfad).toString())).meta("title", JsonPrimitive(titel))
+
+    private fun SchattenBericht.zeile(feld: String, rel: String? = null) =
+        abweichungen.single { it.feld == feld && (rel == null || it.relPfad == rel) }
+
+    private fun langerWegSpuren(vararg spuren: Triple<String, Double, Double>) {
+        val weg = hoer.resolve("Hans Autor/Langer Weg")
+        abs.spuren["li_g6"] = JsonArray(spuren.map { (datei, start, dauer) -> spur("li_g6", weg.resolve(datei), start, dauer, "audio/mpeg") })
+    }
 
     // ---------- Tests ----------
 
@@ -324,6 +346,202 @@ class SchattenberichtTest {
         assertTrue(cover.erwartet!!.startsWith("PDF-Cover"))
     }
 
+    // ---------- Review I1–I5: erwartet darf nie eine echte Abweichung verdecken ----------
+
+    @Test
+    fun titelNieErwartetDurchRangfolge() {
+        // Ordner mit Beigabe: Autor und Reihe dürfen erwartet sein, der Titel nie.
+        val mappe = Files.createDirectories(buecher.resolve("Mappe"))
+        TestMedien.epub(mappe.resolve("Buch.epub"), titel = "Buch")
+        Files.writeString(
+            mappe.resolve("metadata.opf"),
+            """<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0">""" +
+                """<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Buch</dc:title></metadata></package>""",
+        )
+        abs.items += neuesItem("li_g1", "li_mappe", mappe, "Anders").meta("authorName", JsonPrimitive("Fremder Autor"))
+        val d = gescannt()
+        // Präfix allein reicht nicht; nur genau «Jahr - Titel» ist die Ordnername-Regel.
+        abs.aendern("li_g2") { it.meta("title", JsonPrimitive("Nicht Ein Bericht")) }
+        abs.aendern("li_g3") { it.meta("title", JsonPrimitive("2019 - Heft der Woche")) }
+        if (mitAudio) abs.aendern("li_g5") { it.meta("title", JsonPrimitive("Laute Nacht")) }
+        val b = bericht(d)
+        assertNull(b.zeile("titel", "buecher/Mappe").erwartet)
+        assertEquals(ERWARTET_BEIGABE, b.zeile("autor", "buecher/Mappe").erwartet)
+        assertNull(b.zeile("titel", "buecher/Ein Bericht.pdf").erwartet)
+        assertEquals(ERWARTET_ORDNERNAME, b.zeile("titel", "buecher/Heft der Woche.cbz").erwartet)
+        if (mitAudio) assertNull(b.zeile("titel", "hoerbuecher/Stille Nacht.m4b").erwartet)
+        assertEquals(SchattenZaehler(echt = if (mitAudio) 3 else 2, erwartet = 1), b.felder["titel"])
+    }
+
+    @Test
+    fun discNurBeiReinerOrdnerfolge() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        val cds = hoer.resolve("Zwei CDs")
+        val tags = mapOf("album" to "Zwei CDs", "artist" to "Hans Autor")
+        val a1 = TestMedien.audio(Files.createDirectories(cds.resolve("CD1")).resolve("01.mp3"), sekunden = 1.0, tags = tags)
+        val a2 = TestMedien.audio(cds.resolve("CD1/02.mp3"), sekunden = 1.0, tags = tags)
+        val b1 = TestMedien.audio(Files.createDirectories(cds.resolve("CD2")).resolve("01.mp3"), sekunden = 1.0, tags = tags)
+        abs.items += neuesItem("li_g6", "li_cd", cds, "Zwei CDs").media("duration", JsonPrimitive(3.0))
+            .media("numAudioFiles", JsonPrimitive(3))
+        val d = gescannt()
+        fun folge(vararg dateien: Path) {
+            abs.spuren["li_cd"] = JsonArray(dateien.mapIndexed { i, f -> spur("li_cd", f, i.toDouble(), 1.0, "audio/mpeg") })
+        }
+        // Nur die Ordner vertauscht (CD 2 vor CD 1): erwartet.
+        folge(b1, a1, a2)
+        assertEquals(ERWARTET_DISC, bericht(d).zeile("spurfolge", "hoerbuecher/Zwei CDs").erwartet)
+        // Innerhalb von CD 1 vertauscht: echt, obwohl die Spuren in mehreren Ordnern liegen.
+        folge(a2, a1, b1)
+        assertNull(bericht(d).zeile("spurfolge", "hoerbuecher/Zwei CDs").erwartet)
+    }
+
+    @Test
+    fun ohneInoNachDateiname() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        val d = gescannt()
+        anfrageDb.verbindung.prepareStatement("UPDATE datei SET ino = NULL WHERE buch = 'li_g6'").use { it.executeUpdate() }
+        // Gleiche Folge nach Dateiname: keine Zeile.
+        assertEquals(emptyList(), bericht(d).abweichungen)
+        langerWegSpuren(Triple("02.mp3", 0.0, 2.0), Triple("01.mp3", 2.0, 2.0))
+        val z = bericht(d).zeile("spurfolge")
+        assertTrue(z.nativ!!.contains("ino fehlt"), z.nativ)
+        assertNull(z.erwartet)
+    }
+
+    @Test
+    fun ungleicheSpurzahlVergleichtGemeinsame() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        val d = gescannt()
+        // ABS hat nur die zweite Spur, und die ist zu lang.
+        langerWegSpuren(Triple("02.mp3", 0.0, 5.0))
+        val b = bericht(d)
+        assertEquals("1", b.zeile("spuren").abs)
+        val dauer = b.zeile("spurdauer[1]")
+        assertEquals("5.0", dauer.abs)
+        assertNull(dauer.erwartet)
+        // Und die Reihenfolge gemeinsamer Spuren zählt auch bei ungleicher Anzahl.
+        langerWegSpuren(Triple("02.mp3", 0.0, 2.0), Triple("01.mp3", 2.0, 2.0), Triple("01.mp3", 4.0, 2.0))
+        assertNull(bericht(d).zeile("spurfolge").erwartet)
+    }
+
+    @Test
+    fun kapitelstartBleibtEcht() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        val d = gescannt()
+        // Gleiche Anzahl, falscher Start: echt, auch bei mehreren Dateien.
+        abs.kapitel["li_g6"] = kapitel(0.0 to 3.0, 3.0 to 4.0)
+        assertNull(bericht(d).zeile("kapitelstart[1]").erwartet)
+        // Andere Anzahl: nur die Anzahl ist erwartet, ein Start ohne Gegenstück bleibt echt.
+        abs.kapitel["li_g6"] = kapitel(0.0 to 1.0, 1.0 to 2.0, 2.0 to 4.0)
+        val b = bericht(d)
+        assertEquals(ERWARTET_KAPITEL, b.zeile("kapitel").erwartet)
+        val start = b.zeile("kapitelstart[1]")
+        assertEquals("1.0", start.abs)
+        assertNull(start.erwartet)
+    }
+
+    // ---------- Review: Kleinere Punkte ----------
+
+    @Test
+    fun zweiterBerichtGleichzeitig429() {
+        val d = gescannt()
+        abs.aendern("li_g2") { it.media("numAudioFiles", JsonPrimitive(1)) }
+        abs.itemPause = 1500
+        VerwaltungTestHilfe.mitAbs(abs.handler, schatten = vergleich(d)) {
+            kotlinx.coroutines.coroutineScope {
+                val erster = async { client.get("/api/verwaltung/schatten") { bearerAuth("TEST-TOKEN") } }
+                delay(500)
+                val zweiter = client.get("/api/verwaltung/schatten") { bearerAuth("TEST-TOKEN") }
+                assertEquals(HttpStatusCode.TooManyRequests, zweiter.status)
+                assertEquals("no-store", zweiter.headers[HttpHeaders.CacheControl])
+                assertEquals(HttpStatusCode.OK, erster.await().status)
+            }
+            // Danach geht es wieder.
+            abs.itemPause = 0
+            assertEquals(HttpStatusCode.OK, client.get("/api/verwaltung/schatten") { bearerAuth("TEST-TOKEN") }.status)
+        }
+    }
+
+    @Test
+    fun zeilenGekappt() {
+        val d = gescannt()
+        abs.aendern("li_g2") { it.meta("title", JsonPrimitive("X")) }
+        abs.aendern("li_g3") { it.meta("title", JsonPrimitive("Y")) }
+        val b = runBlocking { SchattenVergleich(abs.client, d.db, d.wurzeln, d.scanner, maxZeilen = 1).bericht("TEST-TOKEN") }
+        assertTrue(b.gekuerzt)
+        assertEquals(1, b.abweichungen.size)
+        assertEquals(SchattenZaehler(2, 0), b.felder["titel"])
+        assertFalse(bericht(d).gekuerzt)
+    }
+
+    @Test
+    fun abgelaufenesTokenBleibt401() {
+        val d = gescannt()
+        VerwaltungTestHilfe.mitAbs(abs.handler, schatten = vergleich(d)) {
+            val r = client.get("/api/verwaltung/schatten") { bearerAuth("ABLAUF-TOKEN") }
+            assertEquals(HttpStatusCode.Unauthorized, r.status)
+        }
+        // Auch wenn erst ein Item-Abruf 401 bekommt, bricht der Bericht mit 401 ab (kein 500).
+        abs.aendern("li_g2") { it.media("numAudioFiles", JsonPrimitive(1)) }
+        val fehler = kotlin.test.assertFailsWith<app.liber.server.abs.AbsFehler> {
+            runBlocking { vergleich(d).bericht("ABLAUF-TOKEN") }
+        }
+        assertEquals(401, fehler.status)
+    }
+
+    @Test
+    fun andererFehlerBeimAbrufNurEineZeile() {
+        val d = gescannt()
+        abs.aendern("li_g2") { it.media("numAudioFiles", JsonPrimitive(1)) }
+        abs.itemKaputt += "li_g2"
+        val z = bericht(d).abweichungen.single()
+        assertEquals("abruf", z.feld)
+        assertEquals("buecher/Ein Bericht.pdf", z.relPfad)
+    }
+
+    @Test
+    fun gleicheWurzelnamenEindeutig() {
+        val zweite = Files.createDirectories(medien.resolve("zwei/buecher"))
+        TestMedien.epub(zweite.resolve("Das Leuchtfeuer.epub"), titel = "Zweites Leuchtfeuer")
+        val dienst = NativeDienst(
+            BibliothekDb(anfrageDb), einst.copy(hoerbuecherDir = zweite), scope, istAdmin = { it == "TEST-TOKEN" },
+            absIds = AbsItemQuelle(abs.client, "TEST-TOKEN"),
+        )
+        runBlocking { dienst.scanner.vollscan() }
+        val b = bericht(dienst)
+        val namen = b.wurzeln.map { it.name }
+        assertEquals(namen.distinct(), namen)
+        val zweitesBuch = b.nurNativ.single { it.titel == "Zweites Leuchtfeuer" }.relPfad
+        assertFalse(zweitesBuch.startsWith("buecher/"), zweitesBuch)
+        assertTrue(b.abweichungen.none { it.relPfad == zweitesBuch })
+    }
+
+    @Test
+    fun doppelterAbsPfadMehrdeutig() {
+        val d = gescannt()
+        abs.items += abs.items.first { id(it) == "li_g2" }.mit("id", JsonPrimitive("li_g2b"))
+        val b = bericht(d)
+        assertEquals(SchattenAbweichung("buecher/Ein Bericht.pdf", "mehrdeutig", "2 ABS-Items", null), b.zeile("mehrdeutig"))
+        assertEquals(setOf("li_g2", "li_g2b").size, b.nurAbs.count { it.mehrdeutig })
+        assertEquals(anzahl - 1, b.gleich)
+    }
+
+    @Test
+    fun uebernommenNurBeiRichtigerZuordnung() {
+        val d = gescannt()
+        // Danach tauscht ABS die IDs zweier Bücher: am Pfad liegt jetzt jeweils die ID des anderen.
+        abs.aendern("li_g1") { it.mit("id", JsonPrimitive("tmp")) }
+        abs.aendern("li_g2") { it.mit("id", JsonPrimitive("li_g1")) }
+        abs.aendern("tmp") { it.mit("id", JsonPrimitive("li_g2")) }
+        val b = bericht(d)
+        assertEquals(SchattenWurzel("buecher", 4, 2, 2), b.wurzeln.first())
+        assertEquals(2, b.abweichungen.count { it.feld == "id" && it.erwartet == null })
+    }
+
     @Test
     fun itemAbrufFehltNurEineZeile() {
         val d = gescannt()
@@ -405,5 +623,9 @@ class SchattenberichtTest {
 
     private companion object {
         const val ERWARTET_TEIL = "Teil/Part-Ordner gehören zum Elternordner"
+        const val ERWARTET_BEIGABE = "Beigabe-Rangfolge (eingebettet vor Beigabe)"
+        const val ERWARTET_ORDNERNAME = "Ordnername-Regel (Jahr/Reihe im Namen)"
+        const val ERWARTET_DISC = "Spurreihenfolge nach Disc/Track"
+        const val ERWARTET_KAPITEL = "Kapitel je Datei"
     }
 }
