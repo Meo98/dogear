@@ -1,5 +1,6 @@
 package app.dogear.app.anfragen
 
+import app.dogear.app.beendenUndMainZuruecksetzen
 import app.dogear.app.testApi
 import app.dogear.app.ui.Laden
 import app.dogear.shared.Anfrage
@@ -11,13 +12,15 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import app.dogear.app.suche.ANGEFORDERT_MELDUNG
+import app.dogear.shared.AnfordernAnfrage
+import io.ktor.client.engine.mock.toByteArray
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.ListSerializer
@@ -32,8 +35,14 @@ class AnfragenViewModelTest {
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
     private val dispatcher = UnconfinedTestDispatcher()
 
+    private val viewModels = mutableListOf<AnfragenViewModel>()
+
     @BeforeTest fun start() = Dispatchers.setMain(dispatcher)
-    @AfterTest fun ende() = Dispatchers.resetMain()
+
+    @AfterTest fun ende() = beendenUndMainZuruecksetzen(viewModels)
+
+    private fun neu(api: app.dogear.app.daten.ServerApi, intervall: Long = 10_000) =
+        AnfragenViewModel(api, intervall).also { viewModels += it }
 
     private fun anfrage(stand: AnfrageStand, fortschritt: Double? = null) =
         Anfrage(7, "q:1", "Dune", listOf("Herbert"), Art.BUCH, stand, fortschritt, null, null, 1,
@@ -51,7 +60,7 @@ class AnfragenViewModelTest {
             aufrufe.incrementAndGet()
             respond(liste(anfrage(AnfrageStand.WARTET)), HttpStatusCode.OK, json)
         }
-        val vm = AnfragenViewModel(api) // Standard: 10 s
+        val vm = neu(api) // Standard: 10 s
 
         vm.sichtbar(true)
         warteAuf(aufrufe, 1)
@@ -91,7 +100,7 @@ class AnfragenViewModelTest {
                 )
             } else respond(liste(anfrage(AnfrageStand.FEHLGESCHLAGEN)), HttpStatusCode.OK, json)
         }
-        val vm = AnfragenViewModel(api)
+        val vm = neu(api)
         vm.sichtbar(true)
         val a = (withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } } as Laden.Fertig).wert.single()
 
@@ -114,7 +123,7 @@ class AnfragenViewModelTest {
                 )
             } else respond(liste(anfrage(AnfrageStand.FEHLGESCHLAGEN)), HttpStatusCode.OK, json)
         }
-        val vm = AnfragenViewModel(api)
+        val vm = neu(api)
         vm.sichtbar(true)
         val a = (withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } } as Laden.Fertig).wert.single()
 
@@ -135,10 +144,66 @@ class AnfragenViewModelTest {
             if (req.method == HttpMethod.Post) posts.incrementAndGet()
             respond(liste(), HttpStatusCode.OK, json)
         }
-        val vm = AnfragenViewModel(api)
+        val vm = neu(api)
         vm.nochmals(anfrage(AnfrageStand.FEHLGESCHLAGEN).copy(nochmalsMoeglich = false))
         delay(200)
         assertEquals(0, posts.get())
+    }
+
+    /** Nach «Falsches Buch»: fehlgeschlagen, nicht wiederholbar, aber mit Quelle. */
+    private val falscheVersion = anfrage(AnfrageStand.FEHLGESCHLAGEN)
+        .copy(nochmalsMoeglich = false, meldung = "Falsche Version – bitte eine andere wählen")
+
+    @Test
+    fun `andereVersionNurBeiFehlgeschlagenerAnfrageMitQuelle`() {
+        assertEquals(true, andereVersionMoeglich(falscheVersion))
+        assertEquals(true, andereVersionMoeglich(anfrage(AnfrageStand.FEHLGESCHLAGEN)))
+        assertEquals(false, andereVersionMoeglich(falscheVersion.copy(quelleId = "")))
+        for (stand in AnfrageStand.entries - AnfrageStand.FEHLGESCHLAGEN) {
+            assertEquals(false, andereVersionMoeglich(anfrage(stand)), stand.name)
+        }
+    }
+
+    @Test
+    fun `andereVersionOeffnetAngeboteUndFordertMitGewaehltemAngebotAn`() = runBlocking {
+        val angebot = """[{"angebotId":"o2","format":"epub","groesse":1000,"quelle":"prowlarr","art":"BUCH","titel":"Dune.German.EPUB"}]"""
+        val anforderungen = java.util.concurrent.CopyOnWriteArrayList<AnfordernAnfrage>()
+        val pfade = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val api = testApi { req ->
+            pfade += "${req.method.value} ${req.url.encodedPath}"
+            when {
+                req.url.encodedPath == "/api/quelle/angebote" -> respond(angebot, HttpStatusCode.OK, json)
+                req.method == HttpMethod.Post && req.url.encodedPath == "/api/anfragen" -> {
+                    anforderungen += DogearJson.decodeFromString(AnfordernAnfrage.serializer(), String(req.body.toByteArray()))
+                    respond(DogearJson.encodeToString(Anfrage.serializer(), anfrage(AnfrageStand.WARTET)), HttpStatusCode.OK, json)
+                }
+                else -> respond(liste(falscheVersion), HttpStatusCode.OK, json)
+            }
+        }
+        val vm = neu(api)
+
+        vm.andereVersion(falscheVersion)
+        val blatt = withTimeout(5000) { vm.anforderer.blatt.first { it?.angebote is Laden.Fertig } }!!
+        assertEquals("q:1", blatt.fund.quelleId)
+        assertEquals("Dune", blatt.fund.titel)
+        assertEquals(listOf("Herbert"), blatt.fund.autoren)
+        assertEquals(Art.BUCH, blatt.art)
+        assertEquals(listOf("o2"), (blatt.angebote as Laden.Fertig).wert.map { it.angebotId })
+        assertEquals(1, pfade.count { it == "GET /api/quelle/angebote" })
+
+        // Anfordern über den bestehenden Anforderer, mit dem gewählten Angebot.
+        vm.anforderer.anfordern(blatt.fund, blatt.art, "o2")
+        withTimeout(5000) { vm.anforderer.meldung.first { it != null } }
+        assertEquals(ANGEFORDERT_MELDUNG, vm.anforderer.meldung.value)
+        assertEquals("q:1", anforderungen.single().quelleId)
+        assertEquals("o2", anforderungen.single().angebotId)
+    }
+
+    @Test
+    fun `andereVersionOhneMoeglichkeitOeffnetNichts`() {
+        val vm = neu(testApi { error("kein Aufruf erwartet") })
+        vm.andereVersion(anfrage(AnfrageStand.IN_BIBLIOTHEK))
+        assertEquals(null, vm.anforderer.blatt.value)
     }
 
     @Test

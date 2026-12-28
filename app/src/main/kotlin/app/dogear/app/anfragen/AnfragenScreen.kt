@@ -25,6 +25,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.dogear.app.suche.AngeboteBlatt
+import app.dogear.app.suche.VorhandenDialog
 import app.dogear.app.ui.FehlerAnzeige
 import app.dogear.app.ui.LadeAnzeige
 import app.dogear.app.ui.Laden
@@ -32,7 +34,10 @@ import app.dogear.shared.Anfrage
 import app.dogear.shared.AnfrageStand
 import app.dogear.shared.Art
 
-/** Abschnitt «Meine Anfragen»; aktualisiert sich alle 10 s, solange er sichtbar (RESUMED) ist. */
+/**
+ * Abschnitt «Meine Anfragen» (unter dem gleichnamigen Tab, daher ohne eigene Überschrift);
+ * aktualisiert sich alle 10 s, solange er sichtbar (RESUMED) ist.
+ */
 @Composable
 fun AnfragenScreen(vm: AnfragenViewModel, onBuch: (String) -> Unit, modifier: Modifier = Modifier) {
     LifecycleResumeEffect(vm) {
@@ -42,14 +47,21 @@ fun AnfragenScreen(vm: AnfragenViewModel, onBuch: (String) -> Unit, modifier: Mo
     val z by vm.zustand.collectAsStateWithLifecycle()
     val meldung by vm.meldung.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val anf = vm.anforderer
+    val blatt by anf.blatt.collectAsStateWithLifecycle()
+    val vorhanden by anf.schonVorhanden.collectAsStateWithLifecycle()
+    val anforderMeldung by anf.meldung.collectAsStateWithLifecycle()
     LaunchedEffect(meldung) {
         val m = meldung ?: return@LaunchedEffect
         snackbar.showSnackbar(m)
         vm.meldungGezeigt()
     }
-    Column(modifier.fillMaxSize()) {
-        // Rechts Platz für das Konto-Menü der Navigation.
-        Text("Meine Anfragen", Modifier.padding(start = 16.dp, top = 16.dp, end = 64.dp, bottom = 8.dp), style = MaterialTheme.typography.titleLarge)
+    LaunchedEffect(anforderMeldung) {
+        val m = anforderMeldung ?: return@LaunchedEffect
+        snackbar.showSnackbar(m)
+        anf.meldungGezeigt()
+    }
+    Column(modifier.fillMaxSize().padding(top = 8.dp)) {
         when (val s = z) {
             Laden.Laeuft -> LadeAnzeige()
             is Laden.Fehler -> FehlerAnzeige(s.text, vm::nochmalsLaden)
@@ -63,6 +75,8 @@ fun AnfragenScreen(vm: AnfragenViewModel, onBuch: (String) -> Unit, modifier: Mo
         }
         SnackbarHost(snackbar)
     }
+    blatt?.let { AngeboteBlatt(it, anf) }
+    vorhanden?.let { VorhandenDialog(it, onBuch, anf) }
 }
 
 @Composable
@@ -90,8 +104,14 @@ private fun AnfrageZeile(a: Anfrage, vm: AnfragenViewModel, onBuch: (String) -> 
                     else -> {}
                 }
             }
+            // Knöpfe unter dem Text: neben Titel und Chip wäre die Zeile auf dem Handy zu eng.
+            if (a.nochmalsMoeglich || andereVersionMoeglich(a)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (a.nochmalsMoeglich) TextButton(onClick = { vm.nochmals(a) }) { Text("Nochmals") }
+                    if (andereVersionMoeglich(a)) TextButton(onClick = { vm.andereVersion(a) }) { Text("Andere Version") }
+                }
+            }
         }
-        if (a.nochmalsMoeglich) TextButton(onClick = { vm.nochmals(a) }) { Text("Nochmals") }
         AssistChip(onClick = { if (oeffnen) onBuch(buchId!!) }, label = { Text(standText(a)) })
     }
 }
