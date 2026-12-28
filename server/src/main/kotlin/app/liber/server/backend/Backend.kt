@@ -28,6 +28,9 @@ class NichtVerfuegbar(meldung: String) : Exception(meldung)
 /** Angemeldet, aber für diese Funktion nicht freigegeben (403, mit [meldung] für den Nutzer). */
 class KeinZugriff(meldung: String) : Exception(meldung)
 
+/** Eingabe des Clients unbrauchbar, z. B. ein zu langer Locator (422, mit [meldung] für den Nutzer). */
+class UngueltigeEingabe(meldung: String) : Exception(meldung)
+
 /** Buch, Datei oder Spur gibt es nicht (404). */
 class NichtGefunden(meldung: String = "Nicht gefunden") : Exception(meldung)
 

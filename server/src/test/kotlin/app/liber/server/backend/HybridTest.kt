@@ -12,7 +12,11 @@ import app.liber.shared.BuchKurz
 import app.liber.shared.LiberJson
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import app.liber.server.bibliothek.Aufrufer
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.header
+import io.ktor.client.statement.readRawBytes
+import io.ktor.http.HttpHeaders
 import io.ktor.client.request.get
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -31,7 +35,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -50,6 +57,7 @@ class HybridTest {
     private val abs = FakeAbs(
         benutzer = mapOf("TOKEN-ADMIN" to ("usr_admin" to "admin"), "TOKEN-LESER" to ("usr_leser" to "leser")),
         items = mapOf("li_abs" to "Aus Audiobookshelf"),
+        ebookPfade = mapOf("li_abs" to medien.resolve("nur-abs/abs.epub").toString()),
     )
     private val istAdmin: suspend (String) -> Boolean = { it == "TOKEN-ADMIN" }
     private val dienst: NativeDienst
@@ -57,6 +65,7 @@ class HybridTest {
 
     init {
         TestMedien.epub(buecher.resolve("Leuchtfeuer.epub"), titel = "Das Leuchtfeuer")
+        TestMedien.epub(Files.createDirectories(medien.resolve("nur-abs")).resolve("abs.epub"), titel = "Aus Audiobookshelf")
         dienst = NativeDienst(BibliothekDb(anfrageDb), einst, scope, istAdmin)
         runBlocking { dienst.scanner.vollscan() }
         backend = hybridBauen(backendBauen(einst, abs.client, dienst) { NativFortschritte(abs.client, it.db) }, abs.client, einst, istAdmin)
@@ -128,6 +137,64 @@ class HybridTest {
         assertEquals(listOf("Das Leuchtfeuer"), titel(weiter.bodyAsText()))
         assertEquals(listOf(0.6), LiberJson.decodeFromString(ListSerializer(BuchKurz.serializer()), weiter.bodyAsText()).map { it.fortschritt })
         assertEquals(listOf("Aus Audiobookshelf"), titel(client.get("/api/weiter") { bearerAuth("TOKEN-LESER") }.bodyAsText()))
+    }
+
+    @Test
+    fun leserBekommtDateiSpurUndCoverUeberAbs() = mitServer {
+        val datei = client.get("/api/buch/li_abs/datei") {
+            bearerAuth("TOKEN-LESER")
+            header(HttpHeaders.Range, "bytes=0-9")
+        }
+        assertEquals(HttpStatusCode.PartialContent, datei.status)
+        assertEquals("bytes 0-9/100", datei.headers[HttpHeaders.ContentRange])
+        assertContentEquals(abs.inhalt.copyOfRange(0, 10), datei.readRawBytes())
+        assertEquals("attachment", datei.headers[HttpHeaders.ContentDisposition])
+        val spur = client.get("/api/buch/li_abs/spur/0") { bearerAuth("TOKEN-LESER") }
+        assertEquals(HttpStatusCode.OK, spur.status)
+        assertEquals("audio/mpeg", spur.contentType()?.withoutParameters()?.toString())
+        assertContentEquals(abs.inhalt, spur.readRawBytes())
+        val cover = client.get("/api/buch/li_abs/cover") { bearerAuth("TOKEN-LESER") }
+        assertEquals(HttpStatusCode.OK, cover.status)
+        assertEquals("image/png", cover.contentType()?.withoutParameters()?.toString())
+        // Alles mit dem Token des Lesers.
+        for (endung in listOf("/ebook", "/file/77", "/cover")) {
+            assertTrue(abs.anfragen.any { it.first == "TOKEN-LESER" && it.second == "GET /api/items/li_abs$endung" }, endung)
+        }
+        // Dasselbe Buch gibt es für den Admin in der eigenen Bibliothek nicht.
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/buch/li_abs/datei") { bearerAuth("TOKEN-ADMIN") }.status)
+    }
+
+    @Test
+    fun pubUndComicPfadJeAufrufer() = runBlocking {
+        // `/pub` und `/comic` holen den Pfad über `dateipfad`: der Leser bekommt den geprüften ABS-Pfad.
+        val leser = Aufrufer("TOKEN-LESER", backend.konten::ich)
+        assertEquals(medien.resolve("nur-abs/abs.epub").toRealPath(), backend.bibliothek.dateipfad(leser, "li_abs"))
+        val admin = Aufrufer("TOKEN-ADMIN", backend.konten::ich)
+        val eigeneId = dienst.db.zeilen().single().buch.id
+        assertEquals(buecher.resolve("Leuchtfeuer.epub").toRealPath(), backend.bibliothek.dateipfad(admin, eigeneId))
+        assertFailsWith<NichtGefunden> { backend.bibliothek.dateipfad(admin, "li_abs") }
+        Unit
+    }
+
+    @Test
+    fun scanAnstossenJeAufrufer() = runBlocking {
+        // Der Leser stösst den ABS-Scan mit seinem Token an (ABS prüft das Recht selbst), nie den eigenen Scanner.
+        backend.bibliothek.scanAnstossen(Aufrufer("TOKEN-LESER", backend.konten::ich))
+        assertTrue(abs.anfragen.any { it.first == "TOKEN-LESER" && it.second == "POST /api/libraries/lib/scan" })
+        backend.bibliothek.scanAnstossen(Aufrufer("TOKEN-ADMIN", backend.konten::ich))
+        assertTrue(abs.anfragen.none { it.first == "TOKEN-ADMIN" && it.second.endsWith("/scan") }, "Admin: eigener Scanner")
+    }
+
+    @Test
+    fun zuLangerLocatorLokal422() = mitServer {
+        val lokal = dienst.db.zeilen().single().buch.id
+        val r = client.put("/api/buch/$lokal/fortschritt") {
+            bearerAuth("TOKEN-ADMIN")
+            contentType(ContentType.Application.Json)
+            setBody("""{"anteil":0.6,"locator":"${"x".repeat(5000)}"}""")
+        }
+        assertEquals(HttpStatusCode.UnprocessableEntity, r.status, r.bodyAsText())
+        assertNull(dienst.db.lokalerFortschritt("usr_admin", lokal))
     }
 
     @Test

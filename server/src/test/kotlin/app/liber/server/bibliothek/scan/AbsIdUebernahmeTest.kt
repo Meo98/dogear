@@ -76,6 +76,29 @@ class AbsIdUebernahmeTest {
     }
 
     @Test
+    fun berichtZaehltUebernommene() = runBlocking {
+        epub("Eins.epub")
+        epub("Zwei.epub")
+        items = listOf(AbsItemPfad("li_eins", buecherPfad.resolve("Eins.epub").toString()))
+        val b = scanner().vollscan()
+        assertEquals(2, b.neu)
+        assertEquals(1, b.uebernommen)
+        // Ohne Quelle: nichts übernommen.
+        epub("Drei.epub")
+        assertEquals(0, scanner(null).vollscan().uebernommen)
+    }
+
+    @Test
+    fun absPfadUeberSymlinkWirdAufgeloest() = runBlocking {
+        epub("Echt.epub")
+        // ABS kennt die Bibliothek unter einem anderen Namen (Symlink auf denselben Ordner).
+        val link = Files.createSymbolicLink(ordner.resolve("abs-sicht"), buecherPfad)
+        items = listOf(AbsItemPfad("li_echt", link.resolve("Echt.epub").toString()))
+        scanner().vollscan()
+        assertEquals("li_echt", id("Echt.epub"))
+    }
+
+    @Test
     fun unicodeFormIstEgal() = runBlocking {
         val nfc = Normalizer.normalize("Kühlschrank.epub", Normalizer.Form.NFC)
         epub(nfc)

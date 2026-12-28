@@ -9,11 +9,18 @@ import app.liber.server.bibliothek.scan.Watcher
 import app.liber.server.bibliothek.scan.Zeitplan
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.ZoneId
+
+/** Grund, aus dem ohne Admin-Token kein Scan läuft (Review 19b, I1); auch die 503-Meldung beim Anstossen. */
+internal const val ERSTSCAN_BRAUCHT_TOKEN = "Erstscan braucht ABS_ADMIN_TOKEN_FILE"
 
 /**
  * Die eigene Bibliothek, zusammengebaut aus den [Einstellungen]: Wurzeln (`buecherDir`, `hoerbuecherDir`),
@@ -25,15 +32,18 @@ import java.time.ZoneId
  * im Web (`pubPfad`) liefert nur Dateien unter `MEDIEN_DIR` aus.
  *
  * [istAdmin] entscheidet, wer die eigene Bibliothek sehen darf (E18/E19). [absIds] liefert dem Scanner die
- * ABS-Items für die ID-Übernahme (E19, nur lesend); null = immer neue IDs. [ffprobe] nur für Tests.
+ * ABS-Items für die ID-Übernahme (E19, nur lesend); null = immer neue IDs. Ist [scanGesperrt] gesetzt (Grund),
+ * läuft kein Scan: Scanner und Anstossen lehnen ab (503), Watcher und Zeitplan starten nicht; Lesen geht weiter.
+ * [ffprobe] nur für Tests. [stoppen] bricht auch [scope] ab.
  */
 class NativeDienst(
     val db: BibliothekDb,
     private val einst: Einstellungen,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     istAdmin: suspend (token: String) -> Boolean,
     ffprobe: String = Werkzeuge.ffprobe,
     absIds: AbsIdQuelle? = null,
+    private val scanGesperrt: String? = null,
 ) {
     private val log = LoggerFactory.getLogger(NativeDienst::class.java)
 
@@ -48,7 +58,7 @@ class NativeDienst(
 
     val cover: CoverAblage = CoverAblage(einst.stateDir, einst.cacheDir)
 
-    val scanner: Scanner = Scanner(db, wurzeln, extraktion, cover, absIds = absIds)
+    val scanner: Scanner = Scanner(db, wurzeln, extraktion, cover, absIds = absIds, gesperrt = scanGesperrt)
 
     val bibliothek: NativeBibliothek = NativeBibliothek(db, wurzeln, cover, scanner, istAdmin)
 
@@ -62,17 +72,28 @@ class NativeDienst(
     /** Startet Watcher und Zeitplan (der Zeitplan scannt kurz nach dem Start einmal ganz). */
     @Synchronized
     fun starten() {
+        if (scanGesperrt != null) {
+            log.error("Eigene Bibliothek ohne Scan (kein Watcher, kein Zeitplan): {}", scanGesperrt)
+            return
+        }
         watcher.starten()
         plan = zeitplan.starten()
         log.info("Eigene Bibliothek: {} Wurzel(n), Vollscan täglich um {}", wurzeln.size, einst.scanZeit)
     }
 
-    /** Beendet Watcher und Zeitplan; blockiert bis je 10 s, darum nicht aus einer Coroutine aufrufen. Idempotent. */
+    /**
+     * Beendet Watcher und Zeitplan (wartet je bis 10 s auf ihr Ende) und bricht [scope] ab; blockiert, darum nicht
+     * aus einer Coroutine aufrufen. Idempotent.
+     */
     @Synchronized
     fun stoppen() {
         watcher.stoppen()
-        plan?.cancel()
+        plan?.let { job ->
+            val fertig = runBlocking { withTimeoutOrNull(10_000) { job.cancelAndJoin() } }
+            if (fertig == null) log.warn("Zeitplan endete nicht innert 10 s")
+        }
         plan = null
+        scope.cancel()
     }
 
     /** Die vorhandenen Wurzeln (Pfad, Art); fehlende werden geloggt, unzulässige brechen ab. */
@@ -83,7 +104,8 @@ class NativeDienst(
             throw IllegalStateException("MEDIEN_DIR ${einst.medienDir} ist nicht lesbar: ${e.message}", e)
         }
         val vorhanden = listOf(einst.buecherDir to WurzelArt.BUECHER, einst.hoerbuecherDir to WurzelArt.HOERBUECHER)
-            .mapNotNull { (pfad, art) ->
+            .mapNotNull { (roh, art) ->
+                val pfad = roh.toAbsolutePath().normalize()
                 if (!Files.isDirectory(pfad)) {
                     log.warn("Wurzel {} ({}) fehlt: ausgelassen", pfad, art.name.lowercase())
                     return@mapNotNull null

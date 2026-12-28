@@ -469,6 +469,17 @@ class BibliothekDb(private val db: AnfrageDb) {
         Unit
     }
 
+    /**
+     * Liest den lokalen Stand von [benutzer] für [buchId], bildet mit [neu] den nächsten und schreibt ihn, alles unter
+     * einer Sperre: Gleichzeitiges Setzen verliert nichts (z. B. «fertig»). Wirft [neu], wird nichts geschrieben.
+     */
+    fun lokalAendern(benutzer: String, buchId: String, neu: (Lesestand?) -> Lesestand): Lesestand = synchronized(db) {
+        val l = neu(lokalerFortschritt(benutzer, buchId))
+        require(l.buchId == buchId) { "Lesestand für ein anderes Buch" }
+        lokalSetzen(benutzer, l)
+        l
+    }
+
     private fun ResultSet.lesestand(): Lesestand = Lesestand(
         buchId = getString("buch"),
         anteil = getDouble("anteil"),

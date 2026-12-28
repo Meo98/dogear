@@ -13,6 +13,7 @@ import app.liber.server.backend.hybridBauen
 import app.liber.server.backend.Fortschritte
 import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.BibliothekDb
+import app.liber.server.bibliothek.ERSTSCAN_BRAUCHT_TOKEN
 import app.liber.server.bibliothek.NativeDienst
 import app.liber.server.lesen.PubProxy
 import app.liber.server.lesen.ReadiumDienst
@@ -38,11 +39,13 @@ import io.ktor.server.netty.Netty
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
 import kotlin.concurrent.thread
 
 fun main() {
@@ -58,17 +61,12 @@ fun main() {
     if (einst.verwaltungNurLesen) log.info("VERWALTUNG_NUR_LESEN=1: Verwaltung nur lesend (Prüfmodus)")
     val anfragen = anfragenDbPfad(einst.stateDir)?.let { anfragenOeffnen(it) }
     // Admin-Token nur aus Datei (nie aus dem Repo); fehlt sie, bleibt es beim ABS-Ordner-Watcher.
-    val adminToken = einst.absAdminTokenDatei?.let { datei ->
-        runCatching { Files.readString(datei).trim().takeIf { it.isNotEmpty() } }
-            .onFailure { log.warn("ABS_ADMIN_TOKEN_FILE nicht lesbar: {}", it.message) }
-            .getOrNull()
-    }
-    // Der Scanner übernimmt die ABS-Item-IDs (E19): nur lesend, mit dem Admin-Token; ohne Token neue IDs.
+    val adminToken = einst.absAdminTokenDatei?.let { adminTokenLesen(it) }
+    // Der Scanner übernimmt die ABS-Item-IDs (E19): nur lesend, mit dem Admin-Token. Ohne Token läuft kein Scan.
     val absIds: AbsIdQuelle? = adminToken?.let { AbsItemQuelle(abs, it) }
     val istAdmin: suspend (String) -> Boolean = { token -> rechte.von(token).admin }
     // Eigene Bibliothek nur unter `nativ` oder im Schatten (LIBER_SCHATTEN=1), und nur mit liber.db.
     val nativ = nativOeffnen(einst, anfragen, istAdmin, absIds)
-    if (nativ != null && absIds == null) log.warn("Ohne ABS_ADMIN_TOKEN_FILE keine Übernahme der ABS-IDs: neue Bücher bekommen neue IDs")
     // Bibliothek, Fortschritt und Anmeldung der Routen: die eigene Bibliothek (Vorgabe) oder Audiobookshelf (`abs`).
     // Unter `nativ` als Hybrid (E19): ABS-Admins lesen aus der eigenen Bibliothek, Fortschritt über ABS (lokal
     // für Bücher ohne ABS-Gegenstück); alle anderen Konten bekommen je Anfrage den ABS-Weg.
@@ -155,10 +153,15 @@ internal fun nativOeffnen(
         return null
     }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Ohne Admin-Token keine ID-Übernahme: dann kein Scan, damit `buch` nicht mit eigenen IDs gefüllt wird
+    // (Review 19b, I1; auch im Schatten, denn dieselbe liber.db dient später unter `nativ`).
+    val gesperrt = if (absIds == null) ERSTSCAN_BRAUCHT_TOKEN else null
+    if (gesperrt != null) log.error("ABS_ADMIN_TOKEN_FILE fehlt oder ist unlesbar: eigene Bibliothek ohne Scan, nur Lesen")
     return try {
-        NativeDienst(BibliothekDb(anfragen), einst, scope, istAdmin, absIds = absIds)
-    } catch (e: IllegalStateException) {
-        log.error("Eigene Bibliothek nicht nutzbar: {}", e.message)
+        NativeDienst(BibliothekDb(anfragen), einst, scope, istAdmin, absIds = absIds, scanGesperrt = gesperrt)
+    } catch (e: Exception) {
+        log.error("Eigene Bibliothek nicht nutzbar: {}", e.toString())
+        scope.cancel()
         if (einst.backend == BackendArt.NATIV) throw e
         null
     }
@@ -180,6 +183,33 @@ internal fun backendBauen(
     BackendArt.NATIV -> {
         val dienst = nativ ?: throw IllegalStateException("LIBER_BACKEND=nativ braucht liber.db")
         Backend(BackendArt.NATIV, AbsKonten(abs), dienst.bibliothek, fortschritte(dienst))
+    }
+}
+
+/** Höchstens so gross darf `ABS_ADMIN_TOKEN_FILE` sein. */
+internal const val MAX_TOKEN_BYTES = 4096L
+
+/**
+ * Liest das Admin-Token aus [datei]: getrimmt, höchstens [MAX_TOKEN_BYTES]; leer, zu gross oder unlesbar = null
+ * (mit Warnung). Ist die Datei für Gruppe oder alle lesbar, warnt es (das Token bleibt gültig).
+ */
+internal fun adminTokenLesen(datei: Path): String? {
+    val log = LoggerFactory.getLogger("app.liber.server.Main")
+    return try {
+        val groesse = Files.size(datei)
+        if (groesse > MAX_TOKEN_BYTES) {
+            log.warn("ABS_ADMIN_TOKEN_FILE ist {} Bytes gross (höchstens {}): ignoriert", groesse, MAX_TOKEN_BYTES)
+            return null
+        }
+        val rechte = runCatching { Files.getPosixFilePermissions(datei) }.getOrNull().orEmpty()
+        if (rechte.any { it == PosixFilePermission.GROUP_READ || it == PosixFilePermission.OTHERS_READ }) {
+            log.warn("ABS_ADMIN_TOKEN_FILE ist für Gruppe oder alle lesbar: chmod 600 setzen")
+        }
+        Files.readString(datei).trim().takeIf { it.isNotEmpty() }
+            ?: null.also { log.warn("ABS_ADMIN_TOKEN_FILE ist leer") }
+    } catch (e: Exception) {
+        log.warn("ABS_ADMIN_TOKEN_FILE nicht lesbar: {}", e.message)
+        null
     }
 }
 

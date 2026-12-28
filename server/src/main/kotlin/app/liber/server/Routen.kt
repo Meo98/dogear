@@ -8,6 +8,7 @@ import app.liber.server.backend.Backend
 import app.liber.server.backend.KeinZugriff
 import app.liber.server.backend.Konten
 import app.liber.server.backend.NichtGefunden
+import app.liber.server.backend.UngueltigeEingabe
 import app.liber.server.backend.NichtVerfuegbar
 import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.Buch
@@ -183,6 +184,9 @@ fun Application.liber(
         }
         exception<KeinZugriff> { call, e ->
             call.respond(HttpStatusCode.Forbidden, Fehler(e.message ?: KEINE_BERECHTIGUNG))
+        }
+        exception<UngueltigeEingabe> { call, e ->
+            call.respond(HttpStatusCode.UnprocessableEntity, Fehler(e.message.orEmpty()))
         }
         exception<NichtVerfuegbar> { call, e ->
             call.respond(HttpStatusCode.ServiceUnavailable, Fehler(e.message.orEmpty()))

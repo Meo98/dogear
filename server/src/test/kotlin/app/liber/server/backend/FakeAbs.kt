@@ -32,6 +32,8 @@ class FakeAbs(
     private val benutzer: Map<String, Pair<String, String>>,
     /** Item-ID → Titel. */
     private val items: Map<String, String>,
+    /** Item-ID → absoluter Pfad der E-Book-Datei (`media.ebookFile.metadata.path`). */
+    private val ebookPfade: Map<String, String> = emptyMap(),
 ) {
     /** (Benutzer-ID, Item-ID) → Fortschritt als ABS-JSON. */
     val fortschritt = ConcurrentHashMap<Pair<String, String>, JsonObject>()
@@ -43,8 +45,15 @@ class FakeAbs(
 
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
 
-    private fun item(id: String) =
-        """{"id":"$id","addedAt":1,"media":{"metadata":{"title":"${items.getValue(id)}","authorName":"ABS Autor"},"ebookFormat":"epub"}}"""
+    private fun item(id: String): String {
+        val datei = ebookPfade[id]?.let { ""","ebookFile":{"metadata":{"path":"$it"}}""" }.orEmpty()
+        val spur = """"tracks":[{"index":1,"duration":3.0,"title":"01.mp3","contentUrl":"/api/items/$id/file/77","mimeType":"audio/mpeg"}]"""
+        return """{"id":"$id","addedAt":1,"media":{"metadata":{"title":"${items.getValue(id)}","authorName":"ABS Autor"},""" +
+            """"ebookFormat":"epub"$datei,$spur}}"""
+    }
+
+    /** Bytes, die ABS für Datei, Spur und Cover streamt. */
+    val inhalt = ByteArray(100) { it.toByte() }
 
     val client = AbsClient(
         "http://abs.test",
@@ -70,6 +79,23 @@ class FakeAbs(
                             .entries.sortedByDescending { it.value["lastUpdate"]!!.jsonPrimitive.content.toLong() }
                             .map { it.key.second }
                         respond("""{"libraryItems":[${offen.joinToString(",") { item(it) }}]}""", HttpStatusCode.OK, json)
+                    }
+                    pfad == "/api/libraries/lib/scan" && req.method == HttpMethod.Post -> respond("", HttpStatusCode.OK)
+                    pfad.matches(Regex("/api/items/[^/]+/(ebook|cover|file/77)")) && pfad.split('/')[3] in items -> {
+                        val typ = when {
+                            pfad.endsWith("/ebook") -> "application/epub+zip"
+                            pfad.endsWith("/cover") -> "image/png"
+                            else -> "audio/mpeg"
+                        }
+                        val range = req.headers[HttpHeaders.Range]
+                        if (range == "bytes=0-9") {
+                            respond(
+                                inhalt.copyOfRange(0, 10), HttpStatusCode.PartialContent,
+                                headersOf(HttpHeaders.ContentType to listOf(typ), HttpHeaders.ContentRange to listOf("bytes 0-9/100")),
+                            )
+                        } else {
+                            respond(inhalt, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, typ))
+                        }
                     }
                     pfad.startsWith("/api/items/") && pfad.removePrefix("/api/items/") in items ->
                         respond(item(pfad.removePrefix("/api/items/")), HttpStatusCode.OK, json)

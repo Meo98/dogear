@@ -85,22 +85,34 @@ class NativFortschritte(
             }
             // ABS kennt das Buch nicht: lokal, aber nur für Bücher der eigenen Bibliothek.
             if (io { db.zeile(id) } == null) throw NichtGefunden()
-            log.info("Buch {} ohne ABS-Gegenstück: Fortschritt lokal", id)
+            log.warn("Buch {} ohne ABS-Gegenstück: Fortschritt von {} ab jetzt lokal", id, ich.id)
         }
-        io { db.lokalSetzen(ich.id, lokalNeu(alt, id, f, uhr())) }
+        val jetzt = uhr()
+        io { db.lokalAendern(ich.id, id) { aktuell -> lokalNeu(aktuell, id, f, jetzt) } }
     }
 
     private fun Lesestand.zuFortschritt() =
         Fortschritt(buchId = buchId, anteil = anteil, locator = locator, fertig = fertig, aktualisiert = aktualisiert, sekunden = sekunden)
 }
 
+/** Höchstens so viele Bytes (UTF-8) speichert der lokale Fortschritt als Locator; mehr ist 422. */
+internal const val MAX_LOCATOR_BYTES = 4096
+
+/** Höchstens so viele Sekunden (rund 115 Tage) als Hörposition. */
+internal const val MAX_SEKUNDEN = 1e7
+
 /**
  * Der neue lokale Stand nach [f], so wie ABS ihn bilden würde: «Von vorn» setzt alles auf null bzw. 0
  * zurück; ein Hörbuch-Stand ([FortschrittSetzen.sekunden]) ändert Position und Anteil (Sekunden/Dauer),
- * ein E-Book-Stand Anteil und Locator. Fertig wird nur gesetzt, nie durch ein normales Setzen gelöscht.
+ * ein E-Book-Stand Anteil und Locator. Fertig wird nur gesetzt, nie durch ein normales Setzen gelöscht;
+ * `fertig = true` setzt den Anteil auf 1. Sekunden höchstens [MAX_SEKUNDEN]; ein Locator über
+ * [MAX_LOCATOR_BYTES] wirft [UngueltigeEingabe] (422).
  */
 internal fun lokalNeu(alt: Lesestand?, id: String, f: FortschrittSetzen, jetzt: Long): Lesestand {
-    fun anteil(x: Double) = if (x.isFinite()) x.coerceIn(0.0, 1.0) else 0.0
+    if ((f.locator?.toByteArray(Charsets.UTF_8)?.size ?: 0) > MAX_LOCATOR_BYTES) {
+        throw UngueltigeEingabe("Locator zu lang (höchstens $MAX_LOCATOR_BYTES Bytes)")
+    }
+    fun anteil(x: Double) = if (f.fertig == true) 1.0 else if (x.isFinite()) x.coerceIn(0.0, 1.0) else 0.0
     if (f.vonVorn) {
         val sekunden = if (f.sekunden != null || alt?.sekunden != null) 0.0 else null
         return Lesestand(id, 0.0, null, fertig = false, fertigAm = null, sekunden = sekunden, aktualisiert = jetzt)
@@ -111,7 +123,8 @@ internal fun lokalNeu(alt: Lesestand?, id: String, f: FortschrittSetzen, jetzt: 
     return if (sekunden != null) {
         val dauer = f.dauer
         val roh = if (dauer != null && dauer > 0) sekunden / dauer else f.anteil
-        Lesestand(id, anteil(roh), alt?.locator, fertig, fertigAm, sekunden.takeIf { it.isFinite() }?.coerceAtLeast(0.0), jetzt)
+        val pos = if (sekunden.isFinite()) sekunden.coerceIn(0.0, MAX_SEKUNDEN) else 0.0
+        Lesestand(id, anteil(roh), alt?.locator, fertig, fertigAm, pos, jetzt)
     } else {
         Lesestand(id, anteil(f.anteil), f.locator, fertig, fertigAm, alt?.sekunden, jetzt)
     }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import java.nio.file.Path
@@ -147,5 +148,22 @@ class NativeDienstTest {
         assertSame(d.bibliothek, nativ.bibliothek)
         // Unter abs bleibt alles bei Audiobookshelf, der eingesetzte Fortschritt zählt dort nicht.
         assertEquals(BackendArt.ABS, backendBauen(einst(backend = BackendArt.ABS), abs, d) { eigene }.art)
+    }
+
+    @Test
+    fun stoppenBeendetPlanUndScope() {
+        Files.createDirectories(medien.resolve("buecher"))
+        val d = dienst()
+        d.starten()
+        d.stoppen()
+        assertFalse(scope.isActive, "stoppen bricht den Scope ab")
+        d.stoppen()
+    }
+
+    @Test
+    fun wurzelNormalisiertGespeichert() {
+        Files.createDirectories(medien.resolve("buecher"))
+        val d = dienst(einst(buecher = medien.resolve("x/../buecher/.")))
+        assertEquals(medien.resolve("buecher").toAbsolutePath().normalize(), d.wurzeln.single().pfad)
     }
 }

@@ -108,8 +108,9 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `ABS_WEB_URL` | empty | Address of the Audiobookshelf web interface (e.g. `https://<server>:8922/audiobookshelf`, https only, http only for localhost); unset = no "Open in Audiobookshelf" button |
 | `VERWALTUNG_NUR_LESEN` | unset | `1` = test mode: every management action that changes something, plus deleting a book and "Wrong book", answers 503 before Audiobookshelf is called. Reading progress is still saved |
 | `LIBER_ORIGIN` | empty | Extra allowed `Origin` values for the web interface (comma-separated, e.g. `https://<server>:8924`), only needed if a proxy rewrites the `Host` header |
-| `LIBER_BACKEND` | `nativ` | Where library and progress come from: `nativ` = Liber's own library (scanned from `BUECHER_DIR`/`HOERBUECHER_DIR`; needs `liber.db`; for now a trial mode: login via Audiobookshelf, admins only, no progress, no management), `abs` = everything via Audiobookshelf as up to 0.8.0. Empty or unknown values mean `nativ` (logged). Set `abs` explicitly to keep the old behaviour |
+| `LIBER_BACKEND` | `nativ` | Where library and progress come from: `nativ` = Liber's own library (scanned from `BUECHER_DIR`/`HOERBUECHER_DIR`; needs `liber.db`; hybrid until Audiobookshelf is retired: login and reading progress stay in Audiobookshelf, Audiobookshelf admins read from the own library, all other accounts are served from Audiobookshelf per request; no management), `abs` = everything via Audiobookshelf as up to 0.8.0. Empty or unknown values mean `nativ` (logged). Set `abs` explicitly to keep the old behaviour |
 | `LIBER_SCHATTEN` | unset | `1` = with `LIBER_BACKEND=abs`, the own library still scans in the background (fills `liber.db`) without serving requests |
+| `ABS_ADMIN_TOKEN_FILE` | unset | File with an Audiobookshelf admin token (at most 4 KB, `chmod 600`; never in the repo). Used read-only: the scanner of the own library adopts the Audiobookshelf item ID when exactly one item has the same absolute path, so reading progress in Audiobookshelf keeps working. Without it the own library does **not scan** (`nativ` and `LIBER_SCHATTEN=1`): "Erstscan braucht ABS_ADMIN_TOKEN_FILE"; reading what is already in `liber.db` keeps working |
 | `BUECHER_DIR` | `$MEDIEN_DIR/buecher` | E-book folder of the own library; must lie inside `MEDIEN_DIR` |
 | `HOERBUECHER_DIR` | `$MEDIEN_DIR/hoerbuecher` | Audiobook folder of the own library; must lie inside `MEDIEN_DIR` and not inside `BUECHER_DIR` |
 | `LIBER_SCAN_ZEIT` | `03:30` | Local time (`HH:mm`) of the nightly full scan of the own library; invalid values fall back to `03:30` (logged) |
@@ -149,7 +150,7 @@ in {
     wantedBy = [ "multi-user.target" ];
     after = [ "network.target" "audiobookshelf.service" ];
     environment = {
-      LIBER_BACKEND = "abs"; # own library: "nativ" (trial mode)
+      LIBER_BACKEND = "abs"; # own library: "nativ" (hybrid, needs ABS_ADMIN_TOKEN_FILE)
       LIBER_PORT = "8095";
       ABS_URL = "http://127.0.0.1:${toString config.services.audiobookshelf.port}";
       MEDIEN_DIR = books;

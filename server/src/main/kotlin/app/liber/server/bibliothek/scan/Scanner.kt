@@ -2,6 +2,7 @@ package app.liber.server.bibliothek.scan
 
 import app.liber.server.backend.AbsIdIndex
 import app.liber.server.backend.AbsIdQuelle
+import app.liber.server.backend.NichtVerfuegbar
 import app.liber.server.backend.absIdIndexLaden
 import app.liber.server.bibliothek.BibliothekDb
 import app.liber.server.bibliothek.Buch
@@ -58,6 +59,8 @@ data class ScanBericht(
     val fehlt: Int = 0,
     val ungueltig: Int = 0,
     val uebersprungen: List<String> = emptyList(),
+    /** Neue Bücher, die eine ABS-Item-ID übernommen haben (E19); zählt zu [neu]. */
+    val uebernommen: Int = 0,
 )
 
 /** So viele Bücher schreibt der Scanner je Transaktion (E9). */
@@ -102,7 +105,8 @@ private object Feld {
  *
  * Ein neues Buch übernimmt die ABS-Item-ID aus [absIds], wenn genau ein ABS-Item denselben absoluten
  * Pfad hat und die ID in `liber.db` noch frei ist (E19); sonst bekommt es eine neue. Wiedererkannte
- * Bücher behalten immer ihre ID.
+ * Bücher behalten immer ihre ID. Ist [gesperrt] gesetzt (Grund, z. B. kein Admin-Token für die
+ * ID-Übernahme), läuft kein Scan: jeder Lauf und [anstossen] werfen [NichtVerfuegbar] mit diesem Grund.
  */
 class Scanner(
     private val db: BibliothekDb,
@@ -113,6 +117,7 @@ class Scanner(
     private val parallel: Int = 4,
     private val ausgelastetGrenzeMs: Long = 60_000,
     private val absIds: AbsIdQuelle? = null,
+    private val gesperrt: String? = null,
 ) {
     init {
         require(parallel >= 1) { "parallel muss mindestens 1 sein" }
@@ -136,6 +141,7 @@ class Scanner(
      * laufender Scan zählt nicht als wartend, danach folgt also höchstens noch einer.
      */
     fun anstossen(scope: CoroutineScope): Job = synchronized(wartend) {
+        pruefeFrei()
         wartend.get()?.takeIf { it.isActive }?.let { return it }
         lateinit var job: Job
         job = scope.launch(start = CoroutineStart.LAZY) {
@@ -213,7 +219,20 @@ class Scanner(
         laufen(jetzt, zeilen, listOf(Gelistet(wurzel, lauf.kandidaten, lauf.vollstaendig, imTeilbaum)), unsicher)
     }
 
-    private suspend fun exklusiv(block: suspend () -> ScanBericht): ScanBericht = sperre.withLock {
+    /** Wirft [NichtVerfuegbar], wenn Scans gesperrt sind ([gesperrt]). */
+    private fun pruefeFrei() {
+        gesperrt?.let { grund ->
+            log.error("Scan abgelehnt: {}", grund)
+            throw NichtVerfuegbar(grund)
+        }
+    }
+
+    private suspend fun exklusiv(block: suspend () -> ScanBericht): ScanBericht {
+        pruefeFrei()
+        return exklusivFrei(block)
+    }
+
+    private suspend fun exklusivFrei(block: suspend () -> ScanBericht): ScanBericht = sperre.withLock {
         laeuftIntern.value = true
         try {
             withContext(Dispatchers.IO) { block() }
@@ -305,7 +324,8 @@ class Scanner(
         }
 
         // ABS-IDs nur holen, wenn es neue Bücher gibt (E19); ohne ABS ein leerer Index.
-        val neueIds = NeueIds(if (arbeiten.any { it.alt == null }) absIdIndexLaden(absIds) else AbsIdIndex.LEER)
+        val index = if (arbeiten.any { it.alt == null }) absIdIndexLaden(absIds) else AbsIdIndex.LEER
+        val neueIds = NeueIds(index)
 
         var bericht = ScanBericht()
         for (stapel in arbeiten.chunked(STAPEL)) {
@@ -333,7 +353,15 @@ class Scanner(
         }
         db.fehltSetzen(fehlend, jetzt)
         gelistet.filter { !it.vollstaendig }.forEach { log.warn("Lauf in {} unvollständig; nichts als fehlend markiert", it.wurzel.pfad) }
-        return bericht.copy(fehlt = fehlend.size)
+        val uebernommen = neueIds.uebernommen()
+        if (bericht.neu > 0) {
+            if (index.groesse > 0 && uebernommen == 0) {
+                log.warn("0 von {} neuen Büchern haben eine ABS-ID übernommen, obwohl ABS {} Pfade meldet: Pfade prüfen", bericht.neu, index.groesse)
+            } else {
+                log.info("{} von {} neuen Büchern haben eine ABS-ID übernommen", uebernommen, bericht.neu)
+            }
+        }
+        return bericht.copy(fehlt = fehlend.size, uebernommen = uebernommen)
     }
 
     /**
@@ -386,6 +414,9 @@ class Scanner(
      */
     private inner class NeueIds(private val index: AbsIdIndex) {
         private val vergeben = ConcurrentHashMap.newKeySet<String>()
+
+        /** Übernommene ABS-IDs, die auch geschrieben wurden. */
+        fun uebernommen(): Int = vergeben.count { db.zeile(it) != null }
 
         fun fuer(k: Kandidat): String {
             val pfade = listOfNotNull(

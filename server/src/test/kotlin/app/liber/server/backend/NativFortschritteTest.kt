@@ -13,6 +13,8 @@ import app.liber.server.bibliothek.lesen.Extraktion
 import app.liber.server.bibliothek.scan.Scanner
 import app.liber.shared.FortschrittSetzen
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Files
@@ -137,6 +139,31 @@ class NativFortschritteTest {
         assertEquals(401, assertFailsWith<AbsFehler> { fortschritte.von(weg, lokalId) }.status)
         assertEquals(401, assertFailsWith<AbsFehler> { fortschritte.anteilFuerDetail(weg, lokalId) }.status)
         assertEquals(401, assertFailsWith<AbsFehler> { fortschritte.setzen(weg, lokalId, FortschrittSetzen(0.1, null)) }.status)
+    }
+
+    @Test
+    fun lokalNeuFertigUndGrenzen() {
+        // Fertig heisst Anteil 1, wie ABS (progress 1 bei isFinished).
+        assertEquals(1.0, lokalNeu(null, "b", FortschrittSetzen(anteil = 0.4, locator = null, fertig = true), 1).anteil)
+        // Sekunden höchstens 1e7, Locator höchstens 4 KB (sonst 422).
+        assertEquals(1e7, lokalNeu(null, "b", FortschrittSetzen(anteil = 0.1, locator = null, sekunden = 5e9, dauer = 0.0), 1).sekunden)
+        assertEquals(4096, lokalNeu(null, "b", FortschrittSetzen(anteil = 0.1, locator = "x".repeat(4096)), 1).locator?.length)
+        assertFailsWith<UngueltigeEingabe> { lokalNeu(null, "b", FortschrittSetzen(anteil = 0.1, locator = "x".repeat(4097)), 1) }
+        // Mehrbyte-Zeichen zählen als Bytes.
+        assertFailsWith<UngueltigeEingabe> { lokalNeu(null, "b", FortschrittSetzen(anteil = 0.1, locator = "ü".repeat(2049)), 1) }
+    }
+
+    @Test
+    fun gleichzeitigesSetzenVerliertNichts() = runBlocking {
+        fortschritte.setzen(ada, lokalId, FortschrittSetzen(anteil = 0.1, locator = "A"))
+        // Fertig und eine spätere Position gleichzeitig: Fertig darf nicht verloren gehen.
+        val jobs = (1..20).map { i ->
+            async(Dispatchers.IO) {
+                fortschritte.setzen(ada, lokalId, FortschrittSetzen(anteil = i / 100.0, locator = "P$i", fertig = if (i == 7) true else null))
+            }
+        }
+        jobs.forEach { it.await() }
+        assertTrue(assertNotNull(db.lokalerFortschritt("usr_ada", lokalId)).fertig)
     }
 
     @Test

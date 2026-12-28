@@ -73,7 +73,9 @@ class AbsIdIndex private constructor(private val nachPfad: Map<String, Set<Strin
                     continue
                 }
                 if (!pfad.isAbsolute) continue
-                nach.getOrPut(pfadSchluessel(pfad)) { HashSet() } += item.id
+                // Lexikalisch und real aufgelöst (ABS sieht die Bibliothek vielleicht über einen Symlink).
+                val real = runCatching { pfad.toRealPath() }.getOrNull()
+                for (p in setOfNotNull(pfad, real)) nach.getOrPut(pfadSchluessel(p)) { HashSet() } += item.id
             }
             return AbsIdIndex(nach)
         }

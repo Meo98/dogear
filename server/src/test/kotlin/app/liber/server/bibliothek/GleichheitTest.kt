@@ -121,7 +121,7 @@ class GleichheitTest {
     private fun abfragen(backend: Backend, pfad: String): String {
         var text = ""
         testApplication {
-            application { liber(backend, einst, shelfmark, null, null) }
+            application { liber(backend, if (backend.art == BackendArt.ABS) einstAbs else einstNativ, shelfmark, null, null) }
             val r = client.get(pfad) { bearerAuth("TEST-TOKEN") }
             assertEquals(HttpStatusCode.OK, r.status, "$pfad unter ${backend.art}: ${r.bodyAsText()}")
             text = r.bodyAsText()
@@ -153,13 +153,17 @@ class GleichheitTest {
         }
     }
 
+    /** Jede Seite mit ihren eigenen Einstellungen, auch in den Routen (Review Task 19). */
+    private val einstNativ = einst.copy(backend = BackendArt.NATIV)
+    private val einstAbs = einst.copy(backend = BackendArt.ABS)
+
     private fun beide(test: (abs: Backend, nativ: Backend) -> Unit) {
         val dienst = NativeDienst(
-            BibliothekDb(anfrageDb), einst.copy(backend = BackendArt.NATIV), scope, istAdmin = { it == "TEST-TOKEN" },
+            BibliothekDb(anfrageDb), einstNativ, scope, istAdmin = { it == "TEST-TOKEN" },
         )
         runBlocking { dienst.scanner.vollscan() }
-        val nativ = backendBauen(einst.copy(backend = BackendArt.NATIV), abs, dienst)
-        val absBackend = backendBauen(einst.copy(backend = BackendArt.ABS), abs, dienst)
+        val nativ = backendBauen(einstNativ, abs, dienst)
+        val absBackend = backendBauen(einstAbs, abs, dienst)
         assertEquals(BackendArt.ABS, absBackend.art)
         assertEquals(BackendArt.NATIV, nativ.art)
         test(absBackend, nativ)
