@@ -470,6 +470,13 @@ class RegelnTest {
     }
 
     @Test
+    fun htmlZuTextKapptEingabe() {
+        // Riesige Anbieter-Beschreibungen: höchstens MAX_HTML_EINGABE Zeichen werden überhaupt angesehen.
+        assertEquals(MAX_HTML_EINGABE, htmlZuText("a".repeat(MAX_HTML_EINGABE + 50_000)).length)
+        assertEquals("b".repeat(10), htmlZuText("b".repeat(10)))
+    }
+
+    @Test
     fun htmlZuTextUmbrueche() {
         assertEquals("A\nB", htmlZuText("A<br>B"))
         assertEquals("A\nB\nC", htmlZuText("A<BR/>B<br />C"))

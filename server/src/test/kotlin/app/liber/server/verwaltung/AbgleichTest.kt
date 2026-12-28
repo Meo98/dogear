@@ -459,4 +459,14 @@ class AbgleichTest {
             assertEquals(1, anfragen.patches().size)
         }
     }
+    @Test
+    fun zuGrosserBody413() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen)) {
+            val r = uebernehmen("""{"trefferId":"x","felder":["TITEL"],"stand":1}""" + " ".repeat(MAX_JSON_BYTES.toInt()))
+            assertEquals(HttpStatusCode.PayloadTooLarge, r.status)
+            assertEquals(Fehler(ANFRAGE_ZU_GROSS), fehler(r.bodyAsText()))
+            assertEquals(emptyList(), anfragen.patches())
+        }
+    }
 }

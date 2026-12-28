@@ -12,6 +12,7 @@ import app.liber.server.nichtAngemeldet
 import app.liber.server.token
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.shared.Fehler
+import app.liber.shared.LiberJson
 import app.liber.shared.METADATEN_ANBIETER
 import app.liber.shared.MetadatenAendern
 import app.liber.shared.Treffer
@@ -19,15 +20,15 @@ import app.liber.shared.TrefferFeld
 import app.liber.shared.TrefferUebernehmen
 import app.liber.shared.VerwaltungUebersicht
 import app.liber.shared.VerwaltungsRechte
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.hooks.CallFailed
-import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.request.contentLength
-import io.ktor.server.request.receive
+import io.ktor.server.request.contentType
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -43,6 +44,8 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
 import java.io.ByteArrayOutputStream
 
 /** 403-Text, wenn Liber oder ABS eine Verwaltungsaktion verweigert. */
@@ -64,6 +67,12 @@ internal const val BIBLIOTHEK_NICHT_ERREICHBAR = "Bibliothek wirkt nicht erreich
 
 /** 400, wenn der Body nicht als JSON der erwarteten Form lesbar ist. */
 internal const val UNGUELTIGE_ANFRAGE = "Ungültig: Anfrage"
+
+/** Höchstgrösse eines JSON-Bodys der Verwaltung (Formular, Abgleich); das Cover hat sein eigenes Limit. */
+internal const val MAX_JSON_BYTES = 64L * 1024
+
+/** 413 über [MAX_JSON_BYTES]. */
+internal const val ANFRAGE_ZU_GROSS = "Anfrage zu gross"
 
 /** 409, wenn das Buch in ABS seit dem Laden des Formulars geändert wurde (`stand` ≠ `updatedAt`). */
 internal const val INZWISCHEN_GEAENDERT = "Inzwischen geändert – bitte neu laden"
@@ -223,12 +232,8 @@ fun Route.verwaltungRouten(
             put {
                 val (token, _) = call.mitRecht { it.aendern } ?: return@put
                 val id = call.parameters["id"]!!
-                // Kaputtes oder unvollständiges JSON: eigene Meldung statt der Ktor-Vorgabe.
-                val neu = try {
-                    call.receive<MetadatenAendern>()
-                } catch (_: BadRequestException) {
-                    return@put call.respond(HttpStatusCode.BadRequest, Fehler(UNGUELTIGE_ANFRAGE))
-                }
+                // Höchstens MAX_JSON_BYTES; kaputtes oder unvollständiges JSON: eigene Meldung statt der Ktor-Vorgabe.
+                val neu = call.jsonLesen(MetadatenAendern.serializer()) ?: return@put
                 metadatenPruefen(neu)?.let { feld ->
                     return@put call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: $feld"))
                 }
@@ -286,11 +291,7 @@ fun Route.verwaltungRouten(
                 val (token, ich) = call.mitRecht { it.aendern } ?: return@post
                 val id = call.parameters["id"]!!
                 // Ein `url` im Body kennt TrefferUebernehmen nicht und wird ignoriert.
-                val wahl = try {
-                    call.receive<TrefferUebernehmen>()
-                } catch (_: BadRequestException) {
-                    return@post call.respond(HttpStatusCode.BadRequest, Fehler(UNGUELTIGE_ANFRAGE))
-                }
+                val wahl = call.jsonLesen(TrefferUebernehmen.serializer()) ?: return@post
                 val felder = wahl.felder.toSet()
                 if (felder.isEmpty()) return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: felder"))
                 val t = treffer.holen(ich.benutzerId, id, wahl.trefferId)
@@ -374,6 +375,33 @@ private suspend fun ByteReadChannel.hoechstens(max: Long): ByteArray? {
         aus.write(puffer, 0, n)
     }
     return aus.toByteArray()
+}
+
+/**
+ * Liest den Body als JSON nach [serializer], höchstens [MAX_JSON_BYTES] (auch ohne `Content-Length`: der Rest
+ * wird nicht gepuffert). Sonst antwortet die Funktion selbst und gibt null: 413 [ANFRAGE_ZU_GROSS],
+ * 415 ohne JSON-Inhaltstyp (wie `receive`), 400 [UNGUELTIGE_ANFRAGE] bei kaputtem oder unvollständigem JSON.
+ */
+private suspend fun <T> ApplicationCall.jsonLesen(serializer: KSerializer<T>): T? {
+    if (!request.contentType().match(ContentType.Application.Json)) {
+        respond(HttpStatusCode.UnsupportedMediaType, Fehler(UNGUELTIGE_ANFRAGE))
+        return null
+    }
+    val laenge = request.contentLength()
+    val bytes = if (laenge != null && laenge > MAX_JSON_BYTES) null else receiveChannel().hoechstens(MAX_JSON_BYTES)
+    if (bytes == null) {
+        respond(HttpStatusCode.PayloadTooLarge, Fehler(ANFRAGE_ZU_GROSS))
+        return null
+    }
+    return try {
+        LiberJson.decodeFromString(serializer, bytes.decodeToString())
+    } catch (_: SerializationException) {
+        respond(HttpStatusCode.BadRequest, Fehler(UNGUELTIGE_ANFRAGE))
+        null
+    } catch (_: IllegalArgumentException) {
+        respond(HttpStatusCode.BadRequest, Fehler(UNGUELTIGE_ANFRAGE))
+        null
+    }
 }
 
 /**

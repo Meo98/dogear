@@ -177,6 +177,9 @@ internal fun beschreibungAlsHtml(text: String): String =
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
         .replace(Regex("\r?\n"), "<br>")
 
+/** So viele Zeichen ABS-HTML sieht [htmlZuText] höchstens an (Anbieterwerte haben kein Limit; die Regexe sollen klein bleiben). */
+internal const val MAX_HTML_EINGABE = 200_000
+
 private val SKRIPT_ODER_STIL = Regex("<(script|style)\\b[^>]*>.*?</\\1\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
 private val UMBRUCH_TAG = Regex("<br\\b[^>]*>|</(p|div|li)\\s*>", RegexOption.IGNORE_CASE)
 private val TAG = Regex("<[^>]*>")
@@ -200,10 +203,11 @@ private fun entityText(m: MatchResult): String {
  * werden zu Zeilenumbrüchen (höchstens zwei hintereinander), `<script>`/`<style>` fallen samt Inhalt weg,
  * alle anderen Tags ohne Ersatz. Erst danach werden Entities dekodiert (in einem Durchgang), damit
  * maskierte Spitzklammern Text bleiben. ABS' eigenes `descriptionPlain` taugt nicht: Es verwirft `<br>`
- * ohne Ersatz, ein «A\nB» aus [beschreibungAlsHtml] käme als «AB» zurück.
+ * ohne Ersatz, ein «A\nB» aus [beschreibungAlsHtml] käme als «AB» zurück. Angesehen werden höchstens die
+ * ersten [MAX_HTML_EINGABE] Zeichen.
  */
 internal fun htmlZuText(html: String): String =
-    html.replace("\r\n", "\n")
+    html.take(MAX_HTML_EINGABE).replace("\r\n", "\n")
         .replace(SKRIPT_ODER_STIL, "")
         .replace(UMBRUCH_TAG, "\n")
         .replace(TAG, "")

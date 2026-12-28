@@ -22,7 +22,10 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
+import io.ktor.utils.io.ByteWriteChannel
+import io.ktor.utils.io.writeFully
 import io.ktor.server.testing.ApplicationTestBuilder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -285,6 +288,74 @@ class MetadatenTest {
                 assertEquals(HttpStatusCode.BadRequest, r.status, body)
                 assertEquals(Fehler("Ungültig: Anfrage"), fehler(r.bodyAsText()))
             }
+            assertEquals(emptyList(), anfragen.itemAufrufe())
+        }
+    }
+    /** Gültiger Body für li_reihen, mit Leerzeichen auf genau [laenge] Bytes aufgefüllt. */
+    private fun aufgefuellt(laenge: Int): ByteArray {
+        val json = LiberJson.encodeToString(MetadatenAendern.serializer(), aendern(titel = "Neu")).toByteArray()
+        return json + ByteArray(laenge - json.size) { ' '.code.toByte() }
+    }
+
+    @Test
+    fun zuGrosserBody413OhneAbs() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen)) {
+            val r = client.put("/api/verwaltung/buch/li_reihen/metadaten") {
+                bearerAuth("TEST-TOKEN")
+                contentType(ContentType.Application.Json)
+                setBody(aufgefuellt(MAX_JSON_BYTES.toInt() + 1))
+            }
+            assertEquals(HttpStatusCode.PayloadTooLarge, r.status)
+            assertEquals(Fehler(ANFRAGE_ZU_GROSS), fehler(r.bodyAsText()))
+            assertEquals(emptyList(), anfragen.itemAufrufe())
+        }
+    }
+
+    @Test
+    fun zuGrosserBodyOhneLaenge413() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen)) {
+            // Chunked, ohne Content-Length: Liber bricht beim Lesen ab.
+            val bytes = aufgefuellt(MAX_JSON_BYTES.toInt() * 4)
+            val r = client.put("/api/verwaltung/buch/li_reihen/metadaten") {
+                bearerAuth("TEST-TOKEN")
+                setBody(
+                    object : OutgoingContent.WriteChannelContent() {
+                        override val contentType = ContentType.Application.Json
+                        override suspend fun writeTo(channel: ByteWriteChannel) = channel.writeFully(bytes)
+                    },
+                )
+            }
+            assertEquals(HttpStatusCode.PayloadTooLarge, r.status)
+            assertEquals(emptyList(), anfragen.itemAufrufe())
+        }
+    }
+
+    @Test
+    fun bodyGenauAmLimitGeht() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen)) {
+            val r = client.put("/api/verwaltung/buch/li_reihen/metadaten") {
+                bearerAuth("TEST-TOKEN")
+                contentType(ContentType.Application.Json)
+                setBody(aufgefuellt(MAX_JSON_BYTES.toInt()))
+            }
+            assertEquals(HttpStatusCode.OK, r.status, r.bodyAsText())
+            assertEquals("Neu", stand(r.bodyAsText()).titel)
+        }
+    }
+
+    @Test
+    fun andererInhaltstyp415() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen)) {
+            val r = client.put("/api/verwaltung/buch/li_reihen/metadaten") {
+                bearerAuth("TEST-TOKEN")
+                contentType(ContentType.Text.Plain)
+                setBody(LiberJson.encodeToString(MetadatenAendern.serializer(), aendern()))
+            }
+            assertEquals(HttpStatusCode.UnsupportedMediaType, r.status)
             assertEquals(emptyList(), anfragen.itemAufrufe())
         }
     }
