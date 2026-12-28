@@ -21,6 +21,9 @@ import app.liber.shared.FortschrittSetzen
 import app.liber.shared.Art
 import app.liber.shared.FalscheVersion
 import app.liber.shared.Fehler
+import app.liber.shared.VerwaltungsRechte
+import app.liber.app.verwaltung.CoverFehler
+import kotlinx.coroutines.launch
 import io.ktor.http.HttpMethod
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -80,8 +83,16 @@ class DetailViewModelTest {
 
     private val viewModels = mutableListOf<DetailViewModel>()
 
-    private fun neu(api: app.liber.app.daten.ServerApi, ablage: DownloadAblage, weg: FortschrittWeg, id: String) =
-        DetailViewModel(api, ablage, weg, id).also { viewModels += it }
+    /** Rechte wie für die bisherigen Tests: löschen darf das Konto. */
+    private val mitLoeschen = VerwaltungsRechte.KEINE.copy(loeschen = true)
+
+    private fun neu(
+        api: app.liber.app.daten.ServerApi,
+        ablage: DownloadAblage,
+        weg: FortschrittWeg,
+        id: String,
+        rechte: VerwaltungsRechte = mitLoeschen,
+    ) = DetailViewModel(api, ablage, weg, id, rechte).also { viewModels += it }
 
     @AfterTest
     fun ende() {
@@ -250,6 +261,84 @@ class DetailViewModelTest {
             }
             else -> respond(LiberJson.encodeToString(BuchDetail.serializer(), d), HttpStatusCode.OK, jsonKopf)
         }
+    }
+
+    @Test
+    fun loeschenNurMitRecht() = runBlocking<Unit> {
+        val vm = neu(loeschApi(epub), ablage, weg, "b1", rechte = VerwaltungsRechte.KEINE.copy(aendern = true))
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        // Ohne «loeschen» fragt das Detail nicht, und «Bestätigen» löscht nichts.
+        vm.loeschenFragen()
+        assertNull(vm.frage.value)
+        vm.bestaetigen().join()
+        assertEquals(emptyList(), ereignisse.toList())
+        // Kommt das Recht dazu (neu geladene Rechte), geht es.
+        vm.rechteSetzen(mitLoeschen)
+        vm.loeschenFragen()
+        assertEquals(LoeschFrage.LOESCHEN, vm.frage.value)
+    }
+
+    @Test
+    fun coverHochladenMeldetKlar() = runBlocking<Unit> {
+        // Antworten des Cover-Uploads der Reihe nach; ohne Body = ohne Liber-Meldung (z. B. ein Proxy).
+        val antworten = ArrayDeque(
+            listOf(
+                HttpStatusCode.NoContent to null,
+                HttpStatusCode.PayloadTooLarge to null,
+                HttpStatusCode.UnsupportedMediaType to null,
+                HttpStatusCode.LengthRequired to null,
+                HttpStatusCode.Conflict to """{"meldung":"Cover liegen im Buchordner"}""",
+                HttpStatusCode.PayloadTooLarge to """{"meldung":"Vom Server"}""",
+            ),
+        )
+        val uploads = CopyOnWriteArrayList<String>()
+        val api = testApi { req ->
+            if (req.method == HttpMethod.Put) {
+                uploads += "${req.url.encodedPath} ${req.body.contentType}"
+                val (status, body) = antworten.removeFirst()
+                respond(body ?: "", status, if (body != null) jsonKopf else io.ktor.http.Headers.Empty)
+            } else {
+                respond(LiberJson.encodeToString(BuchDetail.serializer(), epub), HttpStatusCode.OK, jsonKopf)
+            }
+        }
+        val rechte = VerwaltungsRechte.KEINE.copy(aendern = true, hochladen = true)
+        val vm = neu(api, ablage, weg, "b1", rechte)
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        val veraltet = CopyOnWriteArrayList<Unit>()
+        val sammler = launch(Dispatchers.Unconfined) { vm.rechteVeraltet.collect { veraltet += it } }
+        val bild = { byteArrayOf(1, 2, 3) to "image/jpeg" }
+
+        vm.coverHochladen { bild() }.join()
+        assertEquals("Cover geändert", vm.meldung.value)
+        assertEquals(1, vm.coverVersion.value)
+        assertEquals(listOf("/api/verwaltung/buch/b1/cover image/jpeg"), uploads.toList())
+        val texte = mutableListOf<String?>()
+        repeat(5) {
+            vm.meldungGezeigt()
+            vm.coverHochladen { bild() }.join()
+            texte += vm.meldung.value
+        }
+        assertEquals(
+            listOf<String?>(
+                "Cover zu gross (höchstens 10 MB)",
+                "Nur JPEG, PNG oder WebP",
+                "Upload ohne Längenangabe abgelehnt",
+                "Cover liegen im Buchordner",
+                "Vom Server",
+            ),
+            texte,
+        )
+        // Nur der 409 (Cover im Buchordner) lässt die Rechte neu laden; die Version bleibt bei Fehlern.
+        assertEquals(1, veraltet.size)
+        assertEquals(1, vm.coverVersion.value)
+        assertEquals(false, vm.laedtHoch.value)
+
+        // Scheitert schon das Vorbereiten, geht nichts an den Server.
+        vm.meldungGezeigt()
+        vm.coverHochladen { throw CoverFehler("Cover zu gross (höchstens 10 MB)") }.join()
+        assertEquals("Cover zu gross (höchstens 10 MB)", vm.meldung.value)
+        assertEquals(6, uploads.size)
+        sammler.cancel()
     }
 
     @Test

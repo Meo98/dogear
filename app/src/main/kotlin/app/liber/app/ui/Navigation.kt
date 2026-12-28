@@ -75,6 +75,8 @@ import app.liber.app.anfragen.AnfragenScreen
 import app.liber.app.anfragen.AnfragenViewModel
 import app.liber.app.verlauf.VerlaufScreen
 import app.liber.app.verlauf.VerlaufViewModel
+import app.liber.app.verwaltung.BearbeitenScreen
+import app.liber.app.verwaltung.BearbeitenViewModel
 import app.liber.app.verwaltung.RechteViewModel
 import app.liber.app.verwaltung.VerwaltungScreen
 import app.liber.app.verwaltung.VerwaltungViewModel
@@ -139,6 +141,8 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     var aktuell by rememberSaveable { mutableStateOf(Ziel.START) }
     var verlaufTab by rememberSaveable { mutableIntStateOf(0) }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
+    // «Bearbeiten» eines Buchs: Vollbild über dem Detail; das Detail lädt beim Zurückkehren neu.
+    var bearbeitenId by rememberSaveable { mutableStateOf<String?>(null) }
     // Neue Kennung je Anmeldung: rememberSaveable überlebt Drehen, aber nicht das Verlassen der Hauptansicht.
     val sitzungId = rememberSaveable { UUID.randomUUID().toString() }
     // Offener Leser: Buch-ID, Titel und Format; solange gesetzt, liegt der Leser über dem Detail.
@@ -208,15 +212,36 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
             }
             return
         }
+        val bearbeiten = bearbeitenId
+        if (bearbeiten == buch) {
+            BackHandler { bearbeitenId = null }
+            key(bearbeiten) {
+                EigeneViewModels {
+                    val bvm: BearbeitenViewModel = viewModel(factory = BearbeitenViewModel.Fabrik(api, bearbeiten))
+                    BearbeitenScreen(
+                        bvm,
+                        onZurueck = { bearbeitenId = null },
+                        // Titel und Autoren können sich geändert haben: auch die Listen neu laden.
+                        onGespeichert = { listenNeu = true; bearbeitenId = null },
+                        onRechteVeraltet = rechteVm::laden,
+                    )
+                }
+            }
+            return
+        }
         BackHandler { detailId = null }
         key(buch) {
             EigeneViewModels {
-                val vm: DetailViewModel = viewModel(factory = DetailViewModel.Fabrik(api, app.downloads, app.fortschritt, buch))
+                val vm: DetailViewModel = viewModel(factory = DetailViewModel.Fabrik(api, app.downloads, app.fortschritt, buch, rechte))
+                // Neu geladene Rechte übernehmen; ein 403 bzw. 409 beim Cover lädt sie neu.
+                LaunchedEffect(vm, rechte) { vm.rechteSetzen(rechte) }
+                LaunchedEffect(vm) { vm.rechteVeraltet.collect { rechteVm.laden() } }
                 DetailScreen(vm, api, onZurueck = { detailId = null }, onLesen = { d ->
                     if (lesbar(d.kurz.format)) leser = Triple(d.kurz.id, d.kurz.titel, d.kurz.format)
                 }, onHoeren = { d -> hoeren(d.kurz.id) }, hoerZustand = hoerZustand, onWiedergabeStoppen = wiedergabe::stoppenUndSichern,
                     onGeloescht = { listenNeu = true; detailId = null },
-                    onBuch = { listenNeu = true; detailId = it })
+                    onBuch = { listenNeu = true; detailId = it },
+                    onBearbeiten = { bearbeitenId = buch })
             }
         }
         return

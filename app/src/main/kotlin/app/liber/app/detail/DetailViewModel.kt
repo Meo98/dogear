@@ -15,6 +15,14 @@ import app.liber.app.ui.ladeAls
 import app.liber.shared.BuchDetail
 import app.liber.shared.FortschrittSetzen
 import app.liber.shared.Fund
+import app.liber.shared.VerwaltungsRechte
+import app.liber.app.verwaltung.COVER_FALSCHER_TYP
+import app.liber.app.verwaltung.COVER_ZU_GROSS
+import app.liber.app.verwaltung.CoverFehler
+import app.liber.app.verwaltung.aktionsFehlerText
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,7 +46,30 @@ class DetailViewModel(
     private val downloads: DownloadAblage,
     private val fortschritt: FortschrittWeg,
     private val id: String,
+    rechte: VerwaltungsRechte,
 ) : ViewModel() {
+    /** Verwaltungsrechte des Kontos; Menü und Aktionen richten sich danach (der Server prüft trotzdem). */
+    private val _rechte = MutableStateFlow(rechte)
+    val rechte: StateFlow<VerwaltungsRechte> = _rechte.asStateFlow()
+
+    /** Neu geladene Rechte übernehmen (z. B. nach einem 403). */
+    fun rechteSetzen(r: VerwaltungsRechte) { _rechte.value = r }
+
+    /** ID des gezeigten Buchs (z. B. für den Cover-Cache). */
+    val buchId: String get() = id
+
+    /** Ein 403 bzw. 409 «Cover im Buchordner»: die Rechte sind neu zu laden. */
+    private val _rechteVeraltet = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val rechteVeraltet: SharedFlow<Unit> = _rechteVeraltet.asSharedFlow()
+
+    /** Cover-Upload läuft; «Cover ändern» ist solange gesperrt. */
+    private val _laedtHoch = MutableStateFlow(false)
+    val laedtHoch: StateFlow<Boolean> = _laedtHoch.asStateFlow()
+
+    /** Zählt neue Cover: der Bildschirm leert danach den Bild-Cache des Buchs und lädt das Cover neu. */
+    private val _coverVersion = MutableStateFlow(0)
+    val coverVersion: StateFlow<Int> = _coverVersion.asStateFlow()
+
     private val _zustand = MutableStateFlow<Laden<BuchDetail>>(Laden.Laeuft)
     val zustand: StateFlow<Laden<BuchDetail>> = _zustand.asStateFlow()
 
@@ -116,8 +147,9 @@ class DetailViewModel(
         downloads.loeschen(id)
     }
 
+    /** Nur mit dem Recht «loeschen» (wie im Web); sonst gibt es den Menüpunkt gar nicht. */
     fun loeschenFragen() {
-        if (!_loescht.value && !_geloescht.value) _frage.value = LoeschFrage.LOESCHEN
+        if (_rechte.value.loeschen && !_loescht.value && !_geloescht.value) _frage.value = LoeschFrage.LOESCHEN
     }
 
     /** Nur für Bücher, die dieses Konto über Liber angefordert hat (sonst gibt es keine Version zu sperren). */
@@ -171,6 +203,46 @@ class DetailViewModel(
         }
     }
 
+    /**
+     * «Cover ändern»: [vorbereiten] liefert Bytes und Typ (siehe `coverVorbereiten`, wirft [CoverFehler]),
+     * dann lädt der Server sie roh hoch. Danach zählt [coverVersion] hoch und das Detail lädt still neu.
+     */
+    fun coverHochladen(vorbereiten: suspend () -> Pair<ByteArray, String>): Job = viewModelScope.launch {
+        if (_laedtHoch.value) return@launch
+        _laedtHoch.value = true
+        try {
+            val (bytes, mime) = vorbereiten()
+            api.coverHochladen(id, bytes, mime)
+            _coverVersion.value++
+            _meldung.value = "Cover geändert"
+            aktualisieren()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CoverFehler) {
+            _meldung.value = e.message
+        } catch (e: ApiFehler) {
+            _meldung.value = coverFehler(e)
+        } finally {
+            _laedtHoch.value = false
+        }
+    }
+
+    /** Text für einen gescheiterten Cover-Upload wie im Web; ohne Servermeldung (z. B. ein Proxy davor) feste Texte. */
+    private fun coverFehler(e: ApiFehler): String {
+        val status = (e as? ApiFehler.Server)?.status
+        // 409: ABS legt Cover im Buchordner ab; die frischen Rechte blenden «Cover ändern» aus.
+        if (status == 409) _rechteVeraltet.tryEmit(Unit)
+        val ohneMeldung = e.message.orEmpty().matches(Regex("^Fehler \\d+$"))
+        if (ohneMeldung) {
+            when (status) {
+                411 -> return "Upload ohne Längenangabe abgelehnt"
+                413 -> return COVER_ZU_GROSS
+                415 -> return COVER_FALSCHER_TYP
+            }
+        }
+        return aktionsFehlerText(e, "Cover konnte nicht hochgeladen werden") { _rechteVeraltet.tryEmit(Unit) }
+    }
+
     /** «Von vorn beginnen»: setzt den Fortschritt ausdrücklich auf Anfang zurück. */
     fun vonVorn(istHoerbuch: Boolean, vorher: suspend () -> Unit = {}): Job = viewModelScope.launch {
         // Läuft das Hörbuch, muss zuerst dessen letztes Speichern durch sein, sonst überschreibt es das Zurücksetzen.
@@ -208,8 +280,10 @@ class DetailViewModel(
         private val downloads: DownloadAblage,
         private val fortschritt: FortschrittWeg,
         private val id: String,
+        private val rechte: VerwaltungsRechte,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = DetailViewModel(api, downloads, fortschritt, id) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            DetailViewModel(api, downloads, fortschritt, id, rechte) as T
     }
 }

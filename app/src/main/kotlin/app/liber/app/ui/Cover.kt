@@ -25,6 +25,7 @@ import app.liber.app.daten.ApiFehler
 import app.liber.app.daten.ServerApi
 import app.liber.app.offline.DownloadAblage
 import app.liber.shared.BuchKurz
+import coil3.SingletonImageLoader
 import coil3.compose.SubcomposeAsyncImage
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
@@ -41,6 +42,17 @@ private fun anfrage(kontext: android.content.Context, q: CoverQuelle): ImageRequ
     ImageRequest.Builder(kontext).data(q.daten).apply {
         q.header?.let { httpHeaders(NetworkHeaders.Builder().add(it.first, it.second).build()) }
     }.build()
+
+/**
+ * Vergisst ein Server-Cover im Speicher- und Platten-Cache von Coil (nach «Cover ändern»). Danach lädt jedes
+ * neu zusammengesetzte [Cover] das Bild frisch vom Server; ein schon angezeigtes behält das alte bis dahin.
+ */
+@OptIn(coil3.annotation.ExperimentalCoilApi::class)
+fun coverCacheLeeren(kontext: android.content.Context, url: String) {
+    val lader = SingletonImageLoader.get(kontext)
+    lader.memoryCache?.let { cache -> cache.keys.filter { it.key == url }.forEach { cache.remove(it) } }
+    lader.diskCache?.remove(url)
+}
 
 /** Titelinitialen: erste Buchstaben der ersten zwei Wörter. */
 fun initialen(titel: String): String =

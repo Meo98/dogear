@@ -23,6 +23,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import app.liber.app.daten.ApiFehler
+import app.liber.app.ui.coverCacheLeeren
+import app.liber.app.verwaltung.absOeffnen
+import app.liber.app.verwaltung.absZiel
+import app.liber.app.verwaltung.coverVorbereiten
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarHost
@@ -83,6 +94,8 @@ fun DetailScreen(
     onGeloescht: () -> Unit,
     /** «Öffnen» im Dialog «Schon in deiner Bibliothek» nach «Falsches Buch». */
     onBuch: (String) -> Unit,
+    /** «Bearbeiten»: öffnet das Formular als Vollbild über dem Detail. */
+    onBearbeiten: () -> Unit,
 ) {
     // Zurück vom Leser: Fortschritt und Beschriftung «Weiterlesen» aktualisieren.
     LifecycleResumeEffect(Unit) { vm.aktualisieren(); onPauseOrDispose {} }
@@ -112,6 +125,25 @@ fun DetailScreen(
     val fertigGeloescht = geloescht && blatt == null && anfordernd.isEmpty() && vorhanden == null && anforderMeldung == null
     LaunchedEffect(fertigGeloescht) { if (fertigGeloescht) onGeloescht() }
     val buch = (z as? Laden.Fertig)?.wert
+    val rechte by vm.rechte.collectAsStateWithLifecycle()
+    val laedtHoch by vm.laedtHoch.collectAsStateWithLifecycle()
+    val coverVersion by vm.coverVersion.collectAsStateWithLifecycle()
+    val kontext = LocalContext.current
+    // Neues Cover: erst den Bild-Cache des Buchs leeren, dann das Cover neu zusammensetzen (lädt frisch).
+    var bildVersion by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(coverVersion) {
+        if (coverVersion == 0 || coverVersion == bildVersion) return@LaunchedEffect
+        try {
+            coverCacheLeeren(kontext, api.coverUrl(vm.buchId))
+        } catch (e: ApiFehler) {
+            // Ohne Sitzung gibt es nichts zu leeren.
+        }
+        bildVersion = coverVersion
+    }
+    // Die Bildauswahl des Systems liefert auch HEIC oder grosse Fotos; coverVorbereiten wandelt sie um.
+    val coverWahl = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.coverHochladen { coverVorbereiten(kontext, uri) }
+    }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -122,7 +154,23 @@ fun DetailScreen(
                 },
                 actions = {
                     if (buch != null && !geloescht) {
-                        BuchMenue(buch.ausAnfrage, gesperrt = loescht, vm::loeschenFragen, vm::falschFragen)
+                        val ziel = absZiel(rechte.absWebUrl, buch.kurz.id)
+                        BuchMenue(
+                            BuchMenuePunkte(
+                                bearbeiten = rechte.aendern,
+                                cover = rechte.aendern && rechte.hochladen && !rechte.coverImBuchordner,
+                                abs = ziel != null,
+                                loeschen = rechte.loeschen,
+                                falsch = buch.ausAnfrage,
+                            ),
+                            gesperrt = loescht,
+                            coverGesperrt = laedtHoch,
+                            onBearbeiten = onBearbeiten,
+                            onCover = { coverWahl.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            onAbs = { if (ziel != null) absOeffnen(kontext, ziel) },
+                            onLoeschen = vm::loeschenFragen,
+                            onFalsch = vm::falschFragen,
+                        )
                     }
                 },
             )
@@ -132,7 +180,7 @@ fun DetailScreen(
         when (val s = z) {
             Laden.Laeuft -> LadeAnzeige(m)
             is Laden.Fehler -> FehlerAnzeige(s.text, vm::nochmals, m)
-            is Laden.Fertig -> DetailInhalt(s.wert, api, download, vm, onLesen, onHoeren, hoerZustand, onWiedergabeStoppen, m)
+            is Laden.Fertig -> DetailInhalt(s.wert, api, download, vm, onLesen, onHoeren, hoerZustand, onWiedergabeStoppen, bildVersion, m)
         }
     }
     val f = frage
@@ -147,17 +195,54 @@ fun DetailScreen(
     vorhanden?.let { VorhandenDialog(it, onBuch, a) }
 }
 
-/** Überlauf-Menü: aus der Bibliothek löschen; «Falsches Buch» nur, wenn es über Liber angefordert wurde. */
+/** Welche Punkte das Überlauf-Menü zeigt; nach den Verwaltungsrechten wie im Web. */
+private data class BuchMenuePunkte(
+    val bearbeiten: Boolean,
+    val cover: Boolean,
+    val abs: Boolean,
+    val loeschen: Boolean,
+    /** «Falsches Buch» nur, wenn es über Liber angefordert wurde. */
+    val falsch: Boolean,
+) {
+    val irgendeiner get() = bearbeiten || cover || abs || loeschen || falsch
+}
+
+/** Überlauf-Menü: Bearbeiten, Cover ändern, In Audiobookshelf öffnen, Aus Bibliothek löschen, Falsches Buch. */
 @Composable
-private fun BuchMenue(ausAnfrage: Boolean, gesperrt: Boolean, onLoeschen: () -> Unit, onFalsch: () -> Unit) {
+private fun BuchMenue(
+    punkte: BuchMenuePunkte,
+    gesperrt: Boolean,
+    coverGesperrt: Boolean,
+    onBearbeiten: () -> Unit,
+    onCover: () -> Unit,
+    onAbs: () -> Unit,
+    onLoeschen: () -> Unit,
+    onFalsch: () -> Unit,
+) {
+    if (!punkte.irgendeiner) return
     var offen by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { offen = true }, enabled = !gesperrt) {
-            Icon(Icons.Default.MoreVert, contentDescription = "Mehr")
+            Icon(Icons.Default.MoreVert, contentDescription = "Weitere Optionen")
         }
         DropdownMenu(expanded = offen, onDismissRequest = { offen = false }) {
-            DropdownMenuItem(text = { Text("Aus Bibliothek löschen") }, onClick = { offen = false; onLoeschen() })
-            if (ausAnfrage) {
+            if (punkte.bearbeiten) {
+                DropdownMenuItem(text = { Text("Bearbeiten") }, onClick = { offen = false; onBearbeiten() })
+            }
+            if (punkte.cover) {
+                DropdownMenuItem(
+                    text = { Text(if (coverGesperrt) "Cover wird hochgeladen …" else "Cover ändern") },
+                    enabled = !coverGesperrt,
+                    onClick = { offen = false; onCover() },
+                )
+            }
+            if (punkte.abs) {
+                DropdownMenuItem(text = { Text("In Audiobookshelf öffnen") }, onClick = { offen = false; onAbs() })
+            }
+            if (punkte.loeschen) {
+                DropdownMenuItem(text = { Text("Aus Bibliothek löschen") }, onClick = { offen = false; onLoeschen() })
+            }
+            if (punkte.falsch) {
                 DropdownMenuItem(text = { Text("Falsches Buch … andere Version wählen") }, onClick = { offen = false; onFalsch() })
             }
         }
@@ -197,6 +282,8 @@ private fun DetailInhalt(
     onHoeren: (BuchDetail) -> Unit,
     hoerZustand: WiedergabeZustand,
     onWiedergabeStoppen: suspend () -> Unit,
+    /** Zählt neue Cover; ein Wechsel setzt das Cover neu zusammen (nach dem Leeren des Caches). */
+    bildVersion: Int,
     modifier: Modifier,
 ) {
     val k = d.kurz
@@ -211,7 +298,7 @@ private fun DetailInhalt(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Cover(k, api, Modifier.width(200.dp))
+        key(bildVersion) { Cover(k, api, Modifier.width(200.dp)) }
         Text(k.titel, style = MaterialTheme.typography.headlineSmall)
         k.autor?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
         k.reihe?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary) }
