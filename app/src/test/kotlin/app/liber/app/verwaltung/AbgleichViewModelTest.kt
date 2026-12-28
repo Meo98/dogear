@@ -218,4 +218,17 @@ class AbgleichViewModelTest {
         assertFalse(vm2.coverSichtbar.value)
         assertFalse(TrefferFeld.COVER in vm2.gewaehlt(mit))
     }
+
+    @Test
+    fun `keineTrefferGoogleZeigtHinweis`() = runBlocking<Unit> {
+        val vm = neu(api(suche = { respond(liste(), HttpStatusCode.OK, json) }))
+        fertigeTreffer(vm)
+        assertEquals(
+            "Keine Treffer. Google Books begrenzt Anfragen ohne API-Schlüssel – anderen Anbieter versuchen.",
+            vm.keineTrefferText(),
+        )
+        vm.anbieterWaehlen("openlibrary")
+        fertigeTreffer(vm)
+        assertEquals("Keine Treffer", vm.keineTrefferText())
+    }
 }

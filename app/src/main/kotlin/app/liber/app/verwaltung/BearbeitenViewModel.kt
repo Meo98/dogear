@@ -41,6 +41,26 @@ const val MAX_AUTOR_FELD = MAX_AUTOREN * MAX_AUTOR + (MAX_AUTOREN - 1) * 2
 /** «Autor» im Formular: an Komma getrennt, getrimmt, Leere fallen weg (V5). */
 fun autorenAus(text: String): List<String> = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
+private val DATEI_ENDUNGEN = listOf(".epub", ".pdf", ".cbr", ".cbz", ".mp3", ".m4b", ".m4a")
+
+/** Sieht der Titel wie ein Dateiname aus? Regel wie `siehtWieDateinameAus` im Server (verwaltung/Regeln.kt). */
+fun siehtWieDateinameAus(titel: String): Boolean {
+    val t = titel.trim()
+    val ohneLeerzeichen = !t.contains(' ')
+    return (ohneLeerzeichen && t.contains('_')) ||
+        DATEI_ENDUNGEN.any { t.endsWith(it, ignoreCase = true) } ||
+        (ohneLeerzeichen && t.count { it in "_.-" } >= 2)
+}
+
+/** Bereinigter Titel für einen Dateinamen-Titel (Endung weg, `_` zu Leerzeichen); sonst null. */
+fun titelVorschlag(titel: String): String? {
+    if (!siehtWieDateinameAus(titel)) return null
+    var t = titel.trim()
+    DATEI_ENDUNGEN.firstOrNull { t.endsWith(it, ignoreCase = true) }?.let { t = t.dropLast(it.length) }
+    val sauber = t.replace('_', ' ').replace(Regex(" {2,}"), " ").trim()
+    return sauber.takeIf { it.isNotEmpty() && it != titel }
+}
+
 private fun leerZuNull(s: String): String? = s.trim().ifEmpty { null }
 
 private val UNGUELTIG = Regex("^Ungültig: (\\w+)$")
@@ -131,6 +151,11 @@ class BearbeitenViewModel(private val api: ServerApi, private val id: String) : 
         nummer.value = m.reihenNummer.orEmpty()
         beschreibung.value = m.beschreibung.orEmpty()
         _zustand.value = Laden.Fertig(m)
+    }
+
+    /** Übernimmt den bereinigten Titel ins Feld; gespeichert wird erst mit [speichern]. */
+    fun vorschlagUebernehmen() {
+        titelVorschlag(titel.value)?.let { titel.value = it }
     }
 
     fun speichern() {

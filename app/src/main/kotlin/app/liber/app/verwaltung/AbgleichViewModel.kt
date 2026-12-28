@@ -35,6 +35,10 @@ val ANBIETER_NAME: Map<String, String> = mapOf(
     "itunes" to "iTunes",
 )
 
+const val KEINE_TREFFER = "Keine Treffer"
+const val KEINE_TREFFER_GOOGLE =
+    "Keine Treffer. Google Books begrenzt Anfragen ohne API-Schlüssel – anderen Anbieter versuchen."
+
 /** Häkchen je Treffer, in dieser Reihenfolge an den Server. */
 val ABGLEICH_FELDER: Map<TrefferFeld, String> = linkedMapOf(
     TrefferFeld.TITEL to "Titel",
@@ -154,6 +158,9 @@ class AbgleichViewModel(
             if (nr == suchNr) _treffer.value = ergebnis
         }
     }
+
+    /** Text bei leerer Trefferliste; ABS beantwortet ein Google-429 mit einer leeren Liste. */
+    fun keineTrefferText(): String = if (_anbieter.value == "google") KEINE_TREFFER_GOOGLE else KEINE_TREFFER
 
     fun anbieterWaehlen(a: String) {
         if (a == _anbieter.value) return

@@ -240,7 +240,7 @@ private fun AbgleichInhalt(vm: AbgleichViewModel, api: ServerApi, onSchliessen: 
                 is Laden.Fertig -> if (t.wert.isEmpty()) {
                     item(key = "leer") {
                         Text(
-                            "Keine Treffer",
+                            vm.keineTrefferText(),
                             color = MaterialTheme.colorScheme.secondary,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth().padding(16.dp),

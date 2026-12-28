@@ -46,6 +46,7 @@
   import { api } from '../lib/api/api';
   import { ApiFehler } from '../lib/api/fehler';
   import { aktionsFehler } from './rechte.svelte';
+  import { bereinigterTitel, siehtWieDateinameAus } from './dateiname';
 
   let {
     buchId,
@@ -136,6 +137,13 @@
     }
   }
 
+  /** Sieht der Titel wie ein Dateiname aus, den bereinigten anbieten (gespeichert wird erst mit «Speichern»). */
+  const vorschlag = $derived.by(() => {
+    if (!siehtWieDateinameAus(titel)) return null;
+    const v = bereinigterTitel(titel);
+    return v !== '' && v !== titel ? v : null;
+  });
+
   const ungueltig = (f: Feld) => (feldFehler === f ? 'true' : undefined);
   /** aria-describedby: Hilfetext (falls vorhanden) und, bei Fehler, der Hinweis am Feld. */
   const beschrieben = (f: Feld, hilfe?: string) =>
@@ -157,6 +165,11 @@
           </div>
         {/if}
         {@render feld('titel', titel, (w) => (titel = w))}
+        {#if vorschlag}
+          <button type="button" class="knopf text vorschlag" onclick={() => (titel = vorschlag)}
+            >Vorschlag: {vorschlag} übernehmen</button
+          >
+        {/if}
         <div class="feld">
           <label for="{id}-autoren">Autor</label>
           <input
@@ -266,6 +279,12 @@
   .fehler {
     margin: 0;
     color: var(--error);
+  }
+  .vorschlag {
+    align-self: flex-start;
+    margin-top: -0.5rem;
+    height: auto;
+    text-align: left;
   }
   .konflikt {
     display: flex;

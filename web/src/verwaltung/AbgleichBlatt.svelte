@@ -98,7 +98,13 @@
       <Laden fehler={ergebnis.text} nochmals={() => void abgleich.suchen()} />
     {:else if ergebnis?.art === 'fertig'}
       {#if ergebnis.treffer.length === 0}
-        <p class="leer">Keine Treffer</p>
+        <p class="leer">
+          {#if abgleich.anbieter === 'google'}
+            Keine Treffer. Google Books begrenzt Anfragen ohne API-Schlüssel – anderen Anbieter versuchen.
+          {:else}
+            Keine Treffer
+          {/if}
+        </p>
       {:else}
         <ul class="liste">
           {#each ergebnis.treffer as t (t.trefferId)}

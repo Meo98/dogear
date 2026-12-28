@@ -176,4 +176,27 @@ class BearbeitenViewModelTest {
         warte(vm.gespeichert) { it }
         assertEquals(listOf("Clara C", "Dora D"), gesendet.single().autoren)
     }
+
+    @Test
+    fun `dateinameErkennenUndBereinigen`() {
+        assertEquals(true, siehtWieDateinameAus("Kafka_Der_Process"))
+        assertEquals(true, siehtWieDateinameAus("Der Process.EPUB"))
+        assertEquals(true, siehtWieDateinameAus("Kafka-Der-Process"))
+        assertEquals(false, siehtWieDateinameAus("Der Process"))
+        assertEquals(false, siehtWieDateinameAus("Jean-Paul"))
+        assertEquals(false, siehtWieDateinameAus("Jede_ Frau"))
+        assertEquals("Kafka Der Process", titelVorschlag("Kafka_Der__Process.epub"))
+        assertNull(titelVorschlag("Der Process"))
+    }
+
+    @Test
+    fun `vorschlagFuelltTitelOhneZuSpeichern`() = runBlocking<Unit> {
+        val vm = neu(api(neuerStand = stand.copy(titel = "Kafka_Der_Process")))
+        fertig(vm)
+        vm.vorschlagUebernehmen()
+        assertEquals("Kafka Der Process", vm.titel.value)
+        assertEquals(0, gesendet.size)
+        // Titel ist jetzt sauber: kein weiterer Vorschlag.
+        assertNull(titelVorschlag(vm.titel.value))
+    }
 }

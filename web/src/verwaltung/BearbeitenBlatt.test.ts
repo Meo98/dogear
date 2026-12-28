@@ -148,4 +148,21 @@ describe('BearbeitenBlatt', () => {
     expect(feld('Nr.').value).toBe('2/3');
     expect(schliessen).not.toHaveBeenCalled();
   });
+
+  it('vorschlagFuerDateinamenTitelFuelltFeldOhneSpeichern', async () => {
+    oeffnen();
+    const knopf = await screen.findByRole('button', { name: 'Vorschlag: Kafka Der Process übernehmen' });
+    await fireEvent.click(knopf);
+    expect(feld('Titel').value).toBe('Kafka Der Process');
+    expect(puts()).toHaveLength(0);
+    // Titel ist jetzt sauber: Vorschlag verschwindet.
+    expect(screen.queryByRole('button', { name: /Vorschlag/ })).toBeNull();
+  });
+
+  it('keinVorschlagBeiEchtemTitel', async () => {
+    lesen = () => json(200, stand({ titel: 'Der Process' }));
+    oeffnen();
+    await screen.findByLabelText('Titel');
+    expect(screen.queryByRole('button', { name: /Vorschlag/ })).toBeNull();
+  });
 });

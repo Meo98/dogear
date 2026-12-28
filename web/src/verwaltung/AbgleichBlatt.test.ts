@@ -175,7 +175,28 @@ describe('AbgleichBlatt', () => {
     suche = () => json(200, []);
     render(AbgleichBlatt);
     abgleich.oeffnen(buch, 1700);
+    await screen.findByText(/Keine Treffer/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Open Library' }));
     expect(await screen.findByText('Keine Treffer')).toBeTruthy();
+  });
+
+  it('keineTrefferGoogleZeigtHinweis', async () => {
+    suche = () => json(200, []);
+    render(AbgleichBlatt);
+    abgleich.oeffnen(buch, 1700);
+    expect(
+      await screen.findByText('Keine Treffer. Google Books begrenzt Anfragen ohne API-Schlüssel – anderen Anbieter versuchen.'),
+    ).toBeTruthy();
+  });
+
+  it('keineTrefferAndererAnbieterNormalerText', async () => {
+    suche = () => json(200, []);
+    render(AbgleichBlatt);
+    abgleich.oeffnen(buch, 1700);
+    await screen.findByText(/Keine Treffer/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Open Library' }));
+    expect(await screen.findByText('Keine Treffer')).toBeTruthy();
+    expect(screen.queryByText(/begrenzt Anfragen/)).toBeNull();
   });
 
   it('vorschauFehlerZeigtText', async () => {

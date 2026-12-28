@@ -98,6 +98,10 @@ private fun Formular(vm: BearbeitenViewModel, modifier: Modifier) {
             }
         }
         Feld(vm.titel, "titel", fehlerFeld, MAX_TITEL)
+        val titel by vm.titel.collectAsStateWithLifecycle()
+        titelVorschlag(titel)?.let { v ->
+            TextButton(onClick = vm::vorschlagUebernehmen) { Text("Vorschlag: $v übernehmen") }
+        }
         Feld(vm.autor, "autoren", fehlerFeld, MAX_AUTOR_FELD, hilfe = "Mehrere mit Komma trennen, höchstens $MAX_AUTOREN Autoren")
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Feld(vm.reihe, "reihe", fehlerFeld, MAX_REIHE, Modifier.weight(1f))
