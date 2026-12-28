@@ -91,9 +91,13 @@ internal fun AbsItem.zuEintrag(): VerwaltungsEintrag =
 
 private val REIHEN_NUMMER = Regex("[0-9A-Za-z.,-]*")
 
-/** Steuerzeichen (C0, DEL, C1); [erlaubt] nimmt einzelne davon aus. */
+/** Bidi-Steuerzeichen (ALM, LRM/RLM, LRE…RLO, LRI…PDI): sie drehen die Anzeige um («‮»-Trick). */
+private fun Char.istBidiSteuerzeichen(): Boolean =
+    this == '\u061C' || this == '\u200E' || this == '\u200F' || this in '\u202A'..'\u202E' || this in '\u2066'..'\u2069'
+
+/** Steuerzeichen (C0, DEL, C1) und Bidi-Steuerzeichen; [erlaubt] nimmt einzelne davon aus. */
 private fun String.hatSteuerzeichen(erlaubt: Set<Char> = emptySet()): Boolean =
-    any { it.isISOControl() && it !in erlaubt }
+    any { (it.isISOControl() || it.istBidiSteuerzeichen()) && it !in erlaubt }
 
 /** Beschreibung: `\n` und `\t` erlaubt, `\r` nur als Teil von `\r\n` (Formular unter Windows). */
 private fun String.beschreibungSteuerzeichenOk(): Boolean =
@@ -113,6 +117,39 @@ internal fun metadatenPruefen(m: MetadatenAendern): String? {
     if (nummer.length > 20 || !REIHEN_NUMMER.matches(nummer)) return "reihenNummer"
     val beschreibung = m.beschreibung.orEmpty()
     if (beschreibung.length > 20_000 || !beschreibung.beschreibungSteuerzeichenOk()) return "beschreibung"
+    return null
+}
+
+/** Autoren eines Treffers: ABS fügt sie mit `", "` zusammen (`GoogleBooks`/`Audible.cleanResult`). */
+internal fun AbsTreffer.autorenListe(): List<String> =
+    author.orEmpty().split(", ").map { it.trim() }.filter { it.isNotEmpty() }
+
+/**
+ * Der Name des ersten ungültigen gewählten Felds eines Treffers oder null. Anbieterwerte kommen ungeprüft
+ * von aussen; darum dieselben Grenzen wie [metadatenPruefen]. Felder, die der Treffer nicht hat, gehen
+ * ohnehin nicht mit ([trefferPatch]) und gelten als gültig. Die Beschreibung zählt als Text ([htmlZuText]),
+ * so wie Liber sie zeigt; ihr HTML säubert ABS.
+ */
+internal fun trefferPruefen(t: AbsTreffer, felder: Set<TrefferFeld>): String? {
+    if (TrefferFeld.TITEL in felder) {
+        val titel = t.title?.trim().orEmpty()
+        if (titel.isNotEmpty() && (titel.length > 300 || titel.none { it.isLetterOrDigit() } || titel.hatSteuerzeichen())) return "titel"
+    }
+    if (TrefferFeld.AUTOREN in felder) {
+        val autoren = t.autorenListe()
+        if (autoren.size > 10 || autoren.any { it.length > 200 || it.hatSteuerzeichen() }) return "autoren"
+    }
+    if (TrefferFeld.REIHE in felder) {
+        t.reiheVon()?.let { (name, nummer) ->
+            if (name.length > 200 || name.hatSteuerzeichen()) return "reihe"
+            val n = nummer.orEmpty()
+            if (n.length > 20 || !REIHEN_NUMMER.matches(n)) return "reihenNummer"
+        }
+    }
+    if (TrefferFeld.BESCHREIBUNG in felder) {
+        val text = t.description?.let(::htmlZuText).orEmpty()
+        if (text.length > 20_000 || !text.beschreibungSteuerzeichenOk()) return "beschreibung"
+    }
     return null
 }
 
@@ -238,7 +275,7 @@ private fun reihenJson(reihen: List<AbsReihe>) = buildJsonArray {
 
 /**
  * Der Body für `PATCH /api/items/{id}/media` allein aus dem gespeicherten Treffer [t] (Ruling 6/7), nur mit
- * den gewählten [felder]n; null, wenn keines davon etwas beiträgt. Ein Feld, das der Treffer nicht hat,
+ * den gewählten [felder]n; null, wenn keines davon etwas beiträgt. [t] muss [trefferPruefen] bestanden haben. Ein Feld, das der Treffer nicht hat,
  * bleibt in ABS unverändert (wird nie geleert).
  *
  * - `TITEL` → `title`; `AUTOREN` → `authors` aus `author.split(", ")` (so fügt ABS sie zusammen).
@@ -251,7 +288,7 @@ internal fun trefferPatch(alt: AbsItem, t: AbsTreffer, felder: Set<TrefferFeld>)
     val metadaten = buildJsonObject {
         if (TrefferFeld.TITEL in felder) t.title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it) }
         if (TrefferFeld.AUTOREN in felder) {
-            val autoren = t.author.orEmpty().split(", ").map { it.trim() }.filter { it.isNotEmpty() }
+            val autoren = t.autorenListe()
             if (autoren.isNotEmpty()) {
                 put("authors", buildJsonArray { autoren.forEach { a -> add(buildJsonObject { put("name", a) }) } })
             }

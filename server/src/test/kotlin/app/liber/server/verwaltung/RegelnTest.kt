@@ -206,6 +206,15 @@ class RegelnTest {
     }
 
     @Test
+    fun pruefenBidiSteuerzeichen() {
+        // Bidi-Steuerzeichen (U+202E u. a.) drehen die Anzeige um: wie C0/C1 ungültig.
+        assertEquals("titel", metadatenPruefen(aendern(titel = "Die \u202EgnuldnawreV")))
+        assertEquals("autoren", metadatenPruefen(aendern(autoren = listOf("Franz\u2066Kafka"))))
+        assertEquals("reihe", metadatenPruefen(aendern(reihe = "Tri\u200Flogie")))
+        assertEquals("beschreibung", metadatenPruefen(aendern(beschreibung = "a\u061Cb")))
+    }
+
+    @Test
     fun pruefenGueltigGibtNull() {
         assertNull(metadatenPruefen(aendern(reihe = "Trilogie", reihenNummer = "1.5", beschreibung = "Zeile\n\tZwei")))
         assertNull(metadatenPruefen(aendern(autoren = emptyList())))

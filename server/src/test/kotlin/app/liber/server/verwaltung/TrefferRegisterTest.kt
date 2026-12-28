@@ -74,4 +74,25 @@ class TrefferRegisterTest {
         assertEquals(ids.size, ids.toSet().size)
         assertNotEquals(ids[0], ids[1])
     }
+
+    @Test
+    fun beschreibungGekappt() {
+        val reg = TrefferRegister()
+        val lang = AbsTreffer(title = "Lang", description = "a".repeat(30_000))
+        val id = reg.ablegen("usr_1", "li_1", lang)
+        assertEquals(20_000, reg.holen("usr_1", "li_1", id)!!.description!!.length)
+        // Ein Surrogatpaar wird an der Grenze nicht zerschnitten.
+        val emoji = AbsTreffer(title = "Emoji", description = "a".repeat(19_999) + "\uD83D\uDCDA" + "b")
+        val e = reg.holen("usr_1", "li_1", reg.ablegen("usr_1", "li_1", emoji))!!.description!!
+        assertEquals("a".repeat(19_999), e)
+    }
+
+    @Test
+    fun falscheIdLaengeNull() {
+        val reg = TrefferRegister()
+        val id = reg.ablegen("usr_1", "li_1", t1)
+        assertNull(reg.holen("usr_1", "li_1", id + "A"))
+        assertNull(reg.holen("usr_1", "li_1", id.dropLast(1)))
+        assertNull(reg.holen("usr_1", null, ""))
+    }
 }

@@ -73,6 +73,9 @@ internal const val COVER_IM_BUCHORDNER = "Cover liegen in ABS im Buchordner – 
 /** 404, wenn ein Treffer fehlt, abgelaufen ist oder einem anderen Konto bzw. Buch gehört. */
 internal const val TREFFER_ABGELAUFEN = "Treffer abgelaufen – bitte neu suchen"
 
+/** 502, wenn ABS das Cover eines Treffers nicht laden konnte (400 aus `uploadCover`); ABS ändert dann nichts. */
+internal const val COVER_NICHT_GELADEN = "Cover konnte nicht geladen werden"
+
 /** Höchstens so viele Treffer je Suche gehen an den Client (und ins Register). */
 private const val MAX_TREFFER = 20
 
@@ -274,10 +277,22 @@ fun Route.verwaltungRouten(
                     if (!ich.hochladen) return@post call.respond(HttpStatusCode.Forbidden, Fehler(KEINE_BERECHTIGUNG))
                     if (ich.coverImBuchordner) return@post call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
                 }
+                // Anbieterwerte wie Formularwerte prüfen (Grenzen aus Task 5); 422, weil der Treffer, nicht die Anfrage, ungültig ist.
+                trefferPruefen(t, felder)?.let { feld ->
+                    return@post call.respond(HttpStatusCode.UnprocessableEntity, Fehler("Ungültig: $feld"))
+                }
                 val alt = verwaltung.item(token, id)
                 if (wahl.stand != alt.updatedAt) return@post call.respond(HttpStatusCode.Conflict, Fehler(INZWISCHEN_GEAENDERT))
                 val patch = trefferPatch(alt, t, felder) ?: return@post call.respond(alt.zuMetadatenStand())
-                verwaltung.mediaSetzen(token, id, patch)
+                try {
+                    verwaltung.mediaSetzen(token, id, patch)
+                } catch (e: AbsFehler) {
+                    // ABS antwortet 400, wenn es das Bild hinter `url` nicht laden kann, und ändert dann gar nichts.
+                    if (e.status == 400 && "url" in patch) {
+                        return@post call.respond(HttpStatusCode.BadGateway, Fehler(COVER_NICHT_GELADEN))
+                    }
+                    throw e
+                }
                 call.respond(verwaltung.item(token, id).zuMetadatenStand())
             }
         }
@@ -317,7 +332,7 @@ private fun AbsTreffer.zuTreffer(trefferId: String, anbieter: String): Treffer {
         reihe = reihe?.first,
         reihenNummer = reihe?.second,
         beschreibung = description?.let(::htmlZuText)?.takeIf { it.isNotEmpty() },
-        hatCover = cover != null,
+        hatCover = !cover.isNullOrBlank(),
     )
 }
 

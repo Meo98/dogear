@@ -63,9 +63,11 @@ class AbgleichTest {
     private fun abs(
         anfragen: MutableList<HttpRequestData>,
         authorize: String = admin,
+        openlibrary: String = "[]",
+        coverFehler: Boolean = false,
     ): suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData {
         var item = LiberJson.parseToJsonElement(fixture("item-expanded-reihen.json")).jsonObject
-        return { req ->
+        return abs@{ req ->
             anfragen += req
             val pfad = req.url.encodedPath
             when {
@@ -73,6 +75,8 @@ class AbgleichTest {
                     antwortJson(if (req.headers[HttpHeaders.Authorization] == "Bearer ANDERER-TOKEN") anderer else authorize)
                 pfad == "/api/items/li_reihen" && req.method == HttpMethod.Get -> antwortJson(item.toString())
                 pfad == "/api/items/li_reihen/media" && req.method == HttpMethod.Patch -> {
+                    // Wie ABS (`updateMedia` → `uploadCover`): Download gescheitert = 400, nichts geändert.
+                    if (coverFehler && "url" in req.json()) return@abs respond("Failed to download image from url", HttpStatusCode.BadRequest)
                     item = JsonObject(item + ("updatedAt" to JsonPrimitive(stand0 + 1000)))
                     antwortJson("""{"updated":true,"libraryItem":$item}""")
                 }
@@ -80,6 +84,7 @@ class AbgleichTest {
                     "google" -> antwortJson(fixture("search-books-google.json"))
                     "audible.de" -> antwortJson(fixture("search-books-audible.json"))
                     "itunes" -> antwortJson("""{"error":"kaputt"}""")
+                    "openlibrary" -> antwortJson(openlibrary)
                     else -> antwortJson("[]")
                 }
                 else -> respond("", HttpStatusCode.NotFound)
@@ -373,6 +378,85 @@ class AbgleichTest {
             assertEquals(HttpStatusCode.Forbidden, uebernehmen("AAAAAAAAAAAAAAAAAAAAAA", TrefferFeld.TITEL).status)
             assertEquals(emptyList(), anfragen.suchen())
             assertEquals(emptyList(), anfragen.patches())
+        }
+    }
+
+    /** Ein Treffer je Eintrag; ABS liefert ihn so, Liber muss ihn vor dem PATCH wie ein Formular prüfen. */
+    private fun treffersListe(vararg t: JsonObject) = JsonArray(t.toList()).toString()
+
+    private fun t(titel: String = "Die Verwandlung", autor: String? = null, reihe: String? = null, nummer: String? = null, beschreibung: String? = null, cover: String? = null) =
+        buildJsonObject {
+            put("title", titel)
+            autor?.let { put("author", it) }
+            reihe?.let { r -> put("series", buildJsonArray { add(buildJsonObject { put("series", r); put("sequence", nummer?.let { JsonPrimitive(it) } ?: JsonNull) }) }) }
+            beschreibung?.let { put("description", it) }
+            cover?.let { put("cover", it) }
+        }
+
+    @Test
+    fun unsichereTrefferWerte422() {
+        val faelle = listOf(
+            t(titel = "Die\u0000Verwandlung") to (TrefferFeld.TITEL to "titel"),
+            t(titel = "Die \u202EgnuldnawreV") to (TrefferFeld.TITEL to "titel"),
+            t(titel = "x".repeat(301)) to (TrefferFeld.TITEL to "titel"),
+            t(titel = "!!!") to (TrefferFeld.TITEL to "titel"),
+            t(autor = (1..11).joinToString(", ") { "Autor $it" }) to (TrefferFeld.AUTOREN to "autoren"),
+            t(autor = "a".repeat(201)) to (TrefferFeld.AUTOREN to "autoren"),
+            t(autor = "Franz\u2066Kafka") to (TrefferFeld.AUTOREN to "autoren"),
+            t(reihe = "r".repeat(201)) to (TrefferFeld.REIHE to "reihe"),
+            t(reihe = "Kafka", nummer = "3 <b>") to (TrefferFeld.REIHE to "reihenNummer"),
+            t(beschreibung = "<p>a\u0007b</p>") to (TrefferFeld.BESCHREIBUNG to "beschreibung"),
+        )
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen, openlibrary = treffersListe(*faelle.map { it.first }.toTypedArray()))) {
+            val liste = treffer(suchen(anbieter = "openlibrary").bodyAsText())
+            assertEquals(faelle.size, liste.size)
+            faelle.forEachIndexed { i, (_, erwartet) ->
+                val (feld, name) = erwartet
+                val r = uebernehmen(liste[i].trefferId, feld)
+                assertEquals(HttpStatusCode.UnprocessableEntity, r.status, "Fall $i: ${r.bodyAsText()}")
+                assertEquals(Fehler("Ungültig: $name"), fehler(r.bodyAsText()), "Fall $i")
+            }
+            assertEquals(emptyList(), anfragen.patches())
+            // Ein ungültiges, aber nicht gewähltes Feld hält nichts auf.
+            val ok = uebernehmen(liste[0].trefferId, TrefferFeld.COVER)
+            assertEquals(HttpStatusCode.OK, ok.status, ok.bodyAsText())
+        }
+    }
+
+    @Test
+    fun leeresCoverOhneHatCover() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen, openlibrary = treffersListe(t(cover = "  "), t(cover = "https://covers.openlibrary.org/b/OLID/X-L.jpg")))) {
+            val liste = treffer(suchen(anbieter = "openlibrary").bodyAsText())
+            assertFalse(liste[0].hatCover)
+            assertTrue(liste[1].hatCover)
+        }
+    }
+
+    @Test
+    fun falscheIdLaenge404() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen)) {
+            val id = treffer(suchen().bodyAsText())[0].trefferId
+            for (falsch in listOf(id + "A", id.dropLast(1), "x".repeat(5000))) {
+                val r = uebernehmen(falsch, TrefferFeld.TITEL)
+                assertEquals(HttpStatusCode.NotFound, r.status)
+                assertEquals(Fehler(TREFFER_ABGELAUFEN), fehler(r.bodyAsText()))
+            }
+            assertEquals(emptyList(), anfragen.patches())
+        }
+    }
+
+    @Test
+    fun coverDownloadFehler502() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen, coverFehler = true)) {
+            val id = treffer(suchen().bodyAsText())[0].trefferId
+            val r = uebernehmen(id, TrefferFeld.TITEL, TrefferFeld.COVER)
+            assertEquals(HttpStatusCode.BadGateway, r.status)
+            assertEquals(Fehler(COVER_NICHT_GELADEN), fehler(r.bodyAsText()))
+            assertEquals(1, anfragen.patches().size)
         }
     }
 }
