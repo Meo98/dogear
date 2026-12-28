@@ -47,7 +47,7 @@ und nur mit dem eigenen Server dahinter.
             v                                  v
   Liber-Server (Kotlin, Ktor)  ---- liest ---->  Bücherordner
             |        |                            (CBR/CBZ-Seiten, gerendert und zwischengespeichert)
-            |        +-- startet lokal: readium-CLI (EPUB/PDF für den Browser)
+            |        +-- startet lokal: readium-CLI (EPUB für den Browser)
             |  HTTP-API
             v
   Audiobookshelf  (Bibliothek, Konten, Lesefortschritt)
@@ -64,10 +64,11 @@ und nur mit dem eigenen Server dahinter.
   Svelte-App (`LIBER_WEB_DIR`) und dieselbe API aus. Der Browser meldet sich einmal an;
   das Audiobookshelf-Token behält der Server, der Browser bekommt nur ein
   Sitzungs-Cookie.
-- **EPUB und PDF im Browser laufen über Readium.** Der Server startet das
+- **EPUB im Browser läuft über Readium.** Der Server startet das
   [`readium`-CLI](https://github.com/readium/cli) als lokalen Kindprozess (nur auf
   127.0.0.1, nur für `MEDIEN_DIR`) und reicht dessen Readium Web Publication an die
-  Web-Leseansicht weiter, ohne die Skripte aus dem Buch.
+  Web-Leseansicht weiter, ohne die Skripte aus dem Buch. PDFs zeigt PDF.js an, dafür
+  braucht es kein `readium`.
 
 ## Voraussetzungen
 
@@ -75,7 +76,7 @@ und nur mit dem eigenen Server dahinter.
 - Ein Linux-Rechner für den Liber-Server mit Lesezugriff auf den Bücherordner, dazu
   `unrar` für CBR-Comics (CBZ geht auch ohne)
 - Android 9 oder neuer für die App, oder ein aktueller Browser für die Web-Oberfläche
-- Für EPUB und PDF im Browser: das `readium`-CLI (das Nix-Paket bringt es mit)
+- Für EPUB im Browser: das `readium`-CLI (das Nix-Paket bringt es mit)
 - Ein Weg vom Handy zum Server, am besten über HTTPS (die App erlaubt kein
   unverschlüsseltes HTTP). Ein VPN wie Tailscale mit `tailscale serve` passt gut. Die
   Web-Oberfläche braucht HTTPS oder `localhost`, weil ihr Sitzungs-Cookie `Secure` ist.
@@ -100,7 +101,7 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `STATE_DIR` | `/var/lib/liber` | Anfragen-Datenbank `liber.db` und Cover-Schlüssel; eine alte `dogear.db` wird beim Start übernommen |
 | `UNRAR` | `unrar` | Pfad zum Programm `unrar` |
 | `LIBER_WEB_DIR` | vom Nix-Paket gesetzt | Ordner mit der gebauten Web-Oberfläche (`index.html`, `assets/`, `pdfjs/`); fehlt er, gibt es keine Web-Oberfläche, die API läuft weiter |
-| `READIUM` | vom Nix-Paket gesetzt | Pfad zum Programm `readium`; fehlt er, lassen sich EPUB und PDF nicht im Browser lesen |
+| `READIUM` | vom Nix-Paket gesetzt | Pfad zum Programm `readium`; fehlt er, lassen sich EPUB nicht im Browser lesen (PDF geht trotzdem) |
 | `LIBER_ORIGIN` | leer | Zusätzlich erlaubte `Origin`-Werte für die Web-Oberfläche (Komma-Liste, z. B. `https://<server>:8924`), nur nötig, wenn ein Proxy den `Host`-Header umschreibt |
 
 Das Nix-Paket (`nix build .#server`) belegt `LIBER_WEB_DIR` und `READIUM` vor; selbst
@@ -200,7 +201,8 @@ Sicherheit in Kürze:
   sieht es nie. API-Anfragen von fremden Origins werden abgelehnt, und Änderungen
   brauchen einen Zusatz-Header, den fremde Seiten nicht schicken können.
 - Jede Antwort trägt eine strenge Content Security Policy (keine Inline-Skripte).
-  Buchinhalte (EPUB/PDF über Readium) kommen mit `script-src 'none'`; Skripte und
+  Buchinhalte (EPUB über Readium, Buchdateien, Cover, Audio) kommen mit
+  `script-src 'none'` in einer Sandbox und nur mit erlaubtem Dateityp; Skripte und
   `on…`-Attribute in EPUB-Dateien entfernt der Server, Skriptdateien liefert er nie aus.
 
 ## Web entwickeln

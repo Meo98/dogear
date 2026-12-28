@@ -21,7 +21,7 @@ data class Einstellungen(
     val vorschlagSprache: String? = "ger",
     /** Ordner mit dem Web-Build (`index.html`, `assets/`, `pdfjs/`); null = keine Web-Oberfläche. */
     val webDir: Path? = null,
-    /** Pfad zum `readium`-Programm (EPUB/PDF fürs Web); null = kein Lesen im Browser. */
+    /** Pfad zum `readium`-Programm (EPUB fürs Web); null = kein EPUB im Browser (PDF läuft über PDF.js). */
     val readium: String? = null,
     /**
      * Zusätzlich erlaubte `Origin`-Werte (LIBER_ORIGIN, Komma-Liste exakter Origins wie

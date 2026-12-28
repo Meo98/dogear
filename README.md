@@ -47,7 +47,7 @@ server behind it.
             v                                  v
   Liber server (Kotlin, Ktor)  ---- reads ---->  your book folder
             |        |                            (CBR/CBZ pages, rendered and cached)
-            |        +-- starts locally: readium CLI (EPUB/PDF for the browser)
+            |        +-- starts locally: readium CLI (EPUB for the browser)
             |  HTTP API
             v
   Audiobookshelf  (library, accounts, reading progress)
@@ -64,10 +64,11 @@ server behind it.
 - **The web interface comes from the same server.** The server serves the built
   Svelte app (`LIBER_WEB_DIR`) and the same API. The browser signs in once; the server
   keeps the Audiobookshelf token and gives the browser only a session cookie.
-- **EPUB and PDF in the browser go through Readium.** The server starts the
+- **EPUB in the browser goes through Readium.** The server starts the
   [`readium` CLI](https://github.com/readium/cli) as a local child process (only on
   127.0.0.1, only for `MEDIEN_DIR`) and passes its Readium Web Publication on to the
-  web reader, with scripts from the book filtered out.
+  web reader, with scripts from the book filtered out. PDFs are shown with PDF.js
+  and need no `readium`.
 
 ## Requirements
 
@@ -75,7 +76,7 @@ server behind it.
 - A Linux machine for the Liber server with read access to the book folder, and
   `unrar` for CBR comics (CBZ works without it)
 - Android 9 or newer for the app, or a current browser for the web interface
-- For reading EPUB and PDF in the browser: the `readium` CLI (the Nix package brings it)
+- For reading EPUB in the browser: the `readium` CLI (the Nix package brings it)
 - A way to reach the server from your phone, ideally over HTTPS (the app does not
   allow plain HTTP). A VPN such as Tailscale with `tailscale serve` works well. The
   web interface needs HTTPS or `localhost`, because its session cookie is `Secure`.
@@ -100,7 +101,7 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `STATE_DIR` | `/var/lib/liber` | Requests database `liber.db` and cover key; an old `dogear.db` is taken over on start |
 | `UNRAR` | `unrar` | Path of the `unrar` program |
 | `LIBER_WEB_DIR` | set by the Nix package | Folder with the built web interface (`index.html`, `assets/`, `pdfjs/`); unset = no web interface, the API still works |
-| `READIUM` | set by the Nix package | Path of the `readium` program; unset = EPUB and PDF cannot be read in the browser |
+| `READIUM` | set by the Nix package | Path of the `readium` program; unset = EPUB cannot be read in the browser (PDF still works) |
 | `LIBER_ORIGIN` | empty | Extra allowed `Origin` values for the web interface (comma-separated, e.g. `https://<server>:8924`), only needed if a proxy rewrites the `Host` header |
 
 The Nix package (`nix build .#server`) presets `LIBER_WEB_DIR` and `READIUM`; values
@@ -198,7 +199,8 @@ Security in short:
   sees it. API requests from another origin are refused, and changes need an
   extra header that other sites cannot send.
 - Every response carries a strict Content Security Policy (no inline scripts).
-  Book content (EPUB/PDF via Readium) is served with `script-src 'none'`; scripts and
+  Book content (EPUB via Readium, book files, covers, audio) is served with
+  `script-src 'none'` in a sandbox and only with an allowed file type; scripts and
   `on…` attributes in EPUB files are removed on the server, and script files are
   never served.
 
