@@ -135,7 +135,9 @@ fun DetailScreen(
     val coverVersion by vm.coverVersion.collectAsStateWithLifecycle()
     val kontext = LocalContext.current
     // Neues Cover: erst den Bild-Cache des Buchs leeren, dann das Cover neu zusammensetzen (lädt frisch).
-    var bildVersion by rememberSaveable { mutableIntStateOf(0) }
+    // Nur remember, nicht rememberSaveable: nach einem Prozesstod beginnt coverVersion im neuen ViewModel
+    // wieder bei 0; ein gespeicherter alter Stand würde den nächsten Cache-Leerlauf überspringen.
+    var bildVersion by remember { mutableIntStateOf(0) }
     LaunchedEffect(coverVersion) {
         if (coverVersion == 0 || coverVersion == bildVersion) return@LaunchedEffect
         try {
