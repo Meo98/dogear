@@ -64,15 +64,7 @@ class ReadiumDienst(
             }
         }
         naechsterVersuchAb?.let { if (uhr() < it) return null }
-        val ok = withContext(Dispatchers.IO) {
-            try {
-                starten()
-            } catch (e: Exception) {
-                // z. B. MEDIEN_DIR fehlt oder kein freier Port: Fehlstart, nicht nach aussen werfen.
-                log.warn("Readium nicht startbar: {}", e.toString())
-                false
-            }
-        }
+        val ok = withContext(Dispatchers.IO) { startenOderFalse() }
         if (ok) {
             gestartetUm = uhr()
             naechsterVersuchAb = null
@@ -88,6 +80,49 @@ class ReadiumDienst(
         gestoppt = true
         prozess?.let { beenden(it) }
         prozess = null
+    }
+
+    /**
+     * Kennung des Programms für ETags ([PubProxy]): erste Zeile von `<programm> --version`; scheitert das, der
+     * echte Pfad des Programms (unter Nix mit Store-Hash, ändert sich also mit jedem Update). Einmal ermittelt,
+     * blockierend (höchstens [VERSION_ZEIT_MS]).
+     */
+    fun fassung(): String = fassungWert
+
+    private val fassungWert: String by lazy { versionLesen() ?: echterPfad() }
+
+    private fun versionLesen(): String? = try {
+        val p = ProcessBuilder(programm, "--version").redirectErrorStream(true).start()
+        p.outputStream.close()
+        if (!p.waitFor(VERSION_ZEIT_MS, TimeUnit.MILLISECONDS)) {
+            beenden(p)
+            null
+        } else if (p.exitValue() != 0) {
+            null
+        } else {
+            p.inputStream.bufferedReader().use { it.readLine() }?.trim()?.take(ZEILE_MAX)?.takeIf { it.isNotEmpty() }
+        }
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        null
+    } catch (e: IOException) {
+        null
+    }
+
+    private fun echterPfad(): String = runCatching { Path.of(programm).toRealPath().toString() }.getOrDefault(programm)
+
+    /** [starten], aber jeder Fehler ist ein Fehlstart (false) statt einer Ausnahme. Blockierend. */
+    internal fun startenOderFalse(): Boolean = try {
+        starten()
+    } catch (e: InterruptedException) {
+        // Unterbrochen (z. B. beim Herunterfahren): Fehlstart, aber das Interrupt-Flag bleibt für den Aufrufer.
+        Thread.currentThread().interrupt()
+        log.warn("Readium-Start unterbrochen")
+        false
+    } catch (e: Exception) {
+        // z. B. MEDIEN_DIR fehlt oder kein freier Port: Fehlstart, nicht nach aussen werfen.
+        log.warn("Readium nicht startbar: {}", e.toString())
+        false
     }
 
     /** Startet den Prozess und wartet, bis er antwortet; wirft z. B. bei fehlendem Programm oder Ordner. */
@@ -180,6 +215,7 @@ class ReadiumDienst(
         const val FRUEHER_ABSTURZ_MS = 30_000L
         const val WARTEN_NACH_ABSTURZ_MS = 5_000L
         const val ZEILE_MAX = 300
+        const val VERSION_ZEIT_MS = 5_000L
     }
 }
 

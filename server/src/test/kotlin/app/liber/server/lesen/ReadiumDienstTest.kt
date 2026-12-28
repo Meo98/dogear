@@ -134,6 +134,56 @@ class ReadiumDienstTest {
         assertEquals(2, d.startVersuche)
     }
 
+    /** Ausführbares Shell-Skript als Ersatz für `readium`. */
+    private fun skript(name: String, inhalt: String): String {
+        val datei = Files.createTempDirectory("liber-skript").resolve(name)
+        Files.writeString(datei, "#!/bin/sh\n$inhalt\n")
+        datei.toFile().setExecutable(true)
+        return datei.toString()
+    }
+
+    @Test
+    fun fassungAusVersion() {
+        val programm = skript("readium", "echo \"readium version v9.9.9 (test)\"; echo zweite Zeile")
+        assertEquals("readium version v9.9.9 (test)", dienst(programm).fassung())
+    }
+
+    @Test
+    fun fassungOhneProgrammIstDerPfad() {
+        assertEquals("/gibt/es/nicht", dienst("/gibt/es/nicht").fassung())
+        // Antwortet nicht mit Erfolg: ebenfalls der (echte) Pfad.
+        val kaputt = skript("readium", "exit 3")
+        assertEquals(Path.of(kaputt).toRealPath().toString(), dienst(kaputt).fassung())
+    }
+
+    @Test
+    fun fassungEchtesReadium() {
+        val programm = readiumProgramm()
+        assertTrue(dienst(programm).fassung().startsWith("readium version v"), dienst(programm).fassung())
+    }
+
+    @Test
+    fun unterbrochenerStartBehaeltInterrupt() {
+        // Lauscht nie: der Start wartet bis zu 10 s auf eine Antwort.
+        val programm = skript("readium", "read x")
+        val d = dienst(programm)
+        var ergebnis: Boolean? = null
+        var unterbrochen = false
+        val t = Thread {
+            ergebnis = d.startenOderFalse()
+            unterbrochen = Thread.currentThread().isInterrupted
+        }
+        t.start()
+        Thread.sleep(500)
+        t.interrupt()
+        t.join(5_000)
+        assertTrue(!t.isAlive, "Start hängt trotz Interrupt")
+        assertEquals(false, ergebnis)
+        assertTrue(unterbrochen, "Interrupt-Flag geschluckt")
+        // Kein halb gestarteter Prozess bleibt zurück.
+        assertTrue(ProcessHandle.current().children().noneMatch { it.info().commandLine().orElse("").contains(programm) })
+    }
+
     private fun abschiessen(pid: Long) {
         ProcessHandle.of(pid).ifPresent { it.destroyForcibly(); it.onExit().get() }
     }
