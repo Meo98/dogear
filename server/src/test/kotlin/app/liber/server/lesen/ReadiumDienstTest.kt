@@ -84,16 +84,58 @@ class ReadiumDienstTest {
     }
 
     @Test
+    fun ohneMedienordnerNullMitWartezeit() = runBlocking {
+        var jetzt = 1_000_000L
+        // Programm egal: der Start scheitert schon am fehlenden Ordner, ohne Ausnahme nach aussen.
+        val d = ReadiumDienst("/bin/true", ordner.resolve("fehlt"), { jetzt }).also { dienste += it }
+        assertNull(d.basis())
+        assertEquals(1, d.startVersuche)
+        jetzt += 29_000
+        assertNull(d.basis())
+        assertEquals(1, d.startVersuche, "vor 30 s kein neuer Startversuch")
+        jetzt += 1_000
+        assertNull(d.basis())
+        assertEquals(2, d.startVersuche, "nach 30 s neuer Startversuch")
+    }
+
+    @Test
     fun nachAbsturzNeuGestartet() = runBlocking {
         val programm = readiumProgramm()
-        val d = dienst(programm)
+        var jetzt = 1_000_000L
+        val d = dienst(programm) { jetzt }
         assertNotNull(d.basis())
         val pid = assertNotNull(d.pid())
-        ProcessHandle.of(pid).ifPresent { it.destroyForcibly(); it.onExit().get() }
+        // Lief der Prozess lange genug, startet der nächste Aufruf sofort neu.
+        jetzt += 60_000
+        abschiessen(pid)
         val neu = assertNotNull(d.basis(), "nach dem Absturz wieder gestartet")
         assertNotEquals(pid, d.pid())
+        assertEquals(2, d.startVersuche)
         // Der neue Prozess antwortet; jede HTTP-Statusnummer genügt.
         assertTrue(holen(neu.removeSuffix("/webpub") + "/").first in 100..599)
+    }
+
+    @Test
+    fun fruehAbsturzKurzeWartezeit() = runBlocking {
+        val programm = readiumProgramm()
+        var jetzt = 1_000_000L
+        val d = dienst(programm) { jetzt }
+        assertNotNull(d.basis())
+        // Absturz kurz nach dem Start: 5 s Pause, damit nicht jede Anfrage einen Start bezahlt.
+        jetzt += 1_000
+        abschiessen(assertNotNull(d.pid()))
+        assertNull(d.basis())
+        assertEquals(1, d.startVersuche, "kein sofortiger Neustart nach frühem Absturz")
+        jetzt += 4_900
+        assertNull(d.basis())
+        assertEquals(1, d.startVersuche)
+        jetzt += 100
+        assertNotNull(d.basis(), "nach 5 s wieder gestartet")
+        assertEquals(2, d.startVersuche)
+    }
+
+    private fun abschiessen(pid: Long) {
+        ProcessHandle.of(pid).ifPresent { it.destroyForcibly(); it.onExit().get() }
     }
 
     private fun readiumProgramm(): String {

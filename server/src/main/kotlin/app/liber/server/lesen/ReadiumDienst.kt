@@ -20,8 +20,10 @@ import kotlin.concurrent.thread
  * (RWPM-Manifest, Ressourcen, Positionen). Er lauscht nur auf 127.0.0.1 und sieht nur `medienDir`;
  * nach aussen geht er nie direkt, sondern über den Pub-Proxy des Servers.
  *
- * Gestartet wird beim ersten [basis]-Aufruf und nach einem Absturz. Nach einem Fehlstart (Programm fehlt,
- * keine Antwort innert 10 s) gibt es frühestens nach 30 s einen neuen Versuch.
+ * Gestartet wird beim ersten [basis]-Aufruf und nach einem Absturz. Nach einem Fehlstart (Programm oder
+ * Ordner fehlt, keine Antwort innert 10 s) gibt es frühestens nach 30 s einen neuen Versuch. Stürzt der
+ * Prozess innert 30 s nach dem Start ab, wartet der Neustart 5 s, damit nicht jede Anfrage einen Start
+ * bezahlt; nach längerem Lauf wird sofort neu gestartet.
  */
 class ReadiumDienst(
     private val programm: String,
@@ -32,7 +34,11 @@ class ReadiumDienst(
 
     @Volatile private var prozess: Process? = null
     private var port = 0
-    private var letzterFehlstart: Long? = null
+    /** Zeitpunkt des letzten erfolgreichen Starts (nach [uhr]). */
+    private var gestartetUm = 0L
+
+    /** Vorher kein Startversuch (nach [uhr]); null = sofort. */
+    private var naechsterVersuchAb: Long? = null
 
     @Volatile private var gestoppt = false
 
@@ -49,16 +55,30 @@ class ReadiumDienst(
         val laufend = prozess
         if (laufend != null) {
             if (laufend.isAlive) return "http://127.0.0.1:$port/webpub"
-            log.warn("Readium beendet (Code {}), starte neu", laufend.exitValue())
             prozess = null
+            if (uhr() - gestartetUm < FRUEHER_ABSTURZ_MS) {
+                log.warn("Readium kurz nach dem Start beendet (Code {}), Neustart in 5 s", laufend.exitValue())
+                naechsterVersuchAb = uhr() + WARTEN_NACH_ABSTURZ_MS
+            } else {
+                log.warn("Readium beendet (Code {}), starte neu", laufend.exitValue())
+            }
         }
-        letzterFehlstart?.let { if (uhr() - it < WARTEN_NACH_FEHLSTART_MS) return null }
-        val ok = withContext(Dispatchers.IO) { starten() }
+        naechsterVersuchAb?.let { if (uhr() < it) return null }
+        val ok = withContext(Dispatchers.IO) {
+            try {
+                starten()
+            } catch (e: Exception) {
+                // z. B. MEDIEN_DIR fehlt oder kein freier Port: Fehlstart, nicht nach aussen werfen.
+                log.warn("Readium nicht startbar: {}", e.toString())
+                false
+            }
+        }
         if (ok) {
-            letzterFehlstart = null
+            gestartetUm = uhr()
+            naechsterVersuchAb = null
             "http://127.0.0.1:$port/webpub"
         } else {
-            letzterFehlstart = uhr()
+            naechsterVersuchAb = uhr() + WARTEN_NACH_FEHLSTART_MS
             null
         }
     }
@@ -70,6 +90,7 @@ class ReadiumDienst(
         prozess = null
     }
 
+    /** Startet den Prozess und wartet, bis er antwortet; wirft z. B. bei fehlendem Programm oder Ordner. */
     private fun starten(): Boolean {
         startVersuche++
         val frei = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
@@ -80,13 +101,21 @@ class ReadiumDienst(
             "--port", frei.toString(),
             "--cors-allowed-origin", "https://liber.invalid",
         )
-        val p = try {
-            ProcessBuilder(befehl).redirectErrorStream(true).start()
-        } catch (e: IOException) {
-            log.warn("Readium nicht startbar ({}): {}", programm, e.message)
-            return false
+        val p = ProcessBuilder(befehl).redirectErrorStream(true).start()
+        try {
+            ausgabeLesen(p)
+            if (aufAntwortWarten(p, frei)) return true
+        } catch (e: Exception) {
+            // Kein halb gestarteter Prozess bleibt zurück.
+            beenden(p)
+            throw e
         }
-        ausgabeLesen(p)
+        beenden(p)
+        return false
+    }
+
+    /** true = läuft und ist übernommen; false = Fehlstart (der Aufrufer beendet [p]). */
+    private fun aufAntwortWarten(p: Process, frei: Int): Boolean {
         val bis = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STARTZEIT_MS)
         while (System.nanoTime() < bis) {
             if (!p.isAlive) {
@@ -95,10 +124,7 @@ class ReadiumDienst(
             }
             if (antwortet(frei)) {
                 // stoppen() kam während des Starts: nicht als laufend übernehmen.
-                if (gestoppt) {
-                    beenden(p)
-                    return false
-                }
+                if (gestoppt) return false
                 port = frei
                 prozess = p
                 log.info("Readium läuft auf 127.0.0.1:{} (PID {})", frei, p.pid())
@@ -107,7 +133,6 @@ class ReadiumDienst(
             Thread.sleep(100)
         }
         log.warn("Readium antwortet nicht innert {} ms, wird beendet", STARTZEIT_MS)
-        beenden(p)
         return false
     }
 
@@ -152,6 +177,8 @@ class ReadiumDienst(
         val ausgabeLog = LoggerFactory.getLogger("app.liber.server.lesen.Readium")
         const val STARTZEIT_MS = 10_000L
         const val WARTEN_NACH_FEHLSTART_MS = 30_000L
+        const val FRUEHER_ABSTURZ_MS = 30_000L
+        const val WARTEN_NACH_ABSTURZ_MS = 5_000L
         const val ZEILE_MAX = 300
     }
 }
