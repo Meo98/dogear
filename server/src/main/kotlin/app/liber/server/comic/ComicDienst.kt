@@ -22,7 +22,11 @@ enum class Groesse(val langeSeite: Int) { GROSS(2000), KLEIN(400) }
 /** Seitenindex ausserhalb der Seitenliste. */
 class SeiteNichtGefunden(index: Int) : Exception("Seite $index gibt es nicht")
 
-class ComicDienst(private val cacheDir: Path) {
+/**
+ * [maxSeitenBytes]: grössere Seiten werden nicht entpackt (Schutz gegen Archivbomben); die
+ * Vorgabe 100 MiB liegt weit über echten Comicseiten.
+ */
+class ComicDienst(private val cacheDir: Path, private val maxSeitenBytes: Int = MAX_SEITEN_BYTES) {
 
     private class Seitenliste(val pfad: Path, val geaendert: Long, val groesse: Long, val eintraege: List<String>)
 
@@ -43,7 +47,8 @@ class ComicDienst(private val cacheDir: Path) {
         sperren.computeIfAbsent(ziel.toString()) { Mutex() }.withLock {
             if (Files.exists(ziel)) return ziel
             withContext(Dispatchers.IO) {
-                val bytes = oeffneArchiv(pfad).lesen(eintraege[index])
+                val bytes = oeffneArchiv(pfad).lesenBegrenzt(eintraege[index], maxSeitenBytes)
+                    ?: throw UngueltigesArchiv("Seite $index grösser als $maxSeitenBytes Bytes")
                 val jpeg = verkleinern(bytes, groesse.langeSeite)
                 Files.createDirectories(ordner)
                 val temp = Files.createTempFile(ordner, "seite", ".tmp")
@@ -117,5 +122,9 @@ class ComicDienst(private val cacheDir: Path) {
             schreiber.dispose()
         }
         return aus.toByteArray()
+    }
+
+    companion object {
+        const val MAX_SEITEN_BYTES = 100 * 1024 * 1024
     }
 }

@@ -129,6 +129,17 @@ class ComicTest {
     }
 
     @Test
+    fun seiteUeberGrenzeWirdAbgelehnt() = runBlocking<Unit> {
+        val dir = tmp()
+        val pfad = dir.resolve("gross.cbz").also { zip(it, listOf("s1.png" to pngBytes(50, 50))) }
+        val knapp = ComicDienst(dir.resolve("cache1"), maxSeitenBytes = 100)
+        assertFailsWith<UngueltigesArchiv> { knapp.seite("g1", pfad, 0, Groesse.KLEIN) }
+        // Mit der Vorgabegrenze geht dieselbe Seite durch.
+        val normal = ComicDienst(dir.resolve("cache2"))
+        assertNotNull(ImageIO.read(normal.seite("g2", pfad, 0, Groesse.KLEIN).toFile()))
+    }
+
+    @Test
     fun archivOhneBilderGibt422() {
         val medien = tmp()
         val pfad = medien.resolve("leer.cbz")

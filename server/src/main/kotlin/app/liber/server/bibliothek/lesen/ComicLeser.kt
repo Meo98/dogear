@@ -1,6 +1,7 @@
 package app.liber.server.bibliothek.lesen
 
 import app.liber.server.bibliothek.Reihe
+import app.liber.server.comic.ArchivZeitlimit
 import app.liber.server.comic.ComicArchiv
 import app.liber.server.comic.UngueltigesArchiv
 import app.liber.server.comic.oeffneArchiv
@@ -41,9 +42,14 @@ object ComicLeser {
 
     fun lesen(pfad: Path): Gelesen = lesen(pfad, Grenzen())
 
-    internal fun lesen(pfad: Path, grenzen: Grenzen): Gelesen {
+    /** [oeffnen] ist austauschbar, damit Tests ein `RarArchiv` mit falschem unrar einsetzen können. */
+    internal fun lesen(
+        pfad: Path,
+        grenzen: Grenzen,
+        oeffnen: (Path) -> ComicArchiv = ::oeffneArchiv,
+    ): Gelesen {
         val (archiv, namen) = try {
-            val a = oeffneArchiv(pfad)
+            val a = oeffnen(pfad)
             a to a.eintraege()
         } catch (e: UngueltigesArchiv) {
             throw UngueltigeDatei("Comic-Archiv nicht lesbar: ${e.message}", e)
@@ -64,12 +70,17 @@ object ComicLeser {
         var verbraucht = 0L
             private set
 
-        /** Höchstens [grenze] Bytes und nie mehr als das Restbudget; sonst null. Lesefehler → null. */
+        /**
+         * Höchstens [grenze] Bytes und nie mehr als das Restbudget; sonst null. Lesefehler → null,
+         * aber ein Zeitablauf von unrar macht die ganze Datei ungültig.
+         */
         fun lesen(eintrag: String, grenze: Int): ByteArray? {
             val rest = budget - verbraucht
             if (rest <= 0) return null
             val bytes = try {
                 archiv.lesenBegrenzt(eintrag, minOf(grenze.toLong(), rest).toInt())
+            } catch (e: ArchivZeitlimit) {
+                throw UngueltigeDatei("Comic-Archiv: ${e.message}", e)
             } catch (e: UngueltigesArchiv) {
                 null
             } catch (e: IOException) {

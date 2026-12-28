@@ -1,11 +1,18 @@
 package app.liber.server.comic
 
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
+import kotlin.concurrent.thread
 
 /** Archiv ist weder RAR noch ZIP oder enthält keine lesbaren Seiten. */
-class UngueltigesArchiv(meldung: String) : Exception(meldung)
+open class UngueltigesArchiv(meldung: String) : Exception(meldung)
+
+/** `unrar` lief länger als erlaubt und wurde beendet. */
+class ArchivZeitlimit(meldung: String) : UngueltigesArchiv(meldung)
 
 interface ComicArchiv {
     fun eintraege(): List<String>
@@ -56,48 +63,93 @@ class ZipArchiv(private val pfad: Path) : ComicArchiv {
     }
 }
 
-/** RAR über das Programm `unrar` (Pfad aus `UNRAR`, Vorgabe `unrar`); ohne Shell. */
+/**
+ * RAR über das Programm `unrar` (Pfad aus `UNRAR`, Vorgabe `unrar`); ohne Shell.
+ *
+ * Jeder Aufruf hat ein Zeitlimit ([zeitlimitMs]); danach wird unrar samt Kindprozessen beendet
+ * und [ArchivZeitlimit] geworfen. Die Namensliste ist auf [MAX_LISTE_BYTES] begrenzt. Namen mit
+ * Platzhaltern (`*`, `?`, `[`) werden abgelehnt, weil unrar sie als Maske auslegen würde.
+ */
 class RarArchiv(
     private val pfad: Path,
     private val unrar: String = System.getenv("UNRAR") ?: "unrar",
+    private val zeitlimitMs: Long = 30_000,
 ) : ComicArchiv {
 
-    override fun eintraege(): List<String> =
-        aufrufen(listOf(unrar, "lb", "--", pfad.toString())).toString(Charsets.UTF_8)
-            .lines().map { it.trimEnd('\r') }.filter { it.isNotEmpty() }
+    override fun eintraege(): List<String> {
+        val liste = aufrufen(listOf(unrar, "lb", "--", pfad.toString()), MAX_LISTE_BYTES)
+            ?: throw UngueltigesArchiv("Namensliste grösser als $MAX_LISTE_BYTES Bytes")
+        return liste.toString(Charsets.UTF_8).lines().map { it.trimEnd('\r') }.filter { it.isNotEmpty() }
+    }
 
     override fun lesen(eintrag: String): ByteArray =
-        aufrufen(listOf(unrar, "p", "-inul", "--", pfad.toString(), eintrag))
+        aufrufen(entpackBefehl(eintrag), MAX_ARRAY) ?: throw UngueltigesArchiv("Eintrag zu gross: $eintrag")
 
-    override fun lesenBegrenzt(eintrag: String, grenze: Int): ByteArray? {
-        val prozess = starten(listOf(unrar, "p", "-inul", "--", pfad.toString(), eintrag))
-        val ausgabe = prozess.inputStream.use { it.readNBytes(grenze + 1) }
-        if (ausgabe.size > grenze) {
-            // Zu gross: unrar nicht fertig entpacken lassen.
-            prozess.destroyForcibly()
-            prozess.waitFor()
-            return null
-        }
-        val code = prozess.waitFor()
-        if (code != 0) throw UngueltigesArchiv("unrar endete mit Code $code")
-        return ausgabe
+    override fun lesenBegrenzt(eintrag: String, grenze: Int): ByteArray? =
+        aufrufen(entpackBefehl(eintrag), minOf(grenze, MAX_ARRAY))
+
+    private fun entpackBefehl(eintrag: String): List<String> {
+        if (eintrag.any { it in PLATZHALTER }) throw UngueltigesArchiv("Platzhalter im Eintragsnamen: $eintrag")
+        return listOf(unrar, "p", "-inul", "--", pfad.toString(), eintrag)
     }
 
-    private fun aufrufen(befehl: List<String>): ByteArray {
-        val prozess = starten(befehl)
-        // Stdout vollständig lesen (sonst blockiert unrar bei vollem Pipe-Puffer), dann Exit-Code prüfen.
-        val ausgabe = prozess.inputStream.readAllBytes()
-        val code = prozess.waitFor()
-        if (code != 0) throw UngueltigesArchiv("unrar endete mit Code $code")
-        return ausgabe
-    }
-
-    private fun starten(befehl: List<String>): Process {
+    /**
+     * Startet [befehl] und liest Stdout bis höchstens [grenze] Bytes. Mehr → null (unrar wird
+     * beendet). Zeitablauf → [ArchivZeitlimit]; Exit-Code ≠ 0 oder Startfehler → [UngueltigesArchiv].
+     * Der Prozess lebt nach der Rückkehr nie weiter.
+     */
+    private fun aufrufen(befehl: List<String>, grenze: Int): ByteArray? {
         val pb = ProcessBuilder(befehl).redirectError(ProcessBuilder.Redirect.DISCARD)
         // Umlaute in Namen: unrar soll UTF-8 ausgeben, unabhängig vom Dienst-Locale.
         pb.environment()["LC_ALL"] = "C.UTF-8"
-        val prozess = pb.start()
-        prozess.outputStream.close()
-        return prozess
+        val prozess = try {
+            pb.start()
+        } catch (e: IOException) {
+            throw UngueltigesArchiv("unrar nicht startbar: ${e.message}")
+        }
+        val abgelaufen = AtomicBoolean(false)
+        // Wächter: beendet unrar nach dem Zeitlimit; das blockierte Lesen endet dann mit EOF.
+        val waechter = thread(isDaemon = true, name = "liber-unrar-waechter") {
+            try {
+                if (!prozess.waitFor(zeitlimitMs, TimeUnit.MILLISECONDS)) {
+                    abgelaufen.set(true)
+                    beenden(prozess)
+                }
+            } catch (e: InterruptedException) {
+                // Aufruf ist fertig; nichts zu tun.
+            }
+        }
+        try {
+            prozess.outputStream.close()
+            // Stdout lesen (sonst blockiert unrar bei vollem Pipe-Puffer), dann Exit-Code prüfen.
+            val ausgabe = try {
+                prozess.inputStream.use { it.readNBytes(grenze + 1) }
+            } catch (e: IOException) {
+                if (abgelaufen.get()) throw ArchivZeitlimit("unrar nach $zeitlimitMs ms beendet")
+                throw UngueltigesArchiv("unrar-Ausgabe nicht lesbar: ${e.message}")
+            }
+            if (abgelaufen.get()) throw ArchivZeitlimit("unrar nach $zeitlimitMs ms beendet")
+            if (ausgabe.size > grenze) return null
+            val code = prozess.waitFor()
+            if (abgelaufen.get()) throw ArchivZeitlimit("unrar nach $zeitlimitMs ms beendet")
+            if (code != 0) throw UngueltigesArchiv("unrar endete mit Code $code")
+            return ausgabe
+        } finally {
+            beenden(prozess)
+            waechter.interrupt()
+        }
+    }
+
+    private fun beenden(prozess: Process) {
+        prozess.descendants().forEach { it.destroyForcibly() }
+        prozess.destroyForcibly()
+    }
+
+    companion object {
+        /** Höchstgrösse der Ausgabe von `unrar lb`. */
+        const val MAX_LISTE_BYTES = 2 * 1024 * 1024
+
+        private const val MAX_ARRAY = Int.MAX_VALUE - 16
+        private val PLATZHALTER = setOf('*', '?', '[')
     }
 }

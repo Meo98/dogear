@@ -3,6 +3,7 @@ package app.liber.server.bibliothek.lesen
 import app.liber.server.bibliothek.Reihe
 import app.liber.server.bibliothek.TestMedien
 import app.liber.server.comic.RarArchiv
+import app.liber.server.comic.UngueltigesArchiv
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -198,6 +199,61 @@ class ComicLeserTest {
         val cover = ComicLeser.lesen(band).cover
         assertNotNull(cover)
         assertTrue(EpubLeser.istRasterbild(cover))
+    }
+
+    /** Schreibt ein ausführbares Shell-Skript als falsches unrar. */
+    private fun falschesUnrar(name: String, inhalt: String): String {
+        val skript = ordner.resolve(name)
+        Files.writeString(skript, "#!/bin/sh\n$inhalt\n")
+        Files.setPosixFilePermissions(skript, PosixFilePermissions.fromString("rwx------"))
+        return skript.toString()
+    }
+
+    /** Eine Datei, die wie ein RAR beginnt (Inhalt egal, das falsche unrar liest sie nicht). */
+    private fun rarAttrappe(): Path = ordner.resolve("x.cbr").also { Files.write(it, "Rar!\u001a\u0007\u0000".toByteArray()) }
+
+    @Test
+    fun rarZeitlimitBeendetUnrar() {
+        val pidDatei = ordner.resolve("pid")
+        val unrar = falschesUnrar("unrar-schlaeft", "echo \$\$ > '$pidDatei'\nexec sleep 60")
+        val archiv = RarArchiv(rarAttrappe(), unrar, zeitlimitMs = 300)
+        val start = System.nanoTime()
+        assertFailsWith<UngueltigesArchiv> { archiv.eintraege() }
+        assertFailsWith<UngueltigesArchiv> { archiv.lesenBegrenzt("seite.png", 1024) }
+        assertFailsWith<UngueltigesArchiv> { archiv.lesen("seite.png") }
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 10_000, "Zeitlimit hat nicht gegriffen")
+        val pid = Files.readString(pidDatei).trim().toLong()
+        // Der zuletzt gestartete Prozess muss tot sein (kein Leck).
+        val lebt = ProcessHandle.of(pid).map { it.isAlive }.orElse(false)
+        assertTrue(!lebt, "unrar-Prozess $pid lebt noch")
+    }
+
+    @Test
+    fun rarZeitlimitMachtComicUngueltig() {
+        // Namensliste kommt sofort, das Entpacken hängt.
+        val unrar = falschesUnrar("unrar-haengt", "case \"\$1\" in lb) echo seite1.png ;; *) exec sleep 60 ;; esac")
+        val archiv = RarArchiv(rarAttrappe(), unrar, zeitlimitMs = 300)
+        assertFailsWith<UngueltigeDatei> { ComicLeser.lesen(rarAttrappe(), ComicLeser.Grenzen()) { archiv } }
+    }
+
+    @Test
+    fun rarNamenslisteBegrenzt() {
+        val unrar = falschesUnrar("unrar-redet", "exec yes seite.png")
+        val archiv = RarArchiv(rarAttrappe(), unrar)
+        val start = System.nanoTime()
+        assertFailsWith<UngueltigesArchiv> { archiv.eintraege() }
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 10_000)
+    }
+
+    @Test
+    fun rarPlatzhalterImNamenAbgelehnt() {
+        val unrar = falschesUnrar("unrar-p", "printf X")
+        val archiv = RarArchiv(rarAttrappe(), unrar)
+        assertContentEquals("X".toByteArray(), archiv.lesenBegrenzt("seite.png", 10))
+        for (name in listOf("a*.png", "a?.png", "a[1].png")) {
+            assertFailsWith<UngueltigesArchiv>(name) { archiv.lesenBegrenzt(name, 10) }
+            assertFailsWith<UngueltigesArchiv>(name) { archiv.lesen(name) }
+        }
     }
 
     @Test
