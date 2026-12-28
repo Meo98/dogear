@@ -1,5 +1,6 @@
 package app.dogear.app.start
 
+import app.dogear.app.beendenUndMainZuruecksetzen
 import app.dogear.app.testApi
 import app.dogear.app.testBuch
 import app.dogear.app.ui.Laden
@@ -15,7 +16,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.ListSerializer
@@ -31,8 +31,13 @@ import kotlin.test.assertNull
 class StartViewModelTest {
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
 
+    private val viewModels = mutableListOf<StartViewModel>()
+
     @BeforeTest fun start() = Dispatchers.setMain(UnconfinedTestDispatcher())
-    @AfterTest fun ende() = Dispatchers.resetMain()
+
+    @AfterTest fun ende() = beendenUndMainZuruecksetzen(viewModels)
+
+    private fun neu(api: app.dogear.app.daten.ServerApi) = StartViewModel(api).also { viewModels += it }
 
     private fun liste(l: List<BuchKurz>) = DogearJson.encodeToString(ListSerializer(BuchKurz.serializer()), l)
 
@@ -49,12 +54,13 @@ class StartViewModelTest {
 
     @Test
     fun `startHoltKeineBibliothekMehr`() = runBlocking {
-        val pfade = mutableListOf<String>()
+        // Beide Aufrufe laufen parallel auf IO-Threads: eine einfache Liste verlöre Einträge.
+        val pfade = java.util.concurrent.CopyOnWriteArrayList<String>()
         val api = testApi { req ->
             pfade += req.url.encodedPath
             respond(antwort(req.url.encodedPath, liste(listOf(testBuch(1)))), HttpStatusCode.OK, json)
         }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         val daten = vm.fertig().wert
         withTimeout(5000) { vm.vorschlaege.first { it != null } }
 
@@ -67,7 +73,7 @@ class StartViewModelTest {
         val fund = """{"quelleId":"q:1","titel":"Dune","autoren":["Frank Herbert"],"coverUrl":null,"jahr":null,"beschreibung":null}"""
         val v = """{"reihen":[{"titel":"Für dich","genre":null,"funde":[$fund]}],"erstellt":5,"hinweis":null}"""
         val api = testApi { req -> respond(antwort(req.url.encodedPath, vorschlaege = v), HttpStatusCode.OK, json) }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         val geladen = withTimeout(5000) { vm.vorschlaege.first { it != null } }!!
 
         assertEquals(listOf("Für dich"), geladen.reihen.map { it.titel })
@@ -80,7 +86,7 @@ class StartViewModelTest {
             if (req.url.encodedPath == "/api/vorschlaege") respondError(HttpStatusCode.BadGateway)
             else respond("[]", HttpStatusCode.OK, json)
         }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         vm.fertig()
         kotlinx.coroutines.delay(300)
 
@@ -91,7 +97,7 @@ class StartViewModelTest {
     @Test
     fun `offlineKeineVorschlaege`() = runBlocking {
         val api = testApi { throw IOException("weg") }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         withTimeout(5000) { vm.zustand.first { it is Laden.Fehler } }
 
         assertEquals(true, vm.offline.value)
@@ -103,7 +109,7 @@ class StartViewModelTest {
     fun `ohneVorschlaegeZeigtGenreHinweis`() = runBlocking {
         val v = """{"reihen":[],"erstellt":1,"hinweis":"Wähle Genres, damit hier Vorschläge erscheinen"}"""
         val api = testApi { req -> respond(antwort(req.url.encodedPath, vorschlaege = v), HttpStatusCode.OK, json) }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         val geladen = withTimeout(5000) { vm.vorschlaege.first { it != null } }!!
 
         assertEquals(emptyList(), geladen.reihen)
@@ -119,7 +125,7 @@ class StartViewModelTest {
             else """{"reihen":[{"titel":"Für dich","genre":null,"funde":[]}],"erstellt":2,"hinweis":null}"""
             respond(antwort(req.url.encodedPath, vorschlaege = v), HttpStatusCode.OK, json)
         }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         val erste = withTimeout(5000) { vm.vorschlaege.first { it != null } }!!
         assertEquals(true, erste.wirdBerechnet())
 
@@ -136,7 +142,7 @@ class StartViewModelTest {
             if (req.url.encodedPath == "/api/vorschlaege") anfragen++
             respond(antwort(req.url.encodedPath, vorschlaege = kalt), HttpStatusCode.OK, json)
         }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         withTimeout(5000) { vm.vorschlaege.first { it != null } }
         assertEquals(false, vm.berechnungAufgegeben.value)
 
@@ -154,7 +160,7 @@ class StartViewModelTest {
             else """{"reihen":[{"titel":"Für dich","genre":null,"funde":[]}],"erstellt":2,"hinweis":null}"""
             respond(antwort(req.url.encodedPath, vorschlaege = v), HttpStatusCode.OK, json)
         }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         withTimeout(5000) { vm.vorschlaege.first { it != null } }
 
         vm.nachfragenBisFertig(max = 5, abstandMs = 0)
@@ -167,7 +173,7 @@ class StartViewModelTest {
     fun `nochmalsSetztAufgegebenZurueck`() = runBlocking {
         val kalt = """{"reihen":[],"erstellt":1,"hinweis":"Vorschläge werden berechnet"}"""
         val api = testApi { req -> respond(antwort(req.url.encodedPath, vorschlaege = kalt), HttpStatusCode.OK, json) }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         withTimeout(5000) { vm.vorschlaege.first { it != null } }
         vm.nachfragenBisFertig(max = 1, abstandMs = 0)
         assertEquals(true, vm.berechnungAufgegeben.value)
@@ -180,7 +186,7 @@ class StartViewModelTest {
     @Test
     fun `netzfehlerWirdZuMeldung`() = runBlocking {
         val api = testApi { throw IOException("weg") }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         val z = withTimeout(5000) { vm.zustand.first { it !is Laden.Laeuft } }
 
         assertEquals(Laden.Fehler("Server nicht erreichbar"), z)
@@ -195,7 +201,7 @@ class StartViewModelTest {
                 if (versuche == 1) throw IOException("weg") else respond("[]", HttpStatusCode.OK, json)
             } else respond(leereVorschlaege, HttpStatusCode.OK, json)
         }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         withTimeout(5000) { vm.zustand.first { it is Laden.Fehler } }
 
         vm.nochmals()
@@ -215,7 +221,7 @@ class StartViewModelTest {
                 HttpStatusCode.OK, json,
             )
         }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         assertEquals(0, vm.fertig().wert.weiter.size)
 
         runde = 1
@@ -233,7 +239,7 @@ class StartViewModelTest {
             if (kaputt) throw IOException("weg")
             respond(antwort(req.url.encodedPath, liste(listOf(testBuch(1)))), HttpStatusCode.OK, json)
         }
-        val vm = StartViewModel(api)
+        val vm = neu(api)
         vm.fertig()
 
         kaputt = true
