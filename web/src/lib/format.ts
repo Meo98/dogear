@@ -23,3 +23,9 @@ export function datum(ms: number): string {
 export function groesse(bytes: number): string {
   return bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${Math.floor(bytes / 1000)} kB`;
 }
+
+/** Dauer eines Hörbuchs wie `dauerText` in der App: «3 h 25 min» bzw. «45 min». `sekunden` ab Buchanfang. */
+export function dauer(sekunden: number): string {
+  const min = Math.floor(sekunden / 60);
+  return min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`;
+}

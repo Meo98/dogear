@@ -5,6 +5,8 @@
   import Leer from './seiten/Leer.svelte';
   import Start from './seiten/Start.svelte';
   import Genres from './seiten/Genres.svelte';
+  import Bibliothek from './seiten/Bibliothek.svelte';
+  import Detail from './seiten/Detail.svelte';
   import Anmelden from './seiten/Anmelden.svelte';
   import { route } from './lib/router';
   import { pruefen, sitzung } from './lib/sitzung.svelte';
@@ -22,6 +24,10 @@
         <Start />
       {:else if route.ziel.seite === 'genres'}
         <Genres />
+      {:else if route.ziel.seite === 'bibliothek'}
+        <Bibliothek />
+      {:else if route.ziel.seite === 'buch'}
+        <Detail id={route.ziel.id} />
       {:else}
         <Leer ziel={route.ziel} />
       {/if}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { datum, groesse, prozent, restText } from './format';
+import { datum, groesse, prozent, restText, dauer } from './format';
 
 describe('format', () => {
   it('restTextStundenMinuten', () => {
@@ -32,5 +32,11 @@ describe('format', () => {
     expect(groesse(850_000)).toBe('850 kB');
     expect(groesse(12_345_678)).toBe('12.3 MB');
     expect(groesse(1_000_000)).toBe('1.0 MB');
+  });
+
+  it('dauerWieApp', () => {
+    expect(dauer(12300)).toBe('3 h 25 min');
+    expect(dauer(2700)).toBe('45 min');
+    expect(dauer(3600)).toBe('1 h 0 min');
   });
 });
