@@ -119,11 +119,14 @@ describe('api', () => {
     const f = await fehlerVon(api.anfordern({ quelleId: 'q:1', art: 'BUCH', warnungOk: true }));
     expect(f.art).toBe('schonVorhanden');
     expect(f.buchId).toBe('b7');
+    // Auch der vorhandene Fall trägt den Status, damit Aufrufer 409 einheitlich prüfen können.
+    expect(f.status).toBe(409);
 
     antworte(() => json(409, { meldung: 'Läuft schon' }));
     const g = await fehlerVon(api.anfordern({ quelleId: 'q:1', art: 'BUCH' }));
     expect(g.art).toBe('server');
     expect(g.message).toBe('Läuft schon');
+    expect(g.status).toBe(409);
   });
 
   it('fortschritt204Null', async () => {

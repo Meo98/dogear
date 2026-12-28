@@ -6,7 +6,7 @@ export class ApiFehler extends Error {
   readonly art: FehlerArt;
   /** Nur bei `schonVorhanden`: das Buch, das schon in der Bibliothek liegt. */
   readonly buchId?: string;
-  /** HTTP-Status einer Fehlerantwort (nur bei `server`), z. B. 403 oder 409 für die Verwaltung. */
+  /** HTTP-Status einer Fehlerantwort (`server` und `schonVorhanden`), z. B. 403 oder 409 für die Verwaltung. */
   readonly status?: number;
 
   constructor(art: FehlerArt, meldung: string, buchId?: string, status?: number) {
@@ -30,6 +30,6 @@ export class ApiFehler extends Error {
   }
 
   static schonVorhanden(buchId: string): ApiFehler {
-    return new ApiFehler('schonVorhanden', 'Schon in deiner Bibliothek', buchId);
+    return new ApiFehler('schonVorhanden', 'Schon in deiner Bibliothek', buchId, 409);
   }
 }
