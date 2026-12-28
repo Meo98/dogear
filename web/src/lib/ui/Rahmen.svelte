@@ -7,7 +7,7 @@
   import Verweis from '../Verweis.svelte';
   import { gehe, type Ziel } from '../router';
 
-  let { ziel, kinder }: { ziel: Ziel; kinder: Snippet } = $props();
+  let { ziel, kinder, konto }: { ziel: Ziel; kinder: Snippet; konto?: Snippet } = $props();
 
   const breit = new MediaQuery('(min-width: 840px)');
   const ohneRahmen = $derived(
@@ -45,6 +45,9 @@
         bind:value={suchtext}
         onkeydown={taste}
       />
+      {#if konto}
+        <div class="konto">{@render konto()}</div>
+      {/if}
     </header>
     {#if breit.current}
       <Navigation lage="links" aktiv={ziel.seite} />
@@ -113,6 +116,9 @@
     background: var(--surface-container);
     color: var(--on-surface);
     font: inherit;
+  }
+  .konto {
+    margin-left: auto;
   }
   .suche::placeholder {
     color: var(--outline);
