@@ -27,6 +27,7 @@ internal const val MAX_COVER_BYTES = 10 * 1024 * 1024
  * ([zusammenfuehren]), mit Titel. [primaer] ist der `relPfad` der primären E-Book-Datei (null bei
  * einem reinen Hörbuch). [hoerbuch] gibt es, sobald mindestens eine Audiodatei lesbar war, auch
  * neben einem E-Book (Ruling 7). [cover] sind rohe Bildbytes (JPEG, PNG, GIF oder WebP).
+ * [erneut]: ungültig nur wegen eines vorübergehenden Fehlers (z. B. PDF-Zeitlimit); der nächste Lauf liest neu.
  */
 data class Extrakt(
     val meta: Metadaten,
@@ -36,11 +37,12 @@ data class Extrakt(
     val cover: ByteArray?,
     val ungueltig: Boolean,
     val primaer: String?,
+    val erneut: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean =
         other is Extrakt && meta == other.meta && format == other.format && dauer == other.dauer &&
             hoerbuch == other.hoerbuch && ungueltig == other.ungueltig && primaer == other.primaer &&
-            (cover?.contentEquals(other.cover) ?: (other.cover == null))
+            erneut == other.erneut && (cover?.contentEquals(other.cover) ?: (other.cover == null))
 
     override fun hashCode(): Int {
         var h = meta.hashCode()
@@ -49,6 +51,7 @@ data class Extrakt(
         h = 31 * h + (hoerbuch?.hashCode() ?: 0)
         h = 31 * h + (cover?.contentHashCode() ?: 0)
         h = 31 * h + ungueltig.hashCode()
+        h = 31 * h + erneut.hashCode()
         return 31 * h + (primaer?.hashCode() ?: 0)
     }
 }
@@ -77,13 +80,14 @@ class Extraktion(
             else -> BuchFormat.ANDERES
         }
         var ungueltig = false
+        var erneut = false
 
         // Eingebettet: das primäre E-Book.
         var ebook: Gelesen? = null
         if (primaer != null) {
             val leser = leserFuer(primaer.relPfad)
             if (leser != null) {
-                ebook = lesenOderNull(primaer.pfad) { leser(primaer.pfad) }
+                ebook = lesenOderNull(primaer.pfad, { erneut = true }) { leser(primaer.pfad) }
                 if (ebook == null) ungueltig = true
             }
         }
@@ -133,6 +137,7 @@ class Extraktion(
             cover = cover,
             ungueltig = ungueltig,
             primaer = primaer?.relPfad,
+            erneut = ungueltig && erneut,
         )
     }
 
@@ -143,13 +148,17 @@ class Extraktion(
         else -> null
     }
 
-    /** Führt einen Leser aus; [LeserAusgelastet] geht weiter, jeder andere Fehler gibt null. */
-    private fun <T> lesenOderNull(pfad: Path, lesen: () -> T): T? = try {
+    /**
+     * Führt einen Leser aus; [LeserAusgelastet] geht weiter, jeder andere Fehler gibt null. Ein vorübergehender
+     * Fehler ([UngueltigeDatei.voruebergehend]) ruft zusätzlich [voruebergehend].
+     */
+    private fun <T> lesenOderNull(pfad: Path, voruebergehend: () -> Unit = {}, lesen: () -> T): T? = try {
         lesen()
     } catch (e: LeserAusgelastet) {
         throw e
     } catch (e: UngueltigeDatei) {
-        log.info("Ungültige Datei {}: {}", pfad, e.meldung)
+        if (e.voruebergehend) voruebergehend()
+        log.info("Ungültige Datei {}{}: {}", pfad, if (e.voruebergehend) " (vorübergehend, nächster Lauf liest neu)" else "", e.meldung)
         null
     } catch (e: InterruptedException) {
         Thread.currentThread().interrupt()

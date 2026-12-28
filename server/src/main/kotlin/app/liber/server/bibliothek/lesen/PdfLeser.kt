@@ -181,7 +181,7 @@ class PdfArbeiter(private val threads: Int = 2) {
 
     /**
      * Führt [arbeit] auf dem Pool aus und wartet höchstens [zeitlimitMs]. Bei Ablauf wird
-     * [beiAblauf] gerufen und [UngueltigeDatei] geworfen; jeder andere Fehler wird ebenfalls zu
+     * [beiAblauf] gerufen und [UngueltigeDatei] (vorübergehend) geworfen; jeder andere Fehler wird zu
      * [UngueltigeDatei]. Sind alle Plätze belegt oder ist der Pool beendet: sofort [LeserAusgelastet]
      * («später erneut», E10).
      */
@@ -209,7 +209,7 @@ class PdfArbeiter(private val threads: Int = 2) {
             ergebnis.get(zeitlimitMs, TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
             runCatching(beiAblauf)
-            throw UngueltigeDatei("PDF-Zeitlimit von $zeitlimitMs ms überschritten", e)
+            throw UngueltigeDatei("PDF-Zeitlimit von $zeitlimitMs ms überschritten", e, voruebergehend = true)
         } catch (e: ExecutionException) {
             val ursache = e.cause ?: e
             if (ursache is UngueltigeDatei) throw ursache
@@ -217,7 +217,7 @@ class PdfArbeiter(private val threads: Int = 2) {
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             runCatching(beiAblauf)
-            throw UngueltigeDatei("PDF-Lesen unterbrochen", e)
+            throw UngueltigeDatei("PDF-Lesen unterbrochen", e, voruebergehend = true)
         }
     }
 

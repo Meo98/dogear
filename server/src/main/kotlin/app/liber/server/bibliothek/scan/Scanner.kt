@@ -549,8 +549,8 @@ class Scanner(
         val alt = a.alt
         val altDateien = alt?.let { db.dateien(it.buch.id) }.orEmpty()
         val summe = k.dateien.sumOf { it.groesse }
-        // Wechselt ein Buch zwischen Einzeldatei und Ordner, wird es neu gelesen.
-        val dateienGleich = alt != null && alt.istDatei == k.istDatei && gleicheDateien(altDateien, k)
+        // Wechselt ein Buch zwischen Einzeldatei und Ordner oder war es nur vorübergehend ungültig, wird es neu gelesen.
+        val dateienGleich = alt != null && !alt.erneutLesen && alt.istDatei == k.istDatei && gleicheDateien(altDateien, k)
         val fingerprint = if (dateienGleich && alt?.fingerprint != null && alt.fingerprint.substringBefore(':') == summe.toString()) {
             alt.fingerprint
         } else {
@@ -697,6 +697,7 @@ class Scanner(
             fehltSeit = null,
             vonHand = hand,
             absIdOffen = alt?.absIdOffen ?: offenNeu,
+            erneutLesen = e.erneut,
         )
         if (alt == null || inhalt(alt) == inhalt(zeile)) return zeile
         return zeile.copy(buch = zeile.buch.copy(geaendert = jetzt))

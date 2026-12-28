@@ -37,8 +37,15 @@ data class Gelesen(val meta: Metadaten, val cover: ByteArray?) {
     override fun hashCode(): Int = 31 * meta.hashCode() + (cover?.contentHashCode() ?: 0)
 }
 
-/** Die Datei ist kaputt oder nicht das, was sie vorgibt (z. B. kein ZIP, kein OPF). */
-class UngueltigeDatei(val meldung: String, ursache: Throwable? = null) : Exception(meldung, ursache)
+/**
+ * Die Datei ist kaputt oder nicht das, was sie vorgibt (z. B. kein ZIP, kein OPF). [voruebergehend]: nicht die
+ * Datei ist schuld, sondern Zeitüberschreitung oder Unterbrechung; der Scanner liest sie im nächsten Lauf neu.
+ */
+class UngueltigeDatei(
+    val meldung: String,
+    ursache: Throwable? = null,
+    val voruebergehend: Boolean = false,
+) : Exception(meldung, ursache)
 
 /**
  * Der Leser hat gerade keinen freien Platz (begrenzter Pool, E7). Die Datei ist deswegen nicht
