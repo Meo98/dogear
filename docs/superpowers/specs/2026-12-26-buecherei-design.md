@@ -1,6 +1,11 @@
-# Dogear – Design
+# Liber – Design
 
 Stand: 2026-12-26. Status: vom Betreiber freigegeben (2026-12-26).
+
+> Name: bis 0.6.0 hiess das Projekt **Dogear** (Eselsohr-Icon, Pakete `app.dogear.*`, Dienst `dogear`).
+> Seit 0.6.1 (Entscheid 2026-12-28) heisst es **Liber** (lat. «Buch»), Icon Pergamentrolle, Pakete
+> `app.liber.*`. Die Pläne unter `docs/superpowers/plans/` bis Teil 5b sind historisch und behalten
+> den alten Namen; neue Pläne heissen `…-liber-…`.
 
 ## Absicht und Warum
 
@@ -19,14 +24,14 @@ Was stört (den Betreiber):
 3. Auf dem Handy lassen sich Bücher nicht öffnen. Befund: in `/srv/medien/buecher` liegen nur zwei
    **CBR**-Comics (RAR, je ~430–550 MB); die ABS-Handy-App kommt damit nicht klar.
 
-Dogear ist **eine** Oberfläche für Suchen, Anfordern, Lesen und Hören, im Stil von Google Books,
+Liber ist **eine** Oberfläche für Suchen, Anfordern, Lesen und Hören, im Stil von Google Books,
 als **echte Android-App** und als **Web-Oberfläche mit gleichem Funktionsumfang** (beides Vorgabe des
 Betreibers).
 
 ## Erfolg
 
-- Der Betreiber öffnet nur noch Dogear (Handy und Browser), nie mehr ABS oder Shelfmark direkt.
-- Ein Titel, der nicht da ist, lässt sich in Dogear suchen, anfordern und nach dem Download
+- Der Betreiber öffnet nur noch Liber (Handy und Browser), nie mehr ABS oder Shelfmark direkt.
+- Ein Titel, der nicht da ist, lässt sich in Liber suchen, anfordern und nach dem Download
   lesen/hören, ohne die App zu wechseln.
 - Die zwei vorhandenen CBR-Comics öffnen sich auf dem Handy flüssig.
 - Ein Hörbuch läuft im Hintergrund mit Sperrbildschirm- und Kopfhörersteuerung.
@@ -93,7 +98,7 @@ Betreibers).
           \                     /
            \  HTTPS (Tailnet :8924)
             v                 v
-        Dogear-Server (Kotlin/Ktor, 127.0.0.1:8095)
+        Liber-Server (Kotlin/Ktor, 127.0.0.1:8095)
           |            |                 |
    ABS-API :13378   Shelfmark :8084   /srv/medien/buecher (Comics lesen)
 ```
@@ -101,7 +106,7 @@ Betreibers).
 Technikwahl Server Kotlin/Ktor und Web SvelteKit: **Claudes Entscheid** (geteilte Datenmodelle mit
 der App; statischer Web-Build, den der Server ausliefert). Der Betreiber hat nicht widersprochen.
 
-### Dogear-Server
+### Liber-Server
 
 - Einzige Schnittstelle für App und Web; liefert auch die statische Web-Oberfläche aus.
 - **Anmeldung:** reicht Benutzername/Passwort an ABS `/login` weiter; der Client erhält ein Token,
@@ -114,7 +119,7 @@ der App; statischer Web-Build, den der Server ausliefert). Der Betreiber hat nic
   Seiten als verkleinertes WebP/JPEG mit Platten-Cache. Offline-Download eines Comics = die
   verkleinerten Seitenbilder, nicht das Original-Archiv (Claudes Entscheid: spart Platz am Handy).
 - **Gemeinsame Datenmodelle** als Kotlin-Modul, das Server und App teilen.
-- NixOS-Modul `modules/meo/dogear.nix` in nixos-config: systemd-Dienst, eigener Benutzer in
+- NixOS-Modul `modules/meo/liber.nix` in nixos-config: systemd-Dienst, eigener Benutzer in
   Gruppe `medien` (lesend auf `/srv/medien`), tailscale-serve-Unit für :8924. Paket per Nix gebaut.
 
 ### Android-App (Kotlin, Jetpack Compose, Material 3)
@@ -140,7 +145,7 @@ der App; statischer Web-Build, den der Server ausliefert). Der Betreiber hat nic
 
 ### Aussehen
 
-Aufbau nach Google Books, eigene Marke «Dogear»:
+Aufbau nach Google Books, eigene Marke «Liber»:
 
 ```
 ┌──────────────────────────────────────┐
@@ -159,7 +164,7 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
 
 ## Entscheide nach Builder-Prüfung (Claudes Entscheide, vom Betreiber prüfbar)
 
-- **Eigener Speicher:** Der Server hat eine kleine SQLite-DB in `/var/lib/dogear`
+- **Eigener Speicher:** Der Server hat eine kleine SQLite-DB in `/var/lib/liber`
   (StateDirectory). Sie hält: Zuordnung Shelfmark-Anfrage → späteres ABS-Item, Anfrage-Stand,
   Fortschritts-Ereignisse mit Zeitstempel (für die Sync-Regel). ABS bekommt weiterhin jeden
   gültigen Stand und bleibt Quelle der Wahrheit für Bibliothek und letzten Fortschritt.
@@ -171,7 +176,7 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
 - **MOBI/FB2/AZW3:** Der Server wandelt beim ersten Öffnen mit Calibre `ebook-convert` nach EPUB
   um und legt das Ergebnis in den Cache. App und Web lesen dann dasselbe EPUB. Beim Anfordern
   wird EPUB bevorzugt, wenn Shelfmark mehrere Formate anbietet.
-- **Audio:** läuft durch den Dogear-Server (Range-Requests durchreichen). So bleibt es bei
+- **Audio:** läuft durch den Liber-Server (Range-Requests durchreichen). So bleibt es bei
   einer einzigen Adresse; ABS muss nicht mehr im Tailnet hängen.
 
 ## Leseposition genau zwischen Geräten (Vorgabe des Betreibers: «genau»)
@@ -182,10 +187,10 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
   Locator aus der App lässt sich deshalb im Web direkt öffnen und umgekehrt. Es braucht keine
   Umrechnung. Google Books macht es im Prinzip gleich: eine Engine, die Position liegt auf dem Server.
 - Das TS-Toolkit liest kein rohes EPUB, sondern Readium-Web-Publications. Diese liefert ein
-  **Readium-Publikationsserver** (go-toolkit) auf meo, nur auf localhost. Der Dogear-Server reicht
+  **Readium-Publikationsserver** (go-toolkit) auf meo, nur auf localhost. Der Liber-Server reicht
   ihn durch. Ob das go-toolkit in nixpkgs ist oder ob man es paketiert, prüft der Builder.
 - Der Locator wird als JSON im ABS-Feld `ebookLocation` gespeichert, der Prozentwert zusätzlich in
-  `ebookProgress`. Zur Sicherheit legt ihn die Dogear-DB mit Zeitstempel ebenfalls ab.
+  `ebookProgress`. Zur Sicherheit legt ihn die Liber-DB mit Zeitstempel ebenfalls ab.
 - PDF: Die Position ist die Seitennummer plus Scrollanteil, auf beiden Seiten exakt.
   Comics: Seitenindex. Hörbücher: Sekunden.
 - Abnahme: In der App mitten in einem Absatz eines EPUB stoppen, im Web öffnen. Derselbe Absatz
@@ -202,14 +207,14 @@ Im Web: obere Leiste mit Suche, links Navigation, Raster passt sich der Breite a
 4. App: Suche + Anfordern + Anfrage-Stand.
 5. App: Offline-Downloads + Sync.
 6. Web-Oberfläche mit allen Funktionen, inklusive Readium-Web und Prüfung der genauen Position.
-7. Verwaltung in Dogear (siehe unten).
+7. Verwaltung in Liber (siehe unten).
 8. KI-Vorlesen (siehe unten).
 
-## Verwaltung in Dogear (Wunsch des Betreibers, 2026-12-27)
+## Verwaltung in Liber (Wunsch des Betreibers, 2026-12-27)
 
 Ziel: Für alltägliche Pflege muss niemand mehr die Audiobookshelf-Oberfläche öffnen.
 
-- In Dogear (App und Web), über die ABS-API durch den Dogear-Server:
+- In Liber (App und Web), über die ABS-API durch den Liber-Server:
   Bibliothek scannen; fehlende und doppelte Einträge anzeigen und entfernen (nur den Eintrag,
   nie Dateien); Titel, Autor, Reihe, Beschreibung und Cover bearbeiten; Metadaten automatisch
   abgleichen («Match», z. B. für Titel, die nur Dateinamen mit Unterstrichen sind).
@@ -227,8 +232,8 @@ Stimmen, Sachbücher lebendig erzählt, nicht elektronisch oder eintönig.
   kein Hörbuch zum Buch vorhanden ist, und ist überall als «KI-Stimme» gekennzeichnet.
 - Umsetzung als eigener Dienst auf meo mit der RTX-GPU: wandelt ein EPUB im Hintergrund in ein
   Hörbuch um (Kapitel, Erzählstimme, nach Möglichkeit Figurenstimmen); das Ergebnis landet als
-  normales Hörbuch in Audiobookshelf, damit Dogear-Player, Fortschritt und Offline unverändert gehen.
-- Dogear: Knopf «Mit KI-Stimme vorlesen lassen» auf der Detailseite eines Buchs ohne Hörbuch,
+  normales Hörbuch in Audiobookshelf, damit Liber-Player, Fortschritt und Offline unverändert gehen.
+- Liber: Knopf «Mit KI-Stimme vorlesen lassen» auf der Detailseite eines Buchs ohne Hörbuch,
   Stand der Umwandlung wie bei «Meine Anfragen».
 - Vor dem Bauen frisch recherchieren: TTS-Modelle mit gutem Deutsch und offener Lizenz
   (z. B. Chatterbox, XTTS-v2-Lizenz beachten, Kokoro, Piper), fertige Werkzeuge (ebook2audiobook),

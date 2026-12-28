@@ -13,6 +13,13 @@ server behind it.
 
 *[Deutsch](README.de.md)*
 
+> **Formerly Dogear.** Up to version 0.6.0 this project was called Dogear
+> (`github.com/Meo98/dogear`, app ID `app.dogear`). Since 0.6.1 it is Liber
+> (Latin for "book", originally the bast that people wrote on). The app has a new ID
+> (`app.liber`), so it installs next to the old one and needs a fresh sign-in. The server
+> takes over an existing `dogear.db` in `STATE_DIR` as `liber.db` on its first start and
+> still reads `DOGEAR_PORT` if `LIBER_PORT` is not set.
+
 > **Status: Part 5b: home screen with suggestions (built; the device test is
 > still pending).** Home shows "Continue" plus suggestion rows. Suggestions come
 > from Open Library (by topic, trending, German first); if that yields nothing,
@@ -23,7 +30,7 @@ server behind it.
 > mark it "Wrong book" (blocked per user; deleting uses your own Audiobookshelf
 > permission and applies to all accounts); covers survive restarts; underscore
 > titles are readable; other media controllers (widgets) can play, pause and seek;
-> new dog-ear icon. Part 5: offline downloads and sync. Part 3 added search and requests via Shelfmark. Part 2 added audiobooks (player with chapters, speed, sleep timer). Part 1 (server + reading on the phone:
+> new icon. Part 5: offline downloads and sync. Part 3 added search and requests via Shelfmark. Part 2 added audiobooks (player with chapters, speed, sleep timer). Part 1 (server + reading on the phone:
 > EPUB, PDF, CBR/CBZ) is done. Sign-in, library, reading progress and the three
 > readers work. A web interface comes in
 > a later part. The debug build installs as "Liber Debug" next to the release app.
@@ -79,10 +86,11 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LIBER_PORT` | `8095` | Port the server listens on (127.0.0.1 only) |
+| `LIBER_PORT` | `8095` | Port the server listens on (127.0.0.1 only); the old name `DOGEAR_PORT` still works |
 | `ABS_URL` | `http://127.0.0.1:13378` | Address of Audiobookshelf |
 | `MEDIEN_DIR` | `/srv/medien` | Folder that contains the book files Audiobookshelf points to |
 | `CACHE_DIR` | `/var/cache/liber` | Cache for rendered comic pages |
+| `STATE_DIR` | `/var/lib/liber` | Requests database `liber.db` and cover key; an old `dogear.db` is taken over on start |
 | `UNRAR` | `unrar` | Path of the `unrar` program |
 
 ### On NixOS

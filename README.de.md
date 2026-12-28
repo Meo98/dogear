@@ -13,6 +13,13 @@ und nur mit dem eigenen Server dahinter.
 
 *[English](README.md)*
 
+> **Früher Dogear.** Bis Version 0.6.0 hiess das Projekt Dogear
+> (`github.com/Meo98/dogear`, App-ID `app.dogear`). Seit 0.6.1 heisst es Liber
+> (lateinisch «Buch», ursprünglich der Bast, auf den man schrieb). Die App hat eine neue ID
+> (`app.liber`), installiert sich also neben der alten und braucht eine neue Anmeldung. Der Server
+> übernimmt beim ersten Start eine vorhandene `dogear.db` in `STATE_DIR` als `liber.db` und
+> liest weiterhin `DOGEAR_PORT`, wenn `LIBER_PORT` fehlt.
+
 > **Stand: Teil 5b: Startseite mit Vorschlägen (gebaut; der Test am
 > echten Handy steht noch aus).** Start zeigt «Weiterlesen» und Vorschlagsreihen. Die
 > Vorschläge kommen von Open Library (nach Thema, trending, Deutsch zuerst); liefert
@@ -23,7 +30,7 @@ und nur mit dem eigenen Server dahinter.
 > nur bei Bedarf; Buch löschen und «Falsches Buch» (Sperre pro Benutzer; Löschen läuft
 > über die ABS-Berechtigung des eigenen Kontos und gilt für alle Konten); Cover
 > überstehen Neustarts; Unterstrich-Titel sind lesbar; fremde Medien-Controller
-> (Widgets) dürfen abspielen, pausieren und spulen; neues Eselsohr-Icon. Teil 5:
+> (Widgets) dürfen abspielen, pausieren und spulen; neues Icon. Teil 5:
 > Offline-Downloads und Sync. Teil 3 brachte Suchen und Anfordern über Shelfmark. Teil 2 brachte Hörbücher (Player mit Kapiteln, Tempo, Schlaftimer). Teil 1 (Server + Lesen am Handy: EPUB,
 > PDF, CBR/CBZ) ist fertig. Anmeldung, Bibliothek, Lesefortschritt und die drei
 > Leseansichten laufen. Eine
@@ -80,10 +87,11 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 
 | Variable | Vorgabe | Bedeutung |
 | --- | --- | --- |
-| `LIBER_PORT` | `8095` | Port des Servers (nur 127.0.0.1) |
+| `LIBER_PORT` | `8095` | Port des Servers (nur 127.0.0.1); der alte Name `DOGEAR_PORT` gilt weiter |
 | `ABS_URL` | `http://127.0.0.1:13378` | Adresse von Audiobookshelf |
 | `MEDIEN_DIR` | `/srv/medien` | Ordner mit den Buchdateien, auf die Audiobookshelf zeigt |
 | `CACHE_DIR` | `/var/cache/liber` | Zwischenspeicher für gerenderte Comic-Seiten |
+| `STATE_DIR` | `/var/lib/liber` | Anfragen-Datenbank `liber.db` und Cover-Schlüssel; eine alte `dogear.db` wird beim Start übernommen |
 | `UNRAR` | `unrar` | Pfad zum Programm `unrar` |
 
 ### Unter NixOS
