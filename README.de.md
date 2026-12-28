@@ -106,7 +106,7 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `LIBER_WEB_DIR` | vom Nix-Paket gesetzt | Ordner mit der gebauten Web-Oberfläche (`index.html`, `assets/`, `pdfjs/`); fehlt er, gibt es keine Web-Oberfläche, die API läuft weiter |
 | `READIUM` | vom Nix-Paket gesetzt | Pfad zum Programm `readium`; fehlt er, lassen sich EPUB nicht im Browser lesen (PDF geht trotzdem) |
 | `ABS_WEB_URL` | leer | Adresse der Audiobookshelf-Weboberfläche (z. B. `https://<server>:8922/audiobookshelf`, nur https, http nur für localhost); leer = kein Knopf «In Audiobookshelf öffnen» |
-| `VERWALTUNG_NUR_LESEN` | nicht gesetzt | `1` = Prüfmodus: jede ändernde Verwaltungsaktion antwortet 503, bevor Audiobookshelf aufgerufen wird |
+| `VERWALTUNG_NUR_LESEN` | nicht gesetzt | `1` = Prüfmodus: jede ändernde Verwaltungsaktion, dazu Löschen eines Buchs und «Falsches Buch», antwortet 503, bevor Audiobookshelf aufgerufen wird. Der Lesestand wird weiter gespeichert |
 | `LIBER_ORIGIN` | leer | Zusätzlich erlaubte `Origin`-Werte für die Web-Oberfläche (Komma-Liste, z. B. `https://<server>:8924`), nur nötig, wenn ein Proxy den `Host`-Header umschreibt |
 
 Das Nix-Paket (`nix build .#server`) belegt `LIBER_WEB_DIR` und `READIUM` vor; selbst
@@ -237,8 +237,10 @@ Gut zu wissen:
 - **Cover** lassen sich nur ersetzen, wenn `storeCoverWithItem` in den
   Audiobookshelf-Bibliothekseinstellungen auf `false` steht. Upload: JPEG, PNG oder
   WebP, höchstens 10 MiB. Die App entfernt EXIF-Daten (etwa GPS) vor dem Hochladen.
-- Mit `VERWALTUNG_NUR_LESEN=1` werden alle ändernden Aktionen abgelehnt; praktisch für
-  eine Testkopie neben dem Live-Server.
+- Mit `VERWALTUNG_NUR_LESEN=1` werden alle ändernden Verwaltungsaktionen abgelehnt,
+  ebenso das Löschen eines Buchs (samt Dateien) und «Falsches Buch». Der Lesestand wird
+  weiter in Audiobookshelf gespeichert. Praktisch für eine Testkopie neben dem
+  Live-Server.
 
 ## Web entwickeln
 

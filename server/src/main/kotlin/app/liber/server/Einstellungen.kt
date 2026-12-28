@@ -35,7 +35,7 @@ data class Einstellungen(
      * «In Audiobookshelf öffnen»; null = kein Knopf. Siehe [absWebUrlPruefen].
      */
     val absWebUrl: String? = null,
-    /** Prüfmodus (VERWALTUNG_NUR_LESEN=1): ändernde Verwaltungsrouten antworten 503, ohne ABS aufzurufen. */
+    /** Prüfmodus (VERWALTUNG_NUR_LESEN=1): ändernde Verwaltungsrouten sowie Löschen und «Falsches Buch» antworten 503, ohne ABS aufzurufen. */
     val verwaltungNurLesen: Boolean = false,
 ) {
     companion object {

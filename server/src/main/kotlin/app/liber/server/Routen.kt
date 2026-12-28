@@ -22,6 +22,7 @@ import app.liber.server.verwaltung.AbsVerwaltung
 import app.liber.server.verwaltung.CoverUploads
 import app.liber.server.verwaltung.CoverVorschau
 import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
+import app.liber.server.verwaltung.NUR_LESEN
 import app.liber.server.verwaltung.RechteCache
 import app.liber.server.verwaltung.TrefferRegister
 import app.liber.server.verwaltung.VERWALTUNG_WEG
@@ -394,7 +395,9 @@ fun Application.liber(
                     val buch = abs.buch(token, id)
                     call.respond(buch.copy(ausAnfrage = ausAnfrage(ichCache, anfragenDb, token, id)))
                 }
+                // Prüfmodus: auch das endgültige Löschen (samt Dateien) sperren, vor jedem ABS-Aufruf.
                 delete {
+                    if (einst.verwaltungNurLesen) return@delete call.respond(HttpStatusCode.ServiceUnavailable, Fehler(NUR_LESEN))
                     val token = call.token() ?: return@delete call.nichtAngemeldet()
                     val id = call.parameters["id"]!!
                     val ich = ichCache.von(token)
@@ -406,6 +409,7 @@ fun Application.liber(
                     call.respond(HttpStatusCode.NoContent)
                 }
                 post("/falsch") {
+                    if (einst.verwaltungNurLesen) return@post call.respond(HttpStatusCode.ServiceUnavailable, Fehler(NUR_LESEN))
                     val token = call.token() ?: return@post call.nichtAngemeldet()
                     val anfragen = anfragenDb ?: return@post call.anfragenWeg()
                     val id = call.parameters["id"]!!

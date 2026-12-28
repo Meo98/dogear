@@ -12,6 +12,7 @@ import app.liber.server.vorschlag.FluechtigerAufloesungsCache
 import app.liber.server.vorschlag.ShelfmarkQuelle
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.server.vorschlag.VorschlagSpeicher
+import app.liber.server.verwaltung.NUR_LESEN
 import app.liber.shared.GenreAuswahl
 import app.liber.shared.GenreWahl
 import app.liber.shared.Vorschlaege
@@ -23,6 +24,7 @@ import app.liber.shared.Suchergebnis
 import app.liber.shared.BuchDetail
 import app.liber.shared.BuchFormat
 import app.liber.shared.FalscheVersion
+import app.liber.shared.Fehler
 import app.liber.shared.BuchKurz
 import app.liber.shared.LiberJson
 import app.liber.shared.VerlaufEintrag
@@ -82,6 +84,7 @@ class RoutenTest {
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
         shelfmark: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = shelfmarkWeg,
         db: AnfrageDb? = neueDb(),
+        einst: Einstellungen = this.einst,
         test: suspend ApplicationTestBuilder.() -> Unit,
     ) = testApplication {
         val abs = AbsClient("http://abs.test", AbsClient.httpClient(MockEngine(handler)))
@@ -926,6 +929,29 @@ class RoutenTest {
             assertEquals(2, loeschungen.size)
             assertEquals(AnfrageStand.IN_BIBLIOTHEK, db.eigene("usr_test0001", a.id)?.stand)
             assertEquals(emptySet(), db.gesperrte("usr_test0001", "hardcover:1001"))
+        }
+    }
+
+    @Test
+    fun pruefmodusSperrtLoeschenUndFalschesBuchVorAbs() {
+        val (db, a) = dbMitGeladenerAnfrage()
+        val absAnfragen = mutableListOf<HttpRequestData>()
+        val loeschungen = mutableListOf<HttpRequestData>()
+        val abs = loeschAbs(loeschungen)
+        mitAbs({ req -> absAnfragen += req; abs(req) }, db = db, einst = einst.copy(verwaltungNurLesen = true)) {
+            for (r in listOf(
+                client.delete("/api/buch/li_hoerbuch") { bearerAuth("TEST-TOKEN") },
+                client.post("/api/buch/li_hoerbuch/falsch") { bearerAuth("TEST-TOKEN") },
+            )) {
+                assertEquals(HttpStatusCode.ServiceUnavailable, r.status)
+                assertEquals(Fehler(NUR_LESEN), LiberJson.decodeFromString(Fehler.serializer(), r.bodyAsText()))
+            }
+            // Vor jedem ABS-Aufruf (auch vor /api/me), nichts in der Datenbank geändert.
+            assertEquals(emptyList(), absAnfragen.map { "${it.method.value} ${it.url}" })
+            assertEquals(AnfrageStand.IN_BIBLIOTHEK, db.eigene("usr_test0001", a.id)?.stand)
+            assertEquals(emptySet(), db.gesperrte("usr_test0001", "hardcover:1001"))
+            // Lesen geht weiter.
+            assertEquals(HttpStatusCode.OK, client.get("/api/buch/li_hoerbuch") { bearerAuth("TEST-TOKEN") }.status)
         }
     }
 

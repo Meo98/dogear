@@ -106,7 +106,7 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `LIBER_WEB_DIR` | set by the Nix package | Folder with the built web interface (`index.html`, `assets/`, `pdfjs/`); unset = no web interface, the API still works |
 | `READIUM` | set by the Nix package | Path of the `readium` program; unset = EPUB cannot be read in the browser (PDF still works) |
 | `ABS_WEB_URL` | empty | Address of the Audiobookshelf web interface (e.g. `https://<server>:8922/audiobookshelf`, https only, http only for localhost); unset = no "Open in Audiobookshelf" button |
-| `VERWALTUNG_NUR_LESEN` | unset | `1` = test mode: every management action that changes something answers 503 before Audiobookshelf is called |
+| `VERWALTUNG_NUR_LESEN` | unset | `1` = test mode: every management action that changes something, plus deleting a book and "Wrong book", answers 503 before Audiobookshelf is called. Reading progress is still saved |
 | `LIBER_ORIGIN` | empty | Extra allowed `Origin` values for the web interface (comma-separated, e.g. `https://<server>:8924`), only needed if a proxy rewrites the `Host` header |
 
 The Nix package (`nix build .#server`) presets `LIBER_WEB_DIR` and `READIUM`; values
@@ -236,8 +236,10 @@ Good to know:
 - **Covers** can only be replaced if `storeCoverWithItem` is `false` in the
   Audiobookshelf library settings. Upload: JPEG, PNG or WebP, at most 10 MiB. The app
   removes EXIF data (such as GPS) before uploading.
-- With `VERWALTUNG_NUR_LESEN=1` all changing actions are refused; useful for a test
-  copy next to the live server.
+- With `VERWALTUNG_NUR_LESEN=1` all management actions that change something are
+  refused, and so are deleting a book (with its files) and "Wrong book". Reading
+  progress is still saved to Audiobookshelf. Useful for a test copy next to the live
+  server.
 
 ## Develop the web interface
 
