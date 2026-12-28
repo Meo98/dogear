@@ -37,6 +37,8 @@
 
   let zustand = $state<Zustand>({ art: 'laedt' });
   let frage = $state<Frage | null>(null);
+  /** Text des Dialogs: die zuletzt gestellte Frage, auch während er schliesst (frage ist dann schon null). */
+  let gezeigt = $state<Frage>('loeschen');
   /** Löschen läuft am Server; Menü und Dialog sind solange gesperrt. */
   let loescht = $state(false);
   let menueOffen = $state(false);
@@ -113,6 +115,7 @@
     menueOffen = false;
     if (loescht || !buch) return;
     if (f === 'falsch' && !buch.ausAnfrage) return;
+    gezeigt = f;
     frage = f;
   }
 
@@ -251,12 +254,12 @@
 
   <Dialog
     offen={frage != null}
-    titel={frage === 'falsch' ? 'Falsches Buch?' : 'Buch und Dateien endgültig löschen?'}
+    titel={gezeigt === 'falsch' ? 'Falsches Buch?' : 'Buch und Dateien endgültig löschen?'}
     schliessen={() => (frage = null)}
   >
     {#snippet kinder()}
       <p class="frage">
-        {#if frage === 'falsch'}
+        {#if gezeigt === 'falsch'}
           «{d.kurz.titel}» und seine Dateien werden endgültig aus der Bibliothek gelöscht. Diese Version wird dir nicht mehr
           angeboten; danach wählst du eine andere.
         {:else}
@@ -267,7 +270,7 @@
     {#snippet knoepfe()}
       <button type="button" class="knopf text" onclick={() => (frage = null)}>Abbrechen</button>
       <button type="button" class="knopf text" onclick={() => void bestaetigen()}
-        >{frage === 'falsch' ? 'Löschen und andere wählen' : 'Endgültig löschen'}</button
+        >{gezeigt === 'falsch' ? 'Löschen und andere wählen' : 'Endgültig löschen'}</button
       >
     {/snippet}
   </Dialog>

@@ -21,7 +21,8 @@
     genres = null;
     try {
       const liste = await api.genres();
-      reihenfolge = liste.filter((g) => g.gewaehlt).map((g) => g.schluessel);
+      // Ein doppelter Schlüssel vom Server zählt einmal.
+      reihenfolge = [...new Set(liste.filter((g) => g.gewaehlt).map((g) => g.schluessel))];
       genres = liste;
     } catch (e) {
       ladeFehler = e instanceof Error ? e.message : 'Laden fehlgeschlagen';
@@ -58,7 +59,8 @@
   {:else}
     <p>Wähle, wovon du mehr sehen willst.</p>
     <div class="chips">
-      {#each genres as g (g.schluessel)}
+      <!-- Schlüssel mit Index: ein doppelter Schlüssel vom Server liesse den Block sonst abstürzen. -->
+      {#each genres as g, i (`${i}:${g.schluessel}`)}
         <!-- Bei acht Genres sind die übrigen gesperrt; gewählte bleiben zum Abwählen offen. -->
         <button
           type="button"

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Modaler Dialog auf <dialog>: Fokus bleibt im Dialog, Esc und Klick auf den Hintergrund schliessen.
   // `lage` nutzt Blatt.svelte für das Blatt unten bzw. rechts.
-  import type { Snippet } from 'svelte';
+  import { onDestroy, type Snippet } from 'svelte';
 
   let {
     offen,
@@ -41,6 +41,13 @@
       vorher?.focus();
       vorher = null;
     }
+  });
+
+  // Verschwindet der Dialog offen (Seite gewechselt), geht der Fokus trotzdem zurück.
+  onDestroy(() => {
+    const ziel = vorher;
+    vorher = null;
+    if (ziel?.isConnected) ziel.focus();
   });
 
   function taste(e: KeyboardEvent) {

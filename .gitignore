@@ -8,6 +8,8 @@ local.properties
 result
 web/node_modules/
 web/dist/
+# Lokale Vite-Umgebung (kann Geheimnisse enthalten)
+web/.env*
 
 # Signatur: Schlüssel und Passwörter nie ins Repo
 .keystore/

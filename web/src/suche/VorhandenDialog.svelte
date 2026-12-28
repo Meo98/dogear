@@ -5,6 +5,9 @@
   import { anforderer } from './anforderer.svelte';
 
   const d = $derived(anforderer.schonVorhanden);
+  // Titel einfrieren: beim Schliessen ist schonVorhanden schon null, der Text bleibt bis zuletzt stehen.
+  let letzterTitel = '';
+  const titel = $derived.by(() => (d ? (letzterTitel = d.fund.titel) : letzterTitel));
 
   function oeffnen() {
     const v = anforderer.schonVorhanden;
@@ -16,7 +19,7 @@
 
 <Dialog offen={d != null} titel="Schon in deiner Bibliothek" schliessen={() => anforderer.vorhandenSchliessen()}>
   {#snippet kinder()}
-    <p class="text">«{d?.fund.titel}» liegt schon in deiner Bibliothek. Öffnen oder trotzdem anfordern?</p>
+    <p class="text">«{titel}» liegt schon in deiner Bibliothek. Öffnen oder trotzdem anfordern?</p>
   {/snippet}
   {#snippet knoepfe()}
     <button type="button" class="knopf text" onclick={() => void anforderer.trotzdemAnfordern()}

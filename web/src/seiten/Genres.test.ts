@@ -89,4 +89,15 @@ describe('Genres', () => {
     expect(await screen.findByText('Speichern ging nicht')).toBeTruthy();
     expect(route.ziel).toEqual({ seite: 'genres' });
   });
+
+  it('doppelterSchluesselStuerztNicht', async () => {
+    // Ein doppelter Schlüssel vom Server liess den keyed each-Block abstürzen.
+    genres = [wahl('krimi', 'Krimi', true), wahl('krimi', 'Krimi', true), wahl('fantasy', 'Fantasy')];
+    render(Genres);
+    expect(await screen.findAllByRole('button', { name: 'Krimi' })).toHaveLength(2);
+    expect(screen.getByText('1 von 8 gewählt')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    await vi.waitFor(() => expect(puts).toEqual([{ pfad: '/api/genres', body: '{"schluessel":["krimi"]}' }]));
+  });
 });
+

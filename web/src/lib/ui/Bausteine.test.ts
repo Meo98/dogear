@@ -31,6 +31,18 @@ describe('Bausteine', () => {
     expect(schliessen).toHaveBeenCalledTimes(1);
   });
 
+  it('dialogGibtFokusBeimAbbauZurueck', () => {
+    // Verschwindet der Dialog samt Seite (z. B. Navigation), soll der Fokus nicht im Nichts landen.
+    const vorher = document.createElement('button');
+    document.body.append(vorher);
+    vorher.focus();
+    const { unmount } = render(Dialog, { props: { offen: true, titel: 'Frage', schliessen: () => {}, kinder } });
+    expect(document.activeElement).toBe(screen.getByLabelText('Feld'));
+    unmount();
+    expect(document.activeElement).toBe(vorher);
+    vorher.remove();
+  });
+
   it('dialogZuZeigtNichts', () => {
     render(Dialog, { props: { offen: false, titel: 'Frage', schliessen: () => {}, kinder } });
     expect(screen.queryByText('Frage')).toBeNull();
