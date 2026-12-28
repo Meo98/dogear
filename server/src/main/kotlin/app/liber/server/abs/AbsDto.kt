@@ -99,7 +99,12 @@ data class AbsSpur(
     val title: String = "",
     val contentUrl: String,
     val mimeType: String = "",
+    /** ABS `FileMetadata` der Datei; der Schattenbericht braucht `relPath` (relativ zum Item-Ordner). */
+    val metadata: AbsSpurDatei? = null,
 )
+
+@Serializable
+data class AbsSpurDatei(val relPath: String? = null)
 
 @Serializable
 data class AbsMetadaten(

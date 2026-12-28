@@ -102,13 +102,15 @@ class SchattenberichtTest {
 
     private fun ino(p: Path): Long = Files.getAttribute(p, "unix:ino") as Long
 
-    private fun spur(id: String, datei: Path, start: Double, dauer: Double, mime: String) = buildJsonObject {
+    /** Eine ABS-Spur; [rel] ist `metadata.relPath` (relativ zum Item-Ordner), null = ohne `metadata`. */
+    private fun spur(id: String, datei: Path, start: Double, dauer: Double, mime: String, rel: String? = null) = buildJsonObject {
         put("index", 1)
         put("startOffset", start)
         put("duration", dauer)
         put("title", datei.fileName.toString())
         put("contentUrl", "/api/items/$id/file/${ino(datei)}")
         put("mimeType", mime)
+        if (rel != null) put("metadata", buildJsonObject { put("filename", datei.fileName.toString()); put("relPath", rel) })
     }
 
     private fun kapitel(vararg starts: Pair<Double, Double>) = JsonArray(
@@ -166,8 +168,9 @@ class SchattenberichtTest {
             val token = req.headers[HttpHeaders.Authorization]?.removePrefix("Bearer ").orEmpty()
             anfragen += "${req.method.value} $pfad"
             when {
-                // ABLAUF-TOKEN: Rechte noch gecacht bzw. authorize geht, danach ist das Token abgelaufen.
-                token == "ABLAUF-TOKEN" && pfad != "/api/authorize" -> respond("", HttpStatusCode.Unauthorized)
+                // ABLAUF-TOKEN: authorize, Bibliotheken und Liste gehen noch; erst der Item-Abruf bekommt 401
+                // (das Token läuft mitten im Bericht ab).
+                token == "ABLAUF-TOKEN" && pfad.startsWith("/api/items/") -> respond("", HttpStatusCode.Unauthorized)
                 token !in setOf("TEST-TOKEN", "LESER-TOKEN", "ABLAUF-TOKEN") -> respond("", HttpStatusCode.Unauthorized)
                 pfad == "/api/authorize" && req.method == HttpMethod.Post -> respond(
                     VerwaltungTestHilfe.fixture(if (token == "LESER-TOKEN") "authorize-leser.json" else "authorize-admin.json"),
@@ -359,6 +362,10 @@ class SchattenberichtTest {
                 """<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Buch</dc:title></metadata></package>""",
         )
         abs.items += neuesItem("li_g1", "li_mappe", mappe, "Anders").meta("authorName", JsonPrimitive("Fremder Autor"))
+        // Ein Ordner, der wirklich «Jahr - Titel» heisst: ABS behält den Namen, Liber nimmt das Jahr heraus.
+        val jahrbuch = Files.createDirectories(buecher.resolve("2019 - Jahrbuch"))
+        TestMedien.epub(jahrbuch.resolve("buch.epub"), titel = "Jahrbuch")
+        abs.items += neuesItem("li_g1", "li_jahr", jahrbuch, "2019 - Jahrbuch")
         val d = gescannt()
         // Präfix allein reicht nicht; nur genau «Jahr - Titel» ist die Ordnername-Regel.
         abs.aendern("li_g2") { it.meta("title", JsonPrimitive("Nicht Ein Bericht")) }
@@ -368,9 +375,11 @@ class SchattenberichtTest {
         assertNull(b.zeile("titel", "buecher/Mappe").erwartet)
         assertEquals(ERWARTET_BEIGABE, b.zeile("autor", "buecher/Mappe").erwartet)
         assertNull(b.zeile("titel", "buecher/Ein Bericht.pdf").erwartet)
-        assertEquals(ERWARTET_ORDNERNAME, b.zeile("titel", "buecher/Heft der Woche.cbz").erwartet)
+        // Die Form «Jahr - Titel» allein reicht nicht: Der Ordner heisst «Heft der Woche», also echt.
+        assertNull(b.zeile("titel", "buecher/Heft der Woche.cbz").erwartet)
+        assertEquals(ERWARTET_ORDNERNAME, b.zeile("titel", "buecher/2019 - Jahrbuch").erwartet)
         if (mitAudio) assertNull(b.zeile("titel", "hoerbuecher/Stille Nacht.m4b").erwartet)
-        assertEquals(SchattenZaehler(echt = if (mitAudio) 3 else 2, erwartet = 1), b.felder["titel"])
+        assertEquals(SchattenZaehler(echt = if (mitAudio) 4 else 3, erwartet = 1), b.felder["titel"])
     }
 
     @Test
@@ -394,6 +403,51 @@ class SchattenberichtTest {
         // Innerhalb von CD 1 vertauscht: echt, obwohl die Spuren in mehreren Ordnern liegen.
         folge(a2, a1, b1)
         assertNull(bericht(d).zeile("spurfolge", "hoerbuecher/Zwei CDs").erwartet)
+    }
+
+    @Test
+    fun ohneInoNachOrdnerUndDateiname() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        // Gleiche Dateinamen in zwei CD-Ordnern: ohne ino zählt der Pfad im Item, nicht nur der Name.
+        val cds = hoer.resolve("Zwei CDs")
+        val tags = mapOf("album" to "Zwei CDs", "artist" to "Hans Autor")
+        val a = TestMedien.audio(Files.createDirectories(cds.resolve("CD1")).resolve("01.mp3"), sekunden = 1.0, tags = tags)
+        val b = TestMedien.audio(Files.createDirectories(cds.resolve("CD2")).resolve("01.mp3"), sekunden = 1.0, tags = tags)
+        abs.items += neuesItem("li_g6", "li_cd", cds, "Zwei CDs").media("duration", JsonPrimitive(2.0))
+            .media("numAudioFiles", JsonPrimitive(2))
+        val d = gescannt()
+        anfrageDb.verbindung.prepareStatement("UPDATE datei SET ino = NULL WHERE buch = 'li_cd'").use { it.executeUpdate() }
+        fun folge(vararg dateien: Pair<Path, String>) {
+            abs.spuren["li_cd"] = JsonArray(dateien.mapIndexed { i, (f, rel) -> spur("li_cd", f, i.toDouble(), 1.0, "audio/mpeg", rel) })
+        }
+        folge(a to "CD1/01.mp3", b to "CD2/01.mp3")
+        assertTrue(bericht(d).abweichungen.none { it.relPfad == "hoerbuecher/Zwei CDs" && it.feld == "spurfolge" })
+        // ABS spielt CD 2 zuerst: das muss auffallen, obwohl beide Dateien «01.mp3» heissen.
+        folge(b to "CD2/01.mp3", a to "CD1/01.mp3")
+        val z = bericht(d).zeile("spurfolge", "hoerbuecher/Zwei CDs")
+        assertEquals("CD2/01.mp3, CD1/01.mp3", z.abs)
+        assertTrue(z.nativ!!.startsWith("CD1/01.mp3, CD2/01.mp3"), z.nativ)
+        assertEquals(ERWARTET_DISC, z.erwartet)
+    }
+
+    @Test
+    fun nurListenKuerzenEchtVorErwartet() {
+        // Je Liste ein erwarteter (Teil-Ordner) und ein echter Eintrag; bei einer Zeile bleibt der echte.
+        TestMedien.epub(Files.createDirectories(buecher.resolve("Serie/Teil 1")).resolve("Band.epub"), titel = "Band")
+        TestMedien.epub(buecher.resolve("Zuletzt neu.epub"), titel = "Zuletzt neu")
+        abs.items += abs.items.first().mit("id", JsonPrimitive("li_teil")).mit("path", JsonPrimitive("$buecher/Serie/Teil 1"))
+            .mit("relPath", JsonPrimitive("Serie/Teil 1")).meta("title", JsonPrimitive("Teil 1"))
+        abs.items += abs.items.first().mit("id", JsonPrimitive("li_weg")).mit("path", JsonPrimitive("$buecher/Verschwunden.epub"))
+            .mit("relPath", JsonPrimitive("Verschwunden.epub")).meta("title", JsonPrimitive("Verschwunden"))
+        val d = gescannt()
+        val voll = bericht(d)
+        assertEquals(2, voll.nurAbs.size)
+        assertEquals(2, voll.nurNativ.size)
+        val b = runBlocking { SchattenVergleich(abs.client, d.db, d.wurzeln, d.scanner, maxZeilen = 1).bericht("TEST-TOKEN") }
+        assertTrue(b.gekuerzt)
+        assertEquals(listOf(SchattenEintrag("buecher/Verschwunden.epub", "Verschwunden")), b.nurAbs)
+        assertEquals(listOf(SchattenEintrag("buecher/Zuletzt neu.epub", "Zuletzt neu")), b.nurNativ)
     }
 
     @Test
@@ -481,12 +535,15 @@ class SchattenberichtTest {
     @Test
     fun abgelaufenesTokenBleibt401() {
         val d = gescannt()
+        // Erst der Item-Abruf bekommt 401: Der Bericht bricht mit 401 ab (kein 500, keine «abruf»-Zeile).
+        abs.aendern("li_g2") { it.media("numAudioFiles", JsonPrimitive(1)) }
+        abs.anfragen.clear()
         VerwaltungTestHilfe.mitAbs(abs.handler, schatten = vergleich(d)) {
             val r = client.get("/api/verwaltung/schatten") { bearerAuth("ABLAUF-TOKEN") }
             assertEquals(HttpStatusCode.Unauthorized, r.status)
         }
-        // Auch wenn erst ein Item-Abruf 401 bekommt, bricht der Bericht mit 401 ab (kein 500).
-        abs.aendern("li_g2") { it.media("numAudioFiles", JsonPrimitive(1)) }
+        assertTrue("GET /api/libraries/lib_test/items" in abs.anfragen, abs.anfragen.toString())
+        assertTrue(abs.anfragen.any { it.startsWith("GET /api/items/") }, abs.anfragen.toString())
         val fehler = kotlin.test.assertFailsWith<app.liber.server.abs.AbsFehler> {
             runBlocking { vergleich(d).bericht("ABLAUF-TOKEN") }
         }

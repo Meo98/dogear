@@ -209,8 +209,9 @@ class SchattenVergleich(
             gleich = jePaar.count { it.isEmpty() },
             // Echte zuerst, damit beim Kürzen keine echte Abweichung hinter erwarteten verschwindet.
             abweichungen = zeilen.sortedBy { it.erwartet != null }.take(maxZeilen),
-            nurAbs = teilOrdnerMarkieren(nurAbsEintraege, nurNativEintraege, kind = true).take(maxZeilen),
-            nurNativ = teilOrdnerMarkieren(nurNativEintraege, nurAbsEintraege, kind = false).take(maxZeilen),
+            // Auch hier echte vor erwarteten, bevor gekürzt wird.
+            nurAbs = teilOrdnerMarkieren(nurAbsEintraege, nurNativEintraege, kind = true).sortedBy { it.erwartet != null }.take(maxZeilen),
+            nurNativ = teilOrdnerMarkieren(nurNativEintraege, nurAbsEintraege, kind = false).sortedBy { it.erwartet != null }.take(maxZeilen),
             scanLaeuft = laeuft,
             wurzeln = wurzeln.map { w ->
                 val eigene = nativ.count { it.first.id == w.id }
@@ -281,7 +282,7 @@ class SchattenVergleich(
         return roh.map { r ->
             val grund = r.erwartet ?: when {
                 r.feld == "cover" && r.abs == "nein" && n.format == BuchFormat.PDF -> Erwartet.PDF_COVER
-                r.feld == "titel" -> Erwartet.ORDNERNAME.takeIf { titelNachOrdnername(r.abs, r.nativ) }
+                r.feld == "titel" -> Erwartet.ORDNERNAME.takeIf { titelNachOrdnername(ordnerName, r.abs, r.nativ) }
                 r.feld == "reihe" && reiheNachOrdnername(ordnerName, r.abs, r.nativ) -> Erwartet.ORDNERNAME
                 r.feld !in RANGFOLGE_FELDER -> null
                 r.feld == "sprecher" && "reader.txt" in namen -> Erwartet.READER_TXT
@@ -297,16 +298,29 @@ class SchattenVergleich(
     private data class Roh(val feld: String, val abs: String?, val nativ: String?, val erwartet: String? = null)
 
     /**
-     * Spuren je Datei: Schlüssel ist die ino (ABS `contentUrl`); fehlt eine native ino, der Dateiname (ABS-`title`
-     * ist der Dateiname). Verglichen werden Anzahl, Reihenfolge und Dauer der gemeinsamen Spuren.
+     * Spuren je Datei: Schlüssel ist die ino (ABS `contentUrl`). Fehlt eine native ino, der Pfad im Item-Ordner
+     * (ABS `metadata.relPath`), damit «CD1/01.mp3» und «CD2/01.mp3» verschieden bleiben; nur wenn ABS den nicht
+     * liefert, der Dateiname (ABS-`title`). Verglichen werden Anzahl, Reihenfolge und Dauer der gemeinsamen Spuren.
      */
     private fun spurenVergleichen(detail: AbsMedia, spuren: List<SpurZeile>, dateien: List<DateiZeile>): List<Roh> {
         val aus = mutableListOf<Roh>()
         val nachPfad = dateien.associateBy { it.relPfad }
         val nachIno = spuren.all { nachPfad[it.datei]?.ino != null }
-        val nSchl = spuren.map { s -> if (nachIno) nachPfad.getValue(s.datei).ino.toString() else s.datei.substringAfterLast('/') }
-        val aSchl = detail.tracks.map { t ->
-            if (nachIno) t.contentUrl.substringBefore('?').substringAfterLast('/') else t.title.substringAfterLast('/')
+        val aRel = detail.tracks.map { t -> t.metadata?.relPath?.trimStart('/')?.takeIf { it.isNotBlank() } }
+        val nachRelPfad = !nachIno && aRel.all { it != null }
+        val nSchl = spuren.map { s ->
+            when {
+                nachIno -> nachPfad.getValue(s.datei).ino.toString()
+                nachRelPfad -> s.datei
+                else -> s.datei.substringAfterLast('/')
+            }
+        }
+        val aSchl = detail.tracks.mapIndexed { i, t ->
+            when {
+                nachIno -> t.contentUrl.substringBefore('?').substringAfterLast('/')
+                nachRelPfad -> aRel[i]!!
+                else -> t.title.substringAfterLast('/')
+            }
         }
         val nameVon = spuren.indices.associate { nSchl[it] to spuren[it].datei }
         fun namen(l: List<String>) = l.joinToString(", ") { k -> nameVon[k] ?: if (nachIno) "ino $k" else k }
@@ -325,7 +339,11 @@ class SchattenVergleich(
                 nFolge.groupBy(ordnerVon) == aFolge.groupBy(ordnerVon) &&
                 aFolge.map(ordnerVon).zipWithNext().count { (x, y) -> x != y } == nFolge.map(ordnerVon).distinct().size - 1
             // Ohne ino (Dateisystem ohne Inode) wird nach Dateiname verglichen; das steht in der Zeile.
-            val hinweis = if (nachIno) "" else " (ino fehlt, nach Dateiname)"
+            val hinweis = when {
+                nachIno -> ""
+                nachRelPfad -> " (ino fehlt, nach Pfad im Ordner)"
+                else -> " (ino fehlt, nach Dateiname)"
+            }
             aus += Roh("spurfolge", namen(aSchl), namen(nSchl) + hinweis, Erwartet.DISC.takeIf { nurOrdner })
         }
         // Dauer je gemeinsamer Spur, mit dem nativen Index.
@@ -402,12 +420,18 @@ class SchattenVergleich(
     }
 }
 
-/** ABS behält den ganzen Ordnernamen, Liber nimmt Jahr bzw. «Reihe NN - » heraus: nur genau diese Formen. */
-private fun titelNachOrdnername(av: String?, nv: String?): Boolean {
+/**
+ * ABS behält den ganzen Ordnernamen, Liber nimmt Jahr bzw. «Reihe NN - » heraus: nur genau diese Formen, und nur,
+ * wenn der ABS-Titel der tatsächliche [ordnerName] ist und der native Titel dessen Rest. Ein ABS-Titel, der bloss
+ * wie «2019 - Titel» aussieht, während der Ordner anders heisst, bleibt eine echte Abweichung.
+ */
+private fun titelNachOrdnername(ordnerName: String, av: String?, nv: String?): Boolean {
     if (av == null || nv == null) return false
-    JAHR_STRICH.matchEntire(av)?.let { if (it.groupValues[2] == nv) return true }
-    JAHR_KLAMMER.matchEntire(av)?.let { if (it.groupValues[2] == nv) return true }
-    LIBER_MUSTER.matchEntire(av)?.let { if (it.groupValues[3] == nv) return true }
+    if (av != ordnerName && av != anzeigeTitel(ordnerName)) return false
+    fun rest(r: String) = r == nv || anzeigeTitel(r) == nv
+    JAHR_STRICH.matchEntire(ordnerName)?.let { if (rest(it.groupValues[2])) return true }
+    JAHR_KLAMMER.matchEntire(ordnerName)?.let { if (rest(it.groupValues[2])) return true }
+    LIBER_MUSTER.matchEntire(ordnerName)?.let { if (rest(it.groupValues[3])) return true }
     return false
 }
 
