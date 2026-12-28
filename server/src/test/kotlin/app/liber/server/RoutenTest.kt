@@ -360,6 +360,19 @@ class RoutenTest {
     }
 
     @Test
+    fun sucheMitUngueltigemTokenFragtShelfmarkNicht() {
+        var shelfmarkAufrufe = 0
+        mitAbs({ respond("nope", HttpStatusCode.Unauthorized) }, shelfmark = { _ ->
+            shelfmarkAufrufe++
+            respond(shelfmarkFixture("suche.json"), HttpStatusCode.OK, json)
+        }) {
+            val r = client.get("/api/suche?q=Kafka") { bearerAuth("FALSCH") }
+            assertEquals(HttpStatusCode.Unauthorized, r.status)
+        }
+        assertEquals(0, shelfmarkAufrufe)
+    }
+
+    @Test
     fun sucheOhneToken401() = mitAbs(standardAbs) {
         for (pfad in listOf("/api/suche?q=x", "/api/anfragen", "/api/quelle/angebote?quelleId=a:1&art=BUCH", "/api/quelle/cover/abc")) {
             assertEquals(HttpStatusCode.Unauthorized, client.get(pfad).status, pfad)

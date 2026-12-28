@@ -216,6 +216,8 @@ fun Application.liber(
                 val token = call.token() ?: return@get call.nichtAngemeldet()
                 val q = call.request.queryParameters["q"]?.trim().orEmpty()
                 if (q.isEmpty()) return@get call.respond(HttpStatusCode.BadRequest, Fehler("Suchtext fehlt"))
+                // Token zuerst bei ABS prüfen: sonst löste jeder beliebige Bearer-Wert eine Shelfmark-Suche aus.
+                ichCache.von(token)
                 val ergebnis = coroutineScope {
                     // Shelfmark parallel; fällt es aus, gibt es trotzdem die Bibliothekstreffer.
                     val quellen = async {
