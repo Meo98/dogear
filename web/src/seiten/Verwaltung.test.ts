@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import Verwaltung from './Verwaltung.svelte';
+import AbgleichBlatt from '../verwaltung/AbgleichBlatt.svelte';
+import { abgleich } from '../verwaltung/abgleich.svelte';
 import Meldung from '../lib/ui/Meldung.svelte';
 import KontoMenue from '../lib/ui/KontoMenue.svelte';
 import { gehe } from '../lib/router';
@@ -75,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  abgleich.schliessen();
   rechteZuruecksetzen();
   vi.unstubAllGlobals();
 });
@@ -214,14 +217,37 @@ describe('Verwaltung', () => {
     expect(screen.getByRole('button', { name: 'Jetzt scannen' })).toBeTruthy();
   });
 
-  it('abgleichenPlatzhalter', async () => {
+  it('abgleichenMitAnzeigetitelLaedtListeNeu', async () => {
+    // Die Liste trägt den Anzeigetitel (Unterstriche schon zu Leerzeichen); mit ihm wird gesucht.
+    uebersicht = () =>
+      json(200, { ...VOLL, dateinamenTitel: [eintrag('li_n', 'Kafka Amerika', 'Kafka/Kafka_Amerika.epub')] });
+    const suche = new URLSearchParams({ anbieter: 'google', titel: 'Kafka Amerika', autor: 'Franz Kafka' });
+    const treffer = {
+      trefferId: 't1',
+      anbieter: 'google',
+      titel: 'Amerika',
+      untertitel: null,
+      autoren: 'Franz Kafka',
+      jahr: null,
+      reihe: null,
+      reihenNummer: null,
+      beschreibung: null,
+      hatCover: false,
+    };
+    const stand = { buchId: 'li_n', titel: 'Kafka_Amerika', autoren: [], reihe: null, reihenNummer: null, beschreibung: null, stand: 5 };
+    antwortAuf['GET /api/verwaltung/buch/li_n/metadaten'] = () => json(200, stand);
+    antwortAuf[`GET /api/verwaltung/buch/li_n/treffer?${suche}`] = () => json(200, [treffer]);
+    antwortAuf['POST /api/verwaltung/buch/li_n/abgleich'] = () => json(200, { ...stand, stand: 6 });
     zeigen();
+    render(AbgleichBlatt);
     const zeile = (await screen.findByText('Kafka/Kafka_Amerika.epub')).closest('li') as HTMLElement;
     await fireEvent.click(within(zeile).getByRole('button', { name: 'Abgleichen' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByRole('heading', { name: 'Metadaten abgleichen' })).toBeTruthy();
-    // Kein Aufruf ausser Rechte und Übersicht.
-    expect(aufrufe.every((a) => a.methode === 'GET')).toBe(true);
+    const dialog = await screen.findByRole('dialog', { name: 'Metadaten abgleichen' });
+    const trefferZeile = (await within(dialog).findByText('Amerika')).closest('li') as HTMLElement;
+    expect(anzahl('GET', '/api/verwaltung/uebersicht')).toBe(1);
+    await fireEvent.click(within(trefferZeile).getByRole('button', { name: 'Übernehmen' }));
+    await vi.waitFor(() => expect(anzahl('GET', '/api/verwaltung/uebersicht')).toBe(2));
+    expect(anzahl('POST', '/api/verwaltung/buch/li_n/abgleich')).toBe(1);
   });
 
   it('kontoMenueNurMitRecht', async () => {

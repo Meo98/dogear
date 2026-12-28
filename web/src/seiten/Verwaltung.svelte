@@ -2,11 +2,11 @@
   // Verwaltung: Scan, fehlende und doppelte Einträge, Titel aus Dateinamen. Jeder Abschnitt nur mit seinem Recht;
   // der Server prüft jede Aktion trotzdem mit den ABS-Rechten des Kontos.
   import Cover from '../lib/ui/Cover.svelte';
-  import Dialog from '../lib/ui/Dialog.svelte';
   import Laden from '../lib/ui/Laden.svelte';
   import { meldung } from '../lib/ui/Meldung.svelte';
   import Verweis from '../lib/Verweis.svelte';
   import EntfernenDialog from '../verwaltung/EntfernenDialog.svelte';
+  import { abgleichStarten } from '../verwaltung/abgleich.svelte';
   import { absLink, aktionsFehler, irgendeinRecht, rechteLaden, verwaltung } from '../verwaltung/rechte.svelte';
   import { api } from '../lib/api/api';
   import type { EntfernGrund, VerwaltungsEintrag, VerwaltungUebersicht } from '../lib/api/modelle';
@@ -21,8 +21,6 @@
 
   let entfernen = $state<VerwaltungsEintrag | null>(null);
   let grund = $state<EntfernGrund>('FEHLT');
-  /** Platzhalter, bis das Abgleich-Blatt (Task 11) da ist. */
-  let abgleich = $state<VerwaltungsEintrag | null>(null);
 
   const r = $derived(verwaltung.rechte);
   const zeigtEntfernbare = $derived(r.admin || r.loeschen);
@@ -84,7 +82,9 @@
       {#if g != null && r.loeschen}
         <button type="button" class="knopf text" onclick={() => fragen(e, g)}>Eintrag entfernen</button>
       {:else if g == null && r.aendern}
-        <button type="button" class="knopf text" onclick={() => (abgleich = e)}>Abgleichen</button>
+        <button type="button" class="knopf text" onclick={() => void abgleichStarten(e.buch, () => void laden())}
+          >Abgleichen</button
+        >
       {/if}
     </div>
   </li>
@@ -154,15 +154,6 @@
 </section>
 
 <EntfernenDialog bind:eintrag={entfernen} {grund} onEntfernt={() => void laden()} />
-
-<Dialog offen={abgleich != null} titel="Metadaten abgleichen" schliessen={() => (abgleich = null)}>
-  {#snippet kinder()}
-    <p>Der Abgleich folgt in Kürze.</p>
-  {/snippet}
-  {#snippet knoepfe()}
-    <button type="button" class="knopf text" onclick={() => (abgleich = null)}>Schliessen</button>
-  {/snippet}
-</Dialog>
 
 <style>
   .verwaltung {

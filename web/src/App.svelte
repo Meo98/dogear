@@ -19,6 +19,8 @@
   import AngeboteBlatt from './suche/AngeboteBlatt.svelte';
   import VorhandenDialog from './suche/VorhandenDialog.svelte';
   import { anforderer } from './suche/anforderer.svelte';
+  import AbgleichBlatt from './verwaltung/AbgleichBlatt.svelte';
+  import { abgleich } from './verwaltung/abgleich.svelte';
   import { untrack } from 'svelte';
   import { route } from './lib/router';
   import { pruefen, sitzung } from './lib/sitzung.svelte';
@@ -33,6 +35,7 @@
     const benutzer = sitzung.benutzer;
     untrack(() => {
       anforderer.zuruecksetzen();
+      abgleich.schliessen();
       if (benutzer === null || (letzterBenutzer !== null && benutzer !== letzterBenutzer)) void spieler.verwerfen();
       letzterBenutzer = benutzer;
     });
@@ -77,6 +80,7 @@
   </Rahmen>
   <AngeboteBlatt />
   <VorhandenDialog />
+  <AbgleichBlatt />
 {/if}
 
 <Meldung />

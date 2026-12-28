@@ -23,6 +23,7 @@
   import { api } from '../lib/api/api';
   import { ApiFehler } from '../lib/api/fehler';
   import BearbeitenBlatt from '../verwaltung/BearbeitenBlatt.svelte';
+  import { abgleichStarten } from '../verwaltung/abgleich.svelte';
   import { COVER_FALSCHER_TYP, COVER_ZU_GROSS, coverPruefen } from '../verwaltung/coverPruefen';
   import { absLink, aktionsFehler, rechteLaden, verwaltung } from '../verwaltung/rechte.svelte';
   import type { BuchDetail, FalscheVersion } from '../lib/api/modelle';
@@ -50,8 +51,6 @@
   let menueOffen = $state(false);
   let beschreibungOffen = $state(false);
   let bearbeitenOffen = $state(false);
-  /** Platzhalter, bis das Abgleich-Blatt (Task 11) da ist. */
-  let abgleichOffen = $state(false);
   /** Cache-Buster nach einem neuen Cover (`?v=<Date.now()>`); null = die normale Adresse. */
   let coverVersion = $state<number | null>(null);
   let laedtHoch = $state(false);
@@ -191,6 +190,19 @@
     }
   }
 
+  /**
+   * «Metadaten abgleichen»: das globale Blatt (App.svelte) mit dem frischen Stand öffnen. Danach das Detail
+   * neu laden, nach einem neuen Cover auch das Bild (Cache-Buster).
+   */
+  function abgleichen(d: BuchDetail) {
+    menueOffen = false;
+    void abgleichStarten(d.kurz, (felder) => {
+      if (d.kurz.id !== id) return;
+      if (felder.includes('COVER')) coverVersion = Date.now();
+      void laden(true);
+    });
+  }
+
   /** Text für einen gescheiterten Cover-Upload; ohne Servermeldung (z. B. ein Proxy davor) der feste Text. */
   function coverFehler(e: unknown): string {
     const status = e instanceof ApiFehler ? e.status : undefined;
@@ -284,10 +296,7 @@
                   type="button"
                   role="menuitem"
                   class="eintrag"
-                  onclick={() => {
-                    menueOffen = false;
-                    abgleichOffen = true;
-                  }}>Metadaten abgleichen</button
+                  onclick={() => abgleichen(d)}>Metadaten abgleichen</button
                 >
               {/if}
               {#if darfCover}
@@ -400,15 +409,6 @@
       gespeichert={() => void laden(true)}
     />
   {/if}
-
-  <Dialog offen={abgleichOffen} titel="Metadaten abgleichen" schliessen={() => (abgleichOffen = false)}>
-    {#snippet kinder()}
-      <p>Der Abgleich folgt in Kürze.</p>
-    {/snippet}
-    {#snippet knoepfe()}
-      <button type="button" class="knopf text" onclick={() => (abgleichOffen = false)}>Schliessen</button>
-    {/snippet}
-  </Dialog>
 {/snippet}
 
 <style>

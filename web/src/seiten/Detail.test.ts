@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import Detail from './Detail.svelte';
+import AbgleichBlatt from '../verwaltung/AbgleichBlatt.svelte';
+import { abgleich } from '../verwaltung/abgleich.svelte';
 import Meldung from '../lib/ui/Meldung.svelte';
 import { gehe, route } from '../lib/router';
 import type { BuchDetail, BuchKurz, VerwaltungsRechte } from '../lib/api/modelle';
@@ -78,6 +80,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  abgleich.schliessen();
   vi.unstubAllGlobals();
   rechteZuruecksetzen();
 });
@@ -498,10 +501,53 @@ describe('Detail', () => {
     expect(aufrufe.filter((a) => a.methode === 'GET' && a.pfad === '/api/buch/li_1')).toHaveLength(2);
   });
 
-  it('abgleichenPlatzhalter', async () => {
+  it('abgleichenOeffnetBlattUndLaedtNeu', async () => {
+    const treffer = {
+      trefferId: 't1',
+      anbieter: 'google',
+      titel: 'Der Proceß',
+      untertitel: null,
+      autoren: 'Franz Kafka',
+      jahr: '1925',
+      reihe: null,
+      reihenNummer: null,
+      beschreibung: null,
+      hatCover: true,
+    };
+    const suche = new URLSearchParams({ anbieter: 'google', titel: 'Der Process', autor: 'Franz Kafka' });
+    const stand = { buchId: 'li_1', titel: 'Der Process', autoren: [], reihe: null, reihenNummer: null, beschreibung: null };
+    antwortAuf['GET /api/verwaltung/buch/li_1/metadaten'] = () => json(200, { ...stand, stand: 1700 });
+    antwortAuf[`GET /api/verwaltung/buch/li_1/treffer?${suche}`] = () => json(200, [treffer]);
+    antwortAuf['POST /api/verwaltung/buch/li_1/abgleich'] = () => json(200, { ...stand, stand: 1800 });
+    render(Meldung);
+    render(AbgleichBlatt);
+    const { container } = render(Detail, { props: { id: 'li_1' } });
+    await screen.findByRole('heading', { name: 'Der Process' });
+    await menue('Metadaten abgleichen');
+    const zeile = (await screen.findByText('Der Proceß')).closest('li') as HTMLElement;
+    buch = () => json(200, detail({ titel: 'Der Proceß' }));
+    await fireEvent.click(within(zeile).getByRole('button', { name: 'Übernehmen' }));
+    await vi.waitFor(() => expect(ohneGet()).toHaveLength(1));
+    expect(JSON.parse(ohneGet()[0].body as string)).toEqual({
+      trefferId: 't1',
+      felder: ['TITEL', 'AUTOREN', 'REIHE', 'BESCHREIBUNG', 'COVER'],
+      stand: 1700,
+    });
+    // Blatt zu, Detail neu geladen, Cover mit Cache-Buster.
+    expect(await screen.findByRole('heading', { name: 'Der Proceß' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Metadaten abgleichen' })).toBeNull();
+    expect(screen.getByText('Metadaten übernommen')).toBeTruthy();
+    expect(container.querySelector('.cover img')!.getAttribute('src')).toMatch(/^\/api\/buch\/li_1\/cover\?v=\d+$/);
+  });
+
+  it('abgleichenOhneStandBleibtZu', async () => {
+    antwortAuf['GET /api/verwaltung/buch/li_1/metadaten'] = () => json(403, { meldung: 'Keine Berechtigung' });
+    render(Meldung);
+    render(AbgleichBlatt);
     render(Detail, { props: { id: 'li_1' } });
     await menue('Metadaten abgleichen');
-    expect(screen.getByRole('heading', { name: 'Metadaten abgleichen' })).toBeTruthy();
-    expect(ohneGet()).toEqual([]);
+    expect(await screen.findByText('Keine Berechtigung')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Metadaten abgleichen' })).toBeNull();
+    expect(aufrufe.some((a) => a.pfad.includes('/treffer?'))).toBe(false);
   });
 });
