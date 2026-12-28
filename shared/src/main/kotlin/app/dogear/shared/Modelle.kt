@@ -175,9 +175,17 @@ data class Anfrage(
     val nochmalsMoeglich: Boolean = false,
 )
 
-/** Antwort auf «Falsches Buch»: diese Angebotsliste öffnen und eine andere Version wählen. */
+/**
+ * Antwort auf «Falsches Buch»: diese Angebotsliste öffnen und eine andere Version wählen.
+ * [titel]/[autoren] stammen aus der Anfrage (das gesuchte Buch), nicht aus ABS (das falsche Buch).
+ */
 @Serializable
-data class FalscheVersion(val quelleId: String, val art: Art)
+data class FalscheVersion(
+    val quelleId: String,
+    val art: Art,
+    val titel: String = "",
+    val autoren: List<String> = emptyList(),
+)
 
 /** Antwort der Suche: zuerst die eigene Bibliothek, dann die Quellen; Hinweis, wenn diese ausfallen. */
 @Serializable

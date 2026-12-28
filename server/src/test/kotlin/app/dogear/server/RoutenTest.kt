@@ -823,7 +823,7 @@ class RoutenTest {
     /** Eigene Anfrage (usr_test0001 aus me.json), die mit Release a3 im Buch li_hoerbuch landete. */
     private fun dbMitGeladenerAnfrage(): Pair<AnfrageDb, Anfrage> {
         val db = neueDb()
-        val a = db.anlegen("usr_test0001", "hardcover:1001", "Die Verwandlung", emptyList(), Art.BUCH, "1:https://indexer.test/details/a3")
+        val a = db.anlegen("usr_test0001", "hardcover:1001", "Die Verwandlung", listOf("Franz Kafka"), Art.BUCH, "1:https://indexer.test/details/a3")
         db.aktualisieren(a.id, AnfrageStand.IN_BIBLIOTHEK, null, null, "li_hoerbuch")
         return db to a
     }
@@ -894,7 +894,11 @@ class RoutenTest {
         mitAbs(loeschAbs(loeschungen), shelfmark = anfordernShelfmark(aufrufe, sourceIds), db = db) {
             val r = client.post("/api/buch/li_hoerbuch/falsch") { bearerAuth("TEST-TOKEN") }
             assertEquals(HttpStatusCode.OK, r.status)
-            assertEquals(FalscheVersion("hardcover:1001", Art.BUCH), DogearJson.decodeFromString(FalscheVersion.serializer(), r.bodyAsText()))
+            // Titel und Autoren der Anfrage, nicht der ABS-Titel des falschen Buchs.
+            assertEquals(
+                FalscheVersion("hardcover:1001", Art.BUCH, "Die Verwandlung", listOf("Franz Kafka")),
+                DogearJson.decodeFromString(FalscheVersion.serializer(), r.bodyAsText()),
+            )
             assertEquals("1", loeschungen.single().url.parameters["hard"])
             val z = checkNotNull(db.eigeneZeile("usr_test0001", a.id))
             assertEquals(AnfrageStand.FEHLGESCHLAGEN, z.anfrage.stand)
@@ -912,6 +916,65 @@ class RoutenTest {
             // … und die automatische Wahl nimmt nicht wieder a3.
             assertEquals(HttpStatusCode.OK, anfordern("""{"quelleId":"hardcover:1001","art":"BUCH"}""").status)
             assertEquals(listOf("1:https://indexer.test/details/a2"), sourceIds)
+        }
+    }
+
+    /** ABS löscht; danach ist die Dogear-DB kaputt (hier: geschlossen). */
+    private fun loeschAbsDannDbKaputt(db: AnfrageDb, loeschungen: MutableList<HttpRequestData>):
+        suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData {
+        val abs = loeschAbs(loeschungen)
+        return { req ->
+            val antwort = abs(req)
+            if (req.method == HttpMethod.Delete) db.close()
+            antwort
+        }
+    }
+
+    @Test
+    fun loeschenMeldetErfolgAuchWennDbDanachScheitert() {
+        // In ABS ist das Buch weg: ein DB-Fehler danach darf kein 500 liefern (die App räumte sonst nicht auf).
+        val (db, _) = dbMitGeladenerAnfrage()
+        val loeschungen = mutableListOf<HttpRequestData>()
+        mitAbs(loeschAbsDannDbKaputt(db, loeschungen), db = db) {
+            val r = client.delete("/api/buch/li_hoerbuch") { bearerAuth("TEST-TOKEN") }
+            assertEquals(HttpStatusCode.NoContent, r.status)
+            assertEquals(1, loeschungen.size)
+        }
+    }
+
+    @Test
+    fun falschesBuchAntwortetAuchWennDbDanachScheitert() {
+        val (db, _) = dbMitGeladenerAnfrage()
+        val loeschungen = mutableListOf<HttpRequestData>()
+        mitAbs(loeschAbsDannDbKaputt(db, loeschungen), db = db) {
+            val r = client.post("/api/buch/li_hoerbuch/falsch") { bearerAuth("TEST-TOKEN") }
+            assertEquals(HttpStatusCode.OK, r.status)
+            assertEquals(
+                FalscheVersion("hardcover:1001", Art.BUCH, "Die Verwandlung", listOf("Franz Kafka")),
+                DogearJson.decodeFromString(FalscheVersion.serializer(), r.bodyAsText()),
+            )
+            assertEquals(1, loeschungen.size)
+        }
+    }
+
+    @Test
+    fun manuelleWahlEinerGesperrtenVersion409() {
+        val db = neueDb()
+        val sourceIds = mutableListOf<String>()
+        mitAbs(standardAbs, shelfmark = anfordernShelfmark(mutableMapOf(), sourceIds), db = db) {
+            // Angebotsliste von vor «Falsch» …
+            val angebote = DogearJson.decodeFromString(
+                ListSerializer(Angebot.serializer()),
+                client.get("/api/quelle/angebote?quelleId=hardcover:1001&art=BUCH") { bearerAuth("TEST-TOKEN") }.bodyAsText(),
+            )
+            val epub = angebote.single { it.format == "epub" }
+            // … dann als falsch markiert (a3 ist das EPUB).
+            db.sperren("usr_test0001", "hardcover:1001", "1:https://indexer.test/details/a3")
+            val r = anfordern("""{"quelleId":"hardcover:1001","art":"BUCH","angebotId":"${epub.angebotId}"}""")
+            assertEquals(HttpStatusCode.Conflict, r.status)
+            val f = DogearJson.decodeFromString(app.dogear.shared.Fehler.serializer(), r.bodyAsText())
+            assertEquals("Diese Version hast du als falsch markiert", f.meldung)
+            assertEquals(emptyList(), sourceIds)
         }
     }
 

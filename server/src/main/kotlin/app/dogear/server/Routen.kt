@@ -10,6 +10,7 @@ import app.dogear.server.anfrage.GELOESCHT_MELDUNG
 import app.dogear.server.anfrage.normalisiert
 import app.dogear.server.anfrage.schonVorhanden
 import app.dogear.server.quelle.COVER_ID
+import app.dogear.server.quelle.GesperrtesAngebot
 import app.dogear.server.quelle.KeinPassendesAngebot
 import app.dogear.server.quelle.ShelfmarkClient
 import app.dogear.server.quelle.ShelfmarkFehler
@@ -58,6 +59,7 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.utils.io.copyTo
 import kotlinx.coroutines.CancellationException
+import org.slf4j.LoggerFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -274,6 +276,9 @@ fun Application.dogear(
                     } catch (e: KeinPassendesAngebot) {
                         // Nur Releases anderer Bücher (gleiche Wörter im Titel): der Nutzer wählt selbst.
                         return@post call.respond(HttpStatusCode.Conflict, Fehler(KEINE_PASSENDE_VERSION))
+                    } catch (e: GesperrtesAngebot) {
+                        // Veraltete Angebotsliste von vor «Falsches Buch».
+                        return@post call.respond(HttpStatusCode.Conflict, Fehler(GESPERRTE_VERSION))
                     } ?: return@post call.respond(HttpStatusCode.NotFound, Fehler("Kein passendes Angebot gefunden"))
                     // Schon offen angefordert (Doppeltipp, Wiederholung nach Zeitüberschreitung): dieselbe Anfrage.
                     withContext(Dispatchers.IO) { anfragen.offeneMitAufgabe(ich.id, auswahl.aufgabeId) }
@@ -345,8 +350,10 @@ fun Application.dogear(
                     val id = call.parameters["id"]!!
                     val ich = ichCache.von(token)
                     if (!inAbsGeloescht(abs, token, id)) return@delete call.keinLoeschrecht()
-                    withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(ich.id, id, GELOESCHT_MELDUNG) }
-                    vorschlaege?.veraltet(ich.id)
+                    nachAbsLoeschung("Löschen") {
+                        withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(ich.id, id, GELOESCHT_MELDUNG) }
+                        vorschlaege?.veraltet(ich.id)
+                    }
                     call.respond(HttpStatusCode.NoContent)
                 }
                 post("/falsch") {
@@ -359,12 +366,14 @@ fun Application.dogear(
                         ?: return@post call.respond(HttpStatusCode.NotFound, Fehler(NICHT_UEBER_DOGEAR))
                     if (!inAbsGeloescht(abs, token, id)) return@post call.keinLoeschrecht()
                     val quelleId = zeile.anfrage.quelleId
-                    withContext(Dispatchers.IO) {
-                        zeile.shelfmarkId?.let { anfragen.sperren(ich.id, quelleId, it) }
-                        anfragen.buchGeloescht(ich.id, id, FALSCHE_VERSION_MELDUNG)
+                    nachAbsLoeschung("Falsches Buch") {
+                        withContext(Dispatchers.IO) {
+                            zeile.shelfmarkId?.let { anfragen.sperren(ich.id, quelleId, it) }
+                            anfragen.buchGeloescht(ich.id, id, FALSCHE_VERSION_MELDUNG)
+                        }
+                        vorschlaege?.veraltet(ich.id)
                     }
-                    vorschlaege?.veraltet(ich.id)
-                    call.respond(FalscheVersion(quelleId, zeile.anfrage.art))
+                    call.respond(FalscheVersion(quelleId, zeile.anfrage.art, zeile.anfrage.titel, zeile.anfrage.autoren))
                 }
                 get("/cover") {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
@@ -429,6 +438,22 @@ fun Application.dogear(
 }
 
 /** Löscht das Buch in ABS (hart, mit Dateien); false = ABS verweigert es diesem Konto (403). */
+private val log = LoggerFactory.getLogger("app.dogear.server.Routen")
+
+/**
+ * Dogear-Teil nach einer schon erfolgten ABS-Löschung: Das Buch ist dann weg, also darf ein Fehler hier
+ * (z. B. SQLite) die Antwort nicht kippen – sonst hielte die App das Löschen für gescheitert. Nur loggen.
+ */
+private suspend fun nachAbsLoeschung(was: String, block: suspend () -> Unit) {
+    try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log.warn("{}: Buch in ABS gelöscht, Dogear-Daten nicht nachgeführt: {}", was, e.toString())
+    }
+}
+
 private suspend fun inAbsGeloescht(abs: AbsClient, token: String, id: String): Boolean =
     try {
         abs.loeschen(token, id)
@@ -477,6 +502,8 @@ private fun ApplicationCall.token(): String? =
 
 private const val NICHT_UEBER_DOGEAR = "Nicht über Dogear angefordert"
 private const val NICHT_WIEDERHOLBAR = "Dieser Download lässt sich nicht wiederholen"
+private const val GESPERRTE_VERSION = "Diese Version hast du als falsch markiert"
+
 private const val KEINE_PASSENDE_VERSION = "Keine passende Version gefunden – bitte «Andere Version» wählen"
 
 private suspend fun ApplicationCall.anfragenWeg() =
