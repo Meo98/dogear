@@ -11,6 +11,7 @@ import app.liber.server.nichtAngemeldet
 import app.liber.server.token
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.shared.Fehler
+import app.liber.shared.MetadatenAendern
 import app.liber.shared.VerwaltungUebersicht
 import app.liber.shared.VerwaltungsRechte
 import io.ktor.http.HttpMethod
@@ -18,11 +19,13 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.hooks.CallFailed
+import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +41,9 @@ internal const val VERWALTUNG_WEG = "Verwaltung gerade nicht verfügbar"
 
 /** 409, wenn der Grund zum Entfernen bei der frischen Prüfung nicht mehr gilt. */
 internal const val EINTRAG_GEAENDERT = "Eintrag hat sich geändert – Liste neu laden"
+
+/** 409, wenn das Buch in ABS seit dem Laden des Formulars geändert wurde (`stand` ≠ `updatedAt`). */
+internal const val INZWISCHEN_GEAENDERT = "Inzwischen geändert – bitte neu laden"
 
 /** Warum ein Eintrag entfernt werden darf (`?grund=`); jeder Grund wird vor dem DELETE frisch bei ABS geprüft. */
 private enum class EntfernGrund(val wert: String) {
@@ -143,6 +149,28 @@ fun Route.verwaltungRouten(
                     vorschlaege?.veraltet(ich.benutzerId)
                 }
                 call.respond(HttpStatusCode.NoContent)
+            }
+        }
+        // Titel, Autoren, erste Reihe und Beschreibung; immer frisch aus ABS mit dem Token des Aufrufers (V2).
+        route("/buch/{id}/metadaten") {
+            install(BuchIdPruefen)
+            get {
+                val (token, _) = call.mitRecht { it.aendern } ?: return@get
+                call.respond(verwaltung.item(token, call.parameters["id"]!!).zuMetadatenStand())
+            }
+            // Prüfmodus (503) greift schon in VerwaltungKontext, vor dem Recht.
+            put {
+                val (token, _) = call.mitRecht { it.aendern } ?: return@put
+                val id = call.parameters["id"]!!
+                val neu = call.receive<MetadatenAendern>()
+                metadatenPruefen(neu)?.let { feld ->
+                    return@put call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: $feld"))
+                }
+                val alt = verwaltung.item(token, id)
+                if (neu.stand != alt.updatedAt) return@put call.respond(HttpStatusCode.Conflict, Fehler(INZWISCHEN_GEAENDERT))
+                val patch = mediaPatch(alt, neu) ?: return@put call.respond(alt.zuMetadatenStand())
+                verwaltung.mediaSetzen(token, id, patch)
+                call.respond(verwaltung.item(token, id).zuMetadatenStand())
             }
         }
     }

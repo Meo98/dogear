@@ -3,9 +3,20 @@ package app.liber.server.verwaltung
 import app.liber.server.abs.AbsItem
 import app.liber.server.abs.AbsMedia
 import app.liber.server.abs.AbsMetadaten
+import app.liber.server.abs.AbsName
+import app.liber.server.abs.AbsReihe
+import app.liber.shared.LiberJson
+import app.liber.shared.MetadatenAendern
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RegelnTest {
@@ -158,4 +169,221 @@ class RegelnTest {
         assertFalse(siehtWieDateinameAus("Harry Potter - Der Stein der Weisen"))
         assertFalse(siehtWieDateinameAus("Momo"))
     }
+
+    // --- Metadaten bearbeiten (Ruling 10, Eingabegrenzen aus den Global Constraints) ---
+
+    private fun aendern(
+        titel: String = "Der Process",
+        autoren: List<String> = listOf("Franz Kafka"),
+        reihe: String? = null,
+        reihenNummer: String? = null,
+        beschreibung: String? = null,
+    ) = MetadatenAendern(titel, autoren, reihe, reihenNummer, beschreibung, stand = 1)
+
+    /** Ein erweitertes ABS-Item mit Autorenliste, Reihen und HTML-Beschreibung. */
+    private fun erweitert(
+        titel: String = "Der Process",
+        autoren: List<String> = listOf("Franz Kafka"),
+        reihen: List<AbsReihe> = emptyList(),
+        html: String? = "<p>Ein <b>Roman</b>.</p>",
+        plain: String? = "Ein Roman.",
+    ) = AbsItem(
+        id = "li_x",
+        media = AbsMedia(
+            metadata = AbsMetadaten(
+                title = titel,
+                authors = autoren.map { AbsName(it) },
+                series = reihen,
+                description = html,
+                descriptionPlain = plain,
+            ),
+        ),
+    )
+
+    /** Wie das Formular die gelesenen Werte unverändert zurückschickt. */
+    private fun unveraendert(alt: AbsItem): MetadatenAendern = alt.zuMetadatenStand().let {
+        MetadatenAendern(it.titel, it.autoren, it.reihe, it.reihenNummer, it.beschreibung, it.stand)
+    }
+
+    @Test
+    fun pruefenGueltigGibtNull() {
+        assertNull(metadatenPruefen(aendern(reihe = "Trilogie", reihenNummer = "1.5", beschreibung = "Zeile\n\tZwei")))
+        assertNull(metadatenPruefen(aendern(autoren = emptyList())))
+        assertNull(metadatenPruefen(aendern(titel = "  ${"a".repeat(300)}  ")))
+    }
+
+    @Test
+    fun pruefenTitelLeer() {
+        assertEquals("titel", metadatenPruefen(aendern(titel = "")))
+        assertEquals("titel", metadatenPruefen(aendern(titel = "   ")))
+        assertEquals("titel", metadatenPruefen(aendern(titel = "a".repeat(301))))
+    }
+
+    @Test
+    fun pruefenTitelNurSatzzeichen() {
+        assertEquals("titel", metadatenPruefen(aendern(titel = "…!?-")))
+        assertNull(metadatenPruefen(aendern(titel = "1984")))
+        assertNull(metadatenPruefen(aendern(titel = "Ø")))
+    }
+
+    @Test
+    fun pruefenZuVieleAutoren() {
+        assertNull(metadatenPruefen(aendern(autoren = List(10) { "Autor $it" })))
+        assertEquals("autoren", metadatenPruefen(aendern(autoren = List(11) { "Autor $it" })))
+        assertEquals("autoren", metadatenPruefen(aendern(autoren = listOf("Kafka", " "))))
+        assertEquals("autoren", metadatenPruefen(aendern(autoren = listOf("a".repeat(201)))))
+    }
+
+    @Test
+    fun pruefenReiheZuLang() {
+        assertNull(metadatenPruefen(aendern(reihe = "r".repeat(200))))
+        assertEquals("reihe", metadatenPruefen(aendern(reihe = "r".repeat(201))))
+    }
+
+    @Test
+    fun pruefenNummerMuster() {
+        assertNull(metadatenPruefen(aendern(reihe = "R", reihenNummer = "1,5-b.2")))
+        assertEquals("reihenNummer", metadatenPruefen(aendern(reihe = "R", reihenNummer = "1 2")))
+        assertEquals("reihenNummer", metadatenPruefen(aendern(reihe = "R", reihenNummer = "1/2")))
+        assertEquals("reihenNummer", metadatenPruefen(aendern(reihe = "R", reihenNummer = "ä")))
+        assertEquals("reihenNummer", metadatenPruefen(aendern(reihe = "R", reihenNummer = "1".repeat(21))))
+    }
+
+    @Test
+    fun pruefenBeschreibungZuLang() {
+        assertNull(metadatenPruefen(aendern(beschreibung = "b".repeat(20_000))))
+        assertEquals("beschreibung", metadatenPruefen(aendern(beschreibung = "b".repeat(20_001))))
+    }
+
+    @Test
+    fun pruefenSteuerzeichen() {
+        assertEquals("titel", metadatenPruefen(aendern(titel = "Der\nProcess")))
+        assertEquals("titel", metadatenPruefen(aendern(titel = "Der\u0000Process")))
+        assertEquals("autoren", metadatenPruefen(aendern(autoren = listOf("Franz\tKafka"))))
+        assertEquals("reihe", metadatenPruefen(aendern(reihe = "Reihe\u001b[31m")))
+        assertEquals("beschreibung", metadatenPruefen(aendern(beschreibung = "Text\u0007")))
+        assertEquals("beschreibung", metadatenPruefen(aendern(beschreibung = "Text\u0085")))
+        // Zeilenumbruch, Tab und Windows-Zeilenende (\r direkt vor \n) sind in der Beschreibung erlaubt.
+        assertNull(metadatenPruefen(aendern(beschreibung = "Eins\r\nZwei\n\tDrei")))
+        assertEquals("beschreibung", metadatenPruefen(aendern(beschreibung = "Eins\rZwei")))
+    }
+
+    @Test
+    fun beschreibungMaskiert() {
+        assertEquals("&lt;b&gt;x&lt;/b&gt;<br>Zeile", beschreibungAlsHtml("<b>x</b>\nZeile"))
+        assertEquals("Tom &amp; &quot;Jerry&quot;<br>a<br>b", beschreibungAlsHtml("Tom & \"Jerry\"\r\na\nb"))
+    }
+
+    @Test
+    fun standAusErweitertemItem() {
+        val alt = erweitert(
+            titel = "Die_Verwandlung",
+            autoren = listOf("Franz Kafka", "Max Brod"),
+            reihen = listOf(AbsReihe("Erzählungen", "2"), AbsReihe("Klassiker", null)),
+        ).copy(updatedAt = 42)
+        val stand = alt.zuMetadatenStand()
+        assertEquals("li_x", stand.buchId)
+        assertEquals("Die_Verwandlung", stand.titel)
+        assertEquals(listOf("Franz Kafka", "Max Brod"), stand.autoren)
+        assertEquals("Erzählungen", stand.reihe)
+        assertEquals("2", stand.reihenNummer)
+        assertEquals("Ein Roman.", stand.beschreibung)
+        assertEquals(42, stand.stand)
+        // Ohne descriptionPlain zählt das rohe Feld.
+        assertEquals("<p>x</p>", erweitert(html = "<p>x</p>", plain = null).zuMetadatenStand().beschreibung)
+    }
+
+    @Test
+    fun unveraendertKeinPatch() {
+        val alt = erweitert(reihen = listOf(AbsReihe("Erzählungen", "2"), AbsReihe("Klassiker")))
+        assertNull(mediaPatch(alt, unveraendert(alt)))
+        // Nur Leerraum um den Titel ändert nichts.
+        assertNull(mediaPatch(alt, unveraendert(alt).copy(titel = "  Der Process ")))
+    }
+
+    @Test
+    fun patchNurGeaendertes() {
+        val alt = erweitert(reihen = listOf(AbsReihe("Erzählungen", "2")))
+        val patch = mediaPatch(alt, unveraendert(alt).copy(titel = " Der Prozess ", autoren = listOf("Franz Kafka", " Max Brod")))!!
+        val m = patch["metadata"]!!.jsonObject
+        assertEquals(setOf("metadata"), patch.keys)
+        assertEquals(setOf("title", "authors"), m.keys)
+        assertEquals("Der Prozess", m["title"]!!.jsonPrimitive.content)
+        assertEquals(
+            listOf(mapOf("name" to "Franz Kafka"), mapOf("name" to "Max Brod")),
+            m["authors"]!!.jsonArray.map { a -> a.jsonObject.mapValues { it.value.jsonPrimitive.content } },
+        )
+    }
+
+    @Test
+    fun unveraenderteBeschreibungNichtGeschickt() {
+        val alt = erweitert()
+        // Gleich descriptionPlain: nicht schicken, das ABS-HTML bleibt.
+        assertNull(mediaPatch(alt, unveraendert(alt).copy(beschreibung = "Ein Roman.")))
+        // Geändert: maskierter Text mit <br>.
+        val m = mediaPatch(alt, unveraendert(alt).copy(beschreibung = "Ein <Roman>\nNeu"))!!["metadata"]!!.jsonObject
+        assertEquals(setOf("description"), m.keys)
+        assertEquals("Ein &lt;Roman&gt;<br>Neu", m["description"]!!.jsonPrimitive.content)
+        // Geleert: null an ABS.
+        val leer = mediaPatch(alt, unveraendert(alt).copy(beschreibung = "  "))!!["metadata"]!!.jsonObject
+        assertEquals(JsonNull, leer["description"])
+        // Ohne Beschreibung in ABS und leer im Formular: nichts.
+        assertNull(mediaPatch(erweitert(html = null, plain = null), unveraendert(erweitert(html = null, plain = null)).copy(beschreibung = "")))
+    }
+
+    private fun reihenAus(patch: JsonObject?): List<Pair<String, String?>> =
+        patch!!["metadata"]!!.jsonObject["series"]!!.jsonArray.map { r ->
+            val o = r.jsonObject
+            o["name"]!!.jsonPrimitive.content to (o["sequence"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        }
+
+    @Test
+    fun zweiteReiheBleibt() {
+        val alt = erweitert(reihen = listOf(AbsReihe("Erzählungen", "2"), AbsReihe("Klassiker", "7"), AbsReihe("Ohne Nr.")))
+        val patch = mediaPatch(alt, unveraendert(alt).copy(reihe = "Werke", reihenNummer = "3"))
+        assertEquals(setOf("series"), patch!!["metadata"]!!.jsonObject.keys)
+        assertEquals(listOf("Werke" to "3", "Klassiker" to "7", "Ohne Nr." to null), reihenAus(patch))
+        // Nur die Nummer der ersten Reihe ändert sich.
+        assertEquals(
+            listOf("Erzählungen" to "4", "Klassiker" to "7", "Ohne Nr." to null),
+            reihenAus(mediaPatch(alt, unveraendert(alt).copy(reihenNummer = "4"))),
+        )
+        // Nummer geleert: sequence null.
+        assertEquals(
+            listOf("Erzählungen" to null, "Klassiker" to "7", "Ohne Nr." to null),
+            reihenAus(mediaPatch(alt, unveraendert(alt).copy(reihenNummer = ""))),
+        )
+        // Neue erste Reihe gleich einer der übrigen: nicht doppelt schicken.
+        // (ABS vergleicht Reihennamen ohne Gross-/Kleinschreibung.)
+        assertEquals(
+            listOf("klassiker" to "1", "Ohne Nr." to null),
+            reihenAus(mediaPatch(alt, unveraendert(alt).copy(reihe = "klassiker", reihenNummer = "1"))),
+        )
+    }
+
+    @Test
+    fun reiheNeuOhneBisherige() {
+        val alt = erweitert()
+        assertEquals(listOf("Werke" to "1"), reihenAus(mediaPatch(alt, unveraendert(alt).copy(reihe = " Werke ", reihenNummer = " 1 "))))
+        // Ohne Reihe ist die Nummer bedeutungslos.
+        assertNull(mediaPatch(alt, unveraendert(alt).copy(reihe = " ", reihenNummer = "1")))
+    }
+
+    @Test
+    fun reiheLeerEntferntNurErste() {
+        val alt = erweitert(reihen = listOf(AbsReihe("Erzählungen", "2"), AbsReihe("Klassiker", "7")))
+        assertEquals(listOf("Klassiker" to "7"), reihenAus(mediaPatch(alt, unveraendert(alt).copy(reihe = "", reihenNummer = null))))
+        val einzige = erweitert(reihen = listOf(AbsReihe("Erzählungen", "2")))
+        assertEquals(emptyList(), reihenAus(mediaPatch(einzige, unveraendert(einzige).copy(reihe = null))))
+    }
+
+    @Test
+    fun reiheAlsObjektWirdListe() {
+        // In gefilterten ABS-Listen ist metadata.series ein einzelnes Objekt; die Liste darf daran nicht scheitern.
+        fun meta(series: String) = LiberJson.decodeFromString(AbsMetadaten.serializer(), """{"title":"T","series":$series}""")
+        assertEquals(listOf(AbsReihe("Erzählungen", "2")), meta("""{"id":"s","name":"Erzählungen","sequence":"2"}""").series)
+        assertEquals(listOf(AbsReihe("A", null), AbsReihe("B", "1")), meta("""[{"name":"A","sequence":null},{"name":"B","sequence":"1"}]""").series)
+        assertEquals(emptyList(), meta("null").series)
+    }
 }
+

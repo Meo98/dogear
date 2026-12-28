@@ -9,7 +9,12 @@ import io.ktor.client.call.body
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -53,6 +58,18 @@ class AbsVerwaltung(basisUrl: String, private val http: HttpClient) {
     /** `GET /api/items/{id}?expanded=1`: ein Eintrag frisch aus ABS (mit `isMissing`/`isInvalid`). */
     suspend fun item(token: String, id: String): AbsItem =
         http.get("$basis/api/items/$id?expanded=1") { bearerAuth(token) }.geprueft().body()
+
+    /**
+     * `PATCH /api/items/{id}/media` mit [patch] (aus [mediaPatch]). ABS verlangt `canUpdate`; die Antwort
+     * (`toOldJSON`, ohne `descriptionPlain`) wird nicht gelesen, wer den neuen Stand braucht, holt [item].
+     */
+    suspend fun mediaSetzen(token: String, id: String, patch: JsonObject) {
+        http.patch("$basis/api/items/$id/media") {
+            bearerAuth(token)
+            contentType(ContentType.Application.Json)
+            setBody(patch)
+        }.geprueft()
+    }
 
     /**
      * `DELETE /api/items/{id}` **ohne** Query-Parameter: ABS entfernt nur den Datenbankeintrag.

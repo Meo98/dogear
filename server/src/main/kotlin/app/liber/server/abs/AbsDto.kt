@@ -1,6 +1,11 @@
 package app.liber.server.abs
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonTransformingSerializer
 
 // Nur die Felder, die wir brauchen. Formen aus ABS 2.38.0
 // (Auth.js, LibraryController, MeController, LibraryItem/Book/MediaProgress toOldJSON*).
@@ -91,7 +96,32 @@ data class AbsMetadaten(
     val description: String? = null,
     val descriptionPlain: String? = null,
     val isbn: String? = null,
+    /** Nur im erweiterten Item (`?expanded=1`): `[{id, name}]`. */
+    val authors: List<AbsName> = emptyList(),
+    /** Nur im erweiterten Item: `[{id, name, sequence}]`; die erste Reihe ist die, die Liber bearbeitet. */
+    @Serializable(with = ReihenListeSerializer::class)
+    val series: List<AbsReihe> = emptyList(),
 )
+
+@Serializable
+data class AbsName(val name: String)
+
+/** `sequence` ist in ABS ein String (z. B. «1.5») oder null. */
+@Serializable
+data class AbsReihe(val name: String, val sequence: String? = null)
+
+/**
+ * ABS liefert `metadata.series` meist als Liste, in gefilterten Listen (Reihen-Filter, «Reihe fortsetzen»)
+ * aber als einzelnes Objekt (`LibraryItem.getByFilterAndSort`, `libraryFilters`). Ein Objekt wird hier zur
+ * Liste mit einem Eintrag, alles andere zur leeren Liste, damit eine Bibliotheksliste nie daran scheitert.
+ */
+internal object ReihenListeSerializer : JsonTransformingSerializer<List<AbsReihe>>(ListSerializer(AbsReihe.serializer())) {
+    override fun transformDeserialize(element: JsonElement): JsonElement = when (element) {
+        is JsonArray -> element
+        is JsonObject -> JsonArray(listOf(element))
+        else -> JsonArray(emptyList())
+    }
+}
 
 @Serializable
 data class AbsEbookDatei(val metadata: AbsDateiMeta)
