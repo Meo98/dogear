@@ -1,5 +1,6 @@
 package app.dogear.app.detail
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -143,9 +144,21 @@ class DetailViewModel(
                 LoeschFrage.LOESCHEN -> { api.buchLoeschen(id); null }
                 LoeschFrage.FALSCH -> api.falschesBuch(id)
             }
-            downloads.loeschen(id)
+            // Am Server ist das Buch jetzt weg: lokales Aufräumen darf das nicht mehr kippen.
+            try {
+                downloads.loeschen(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("DogearDownload", "Lokaler Download nach dem Löschen nicht entfernt", e)
+            }
             if (falsch != null) {
-                val fund = Fund(falsch.quelleId, d.kurz.titel, listOfNotNull(d.kurz.autor), null, null, null)
+                // Titel/Autoren der Anfrage (das gesuchte Buch); ältere Server liefern sie nicht.
+                val fund = if (falsch.titel.isNotBlank()) {
+                    Fund(falsch.quelleId, falsch.titel, falsch.autoren, null, null, null)
+                } else {
+                    Fund(falsch.quelleId, d.kurz.titel, listOfNotNull(d.kurz.autor), null, null, null)
+                }
                 anforderer.blattOeffnen(fund, falsch.art)
             }
             _geloescht.value = true

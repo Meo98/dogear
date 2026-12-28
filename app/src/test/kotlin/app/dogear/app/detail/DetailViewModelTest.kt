@@ -1,6 +1,5 @@
 package app.dogear.app.detail
 
-import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -10,6 +9,7 @@ import app.dogear.app.daten.lokal.Download
 import app.dogear.app.daten.lokal.DownloadZustand
 import app.dogear.app.daten.sync.FortschrittWeg
 import app.dogear.app.offline.DownloadAblage
+import app.dogear.app.beendenUndMainZuruecksetzen
 import app.dogear.app.testApi
 import app.dogear.app.ui.Laden
 import app.dogear.shared.BuchDetail
@@ -28,11 +28,9 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.runner.RunWith
@@ -87,9 +85,9 @@ class DetailViewModelTest {
 
     @AfterTest
     fun ende() {
-        // Laufende Room-Flows der ViewModels zuerst beenden, sonst hängt db.close().
-        viewModels.forEach { it.viewModelScope.cancel() }
-        Dispatchers.resetMain()
+        // Laufende Room-Flows und Aufrufe der ViewModels zuerst beenden und abwarten, sonst hängt db.close()
+        // bzw. ein später zurückkehrender Aufruf trifft das schon zurückgesetzte Dispatchers.Main.
+        beendenUndMainZuruecksetzen(viewModels)
         db.close()
         File(kontext.filesDir, "downloads").deleteRecursively()
     }
@@ -230,7 +228,11 @@ class DetailViewModelTest {
     private val jsonKopf = headersOf(HttpHeaders.ContentType, "application/json")
 
     /** Server, der Löschungen nur aufzeichnet; [loeschStatus] antwortet auf DELETE und POST …/falsch. */
-    private fun loeschApi(d: BuchDetail, loeschStatus: HttpStatusCode = HttpStatusCode.NoContent) = testApi { req ->
+    private fun loeschApi(
+        d: BuchDetail,
+        loeschStatus: HttpStatusCode = HttpStatusCode.NoContent,
+        falsch: FalscheVersion = FalscheVersion("hardcover:1001", Art.HOERBUCH, "Gesuchter Titel", listOf("Gesuchte Autorin")),
+    ) = testApi { req ->
         val pfad = req.url.encodedPath
         when {
             req.method == HttpMethod.Delete && pfad == "/api/buch/${d.kurz.id}" -> {
@@ -240,7 +242,7 @@ class DetailViewModelTest {
             }
             req.method == HttpMethod.Post && pfad == "/api/buch/${d.kurz.id}/falsch" -> {
                 ereignisse += "POST $pfad"
-                respond(DogearJson.encodeToString(FalscheVersion.serializer(), FalscheVersion("hardcover:1001", Art.HOERBUCH)), HttpStatusCode.OK, jsonKopf)
+                respond(DogearJson.encodeToString(FalscheVersion.serializer(), falsch), HttpStatusCode.OK, jsonKopf)
             }
             pfad == "/api/quelle/angebote" -> {
                 ereignisse += "ANGEBOTE ${req.url.parameters["quelleId"]} ${req.url.parameters["art"]}"
@@ -308,10 +310,57 @@ class DetailViewModelTest {
         vm.bestaetigen(vorher = { ereignisse += "STOPP" }).join()
         val blatt = withTimeout(5000) { vm.anforderer.blatt.first { it?.angebote is Laden.Fertig } }!!
         assertEquals("hardcover:1001", blatt.fund.quelleId)
-        assertEquals("Titel", blatt.fund.titel)
+        // Das gesuchte Buch aus der Anfrage, nicht der ABS-Titel des falschen Buchs.
+        assertEquals("Gesuchter Titel", blatt.fund.titel)
+        assertEquals(listOf("Gesuchte Autorin"), blatt.fund.autoren)
         assertEquals(Art.HOERBUCH, blatt.art)
         assertEquals(listOf("STOPP", "POST /api/buch/b1/falsch", "ANGEBOTE hardcover:1001 HOERBUCH"), ereignisse.toList())
         assertNull(db.downloads().holen("b1"))
+        assertEquals(true, vm.geloescht.value)
+    }
+
+    @Test
+    fun falschesBuchVonAltemServerNimmtDenAbsTitel() = runBlocking<Unit> {
+        // Ältere Server liefern keinen Titel: dann wie bisher der Titel aus ABS.
+        val vm = neu(loeschApi(angefordertesEpub, falsch = FalscheVersion("hardcover:1001", Art.BUCH)), ablage, weg, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.falschFragen()
+        vm.bestaetigen().join()
+        val blatt = withTimeout(5000) { vm.anforderer.blatt.first { it != null } }!!
+        assertEquals("Titel", blatt.fund.titel)
+    }
+
+    /** Ablage, deren lokales Aufräumen scheitert (z. B. Datenbank kaputt). */
+    private fun kaputteAblage(): DownloadAblage {
+        val echt = db.downloads()
+        val dao = object : app.dogear.app.daten.lokal.DownloadDao by echt {
+            override suspend fun loeschen(buchId: String) = throw IllegalStateException("lokal kaputt")
+        }
+        return DownloadAblage(kontext, dao)
+    }
+
+    @Test
+    fun loeschenGiltAuchWennLokalesAufraeumenScheitert() = runBlocking<Unit> {
+        // Der Server hat schon gelöscht: kein Absturz, das Buch gilt als gelöscht.
+        db.downloads().speichern(zeile(epub, DownloadZustand.FERTIG))
+        val vm = neu(loeschApi(epub), kaputteAblage(), weg, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.loeschenFragen()
+        vm.bestaetigen().join()
+        assertEquals(listOf("DELETE /api/buch/b1"), ereignisse.toList())
+        assertEquals(true, vm.geloescht.value)
+        assertEquals(false, vm.loescht.value)
+    }
+
+    @Test
+    fun falschesBuchOeffnetBlattAuchWennLokalesAufraeumenScheitert() = runBlocking<Unit> {
+        db.downloads().speichern(zeile(angefordertesEpub, DownloadZustand.FERTIG))
+        val vm = neu(loeschApi(angefordertesEpub), kaputteAblage(), weg, "b1")
+        withTimeout(5000) { vm.zustand.first { it is Laden.Fertig } }
+        vm.falschFragen()
+        vm.bestaetigen().join()
+        val blatt = withTimeout(5000) { vm.anforderer.blatt.first { it != null } }!!
+        assertEquals("hardcover:1001", blatt.fund.quelleId)
         assertEquals(true, vm.geloescht.value)
     }
 }
