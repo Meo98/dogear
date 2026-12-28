@@ -22,6 +22,9 @@ import kotlin.coroutines.cancellation.CancellationException
 /** Gleicher Text wie im Web. */
 const val SCAN_GESTARTET = "Scan gestartet – neue und fehlende Bücher erscheinen nach einigen Minuten."
 
+/** Hinweis nach einem angestossenen Scan, mit «Neu laden» daneben (wie im Web). */
+const val SCAN_LAEUFT = "Scan läuft – Liste in ein paar Sekunden neu laden"
+
 /**
  * Verwaltung: Übersicht laden, Scan anstossen, fehlende und doppelte Einträge nach Rückfrage entfernen.
  * Verhalten wie die Web-Seite «Verwaltung»; der Server prüft jede Aktion mit den ABS-Rechten des Kontos.
@@ -40,6 +43,10 @@ class VerwaltungViewModel(private val api: ServerApi) : ViewModel() {
     private val _scannt = MutableStateFlow(false)
     val scannt: StateFlow<Boolean> = _scannt.asStateFlow()
 
+    /** Nach einem angestossenen Scan: Hinweis mit «Neu laden», bis die Liste neu geladen wird. */
+    private val _scanGestartet = MutableStateFlow(false)
+    val scanGestartet: StateFlow<Boolean> = _scanGestartet.asStateFlow()
+
     /** Ein Entfernen läuft; der Knopf im Dialog ist dann gesperrt. */
     private val _entfernt = MutableStateFlow(false)
     val entfernt: StateFlow<Boolean> = _entfernt.asStateFlow()
@@ -49,13 +56,24 @@ class VerwaltungViewModel(private val api: ServerApi) : ViewModel() {
     val rechteVeraltet: SharedFlow<Unit> = _rechteVeraltet.asSharedFlow()
 
     private var ladeLauf: Job? = null
+    private var gestartet = false
 
-    init { laden() }
+    /**
+     * Erstes Laden, erst wenn die Rechte da sind und irgendein Recht besteht (wie im Web; ohne Recht
+     * fragt die App die Übersicht gar nicht ab). Weitere Aufrufe tun nichts.
+     */
+    fun starten() {
+        if (gestartet) return
+        gestartet = true
+        laden()
+    }
 
     fun nochmals() = laden()
 
     /** Lädt die Übersicht; nur die neueste Antwort zählt. Eine schon gezeigte Liste bleibt bei einem Fehler stehen. */
     private fun laden() {
+        gestartet = true
+        _scanGestartet.value = false
         ladeLauf?.cancel()
         ladeLauf = viewModelScope.launch {
             try {
@@ -76,6 +94,7 @@ class VerwaltungViewModel(private val api: ServerApi) : ViewModel() {
             try {
                 api.scan()
                 _meldung.value = SCAN_GESTARTET
+                _scanGestartet.value = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiFehler) {

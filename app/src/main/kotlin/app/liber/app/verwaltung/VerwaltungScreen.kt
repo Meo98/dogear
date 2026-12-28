@@ -55,6 +55,9 @@ import app.liber.shared.VerwaltungsRechte
 const val ENTFERNEN_TEXT =
     "Der Eintrag wird entfernt, die Dateien bleiben. Lesestand aller Konten, Sammlungen und Playlists zu diesem Eintrag gehen verloren."
 
+/** Rechte wegen Netz/5xx unbekannt (wie im Web); daneben «Nochmals». */
+const val RECHTE_FEHLER = "Rechte konnten nicht geladen werden"
+
 /**
  * Vollbild-Seite «Verwaltung»: Scan, fehlende und doppelte Einträge, Titel aus Dateinamen. Jeder Abschnitt
  * nur mit seinem Recht (wie im Web); ein Tipp auf einen Eintrag öffnet das Detail.
@@ -64,9 +67,13 @@ const val ENTFERNEN_TEXT =
 fun VerwaltungScreen(
     vm: VerwaltungViewModel,
     rechte: VerwaltungsRechte,
+    /** Erst mit [RechteStand.DA] gibt es Liste oder «Keine Berechtigung» (wie `rechteDa` im Web). */
+    rechteStand: RechteStand,
     api: ServerApi,
     onZurueck: () -> Unit,
     onBuch: (String) -> Unit,
+    /** Rechte nach einem Ladefehler nochmals holen. */
+    onRechteNochmals: () -> Unit,
     /** Ein 403 beim Abgleich: ABS hat ein Recht entzogen, die Rechte neu laden. */
     onRechteVeraltet: () -> Unit,
 ) {
@@ -75,6 +82,10 @@ fun VerwaltungScreen(
     val frage by vm.frage.collectAsStateWithLifecycle()
     val scannt by vm.scannt.collectAsStateWithLifecycle()
     val entfernt by vm.entfernt.collectAsStateWithLifecycle()
+    val scanGestartet by vm.scanGestartet.collectAsStateWithLifecycle()
+    val hatRecht = rechteStand == RechteStand.DA && rechte.irgendeinRecht()
+    // Die Übersicht erst laden, wenn die Rechte da sind und eines erlauben.
+    LaunchedEffect(hatRecht) { if (hatRecht) vm.starten() }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(meldung) {
         val m = meldung ?: return@LaunchedEffect
@@ -107,6 +118,17 @@ fun VerwaltungScreen(
         snackbarHost = { SnackbarHost(snackbar) },
     ) { innen ->
         Column(Modifier.padding(innen).fillMaxSize()) {
+            when (rechteStand) {
+                RechteStand.LAEDT -> {
+                    LadeAnzeige()
+                    return@Column
+                }
+                RechteStand.FEHLER -> {
+                    FehlerAnzeige(RECHTE_FEHLER, nochmals = onRechteNochmals)
+                    return@Column
+                }
+                RechteStand.DA -> Unit
+            }
             if (!rechte.irgendeinRecht()) {
                 Text(
                     "Keine Berechtigung",
@@ -119,6 +141,12 @@ fun VerwaltungScreen(
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Ueberschrift("Bibliothek scannen")
                     Button(onClick = vm::scannen, enabled = !scannt) { Text("Jetzt scannen") }
+                    if (scanGestartet) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(SCAN_LAEUFT, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            TextButton(onClick = vm::nochmals) { Text("Neu laden") }
+                        }
+                    }
                 }
             }
             Box(Modifier.weight(1f)) {
@@ -176,9 +204,12 @@ private fun Listen(
             if (u.doppelt.isEmpty()) {
                 leer("Keine doppelten Einträge")
             } else {
-                u.doppelt.forEachIndexed { i, gruppe ->
-                    if (i > 0) item(key = "trenner-$i") { HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-                    items(gruppe, key = { "d-$i-" + it.buch.id }) { e -> Zeile(e, EntfernGrund.DOPPELT, api, onBuch, entfernen) }
+                // Schlüssel: erste Buch-ID der Gruppe (wie im Web), damit nach dem Entfernen keine Gruppe
+                // den Platz (und Zustand) einer anderen erbt.
+                u.doppelt.filter { it.isNotEmpty() }.forEachIndexed { i, gruppe ->
+                    val g = gruppe.first().buch.id
+                    if (i > 0) item(key = "trenner-$g") { HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                    items(gruppe, key = { "d-$g-" + it.buch.id }) { e -> Zeile(e, EntfernGrund.DOPPELT, api, onBuch, entfernen) }
                 }
             }
         }

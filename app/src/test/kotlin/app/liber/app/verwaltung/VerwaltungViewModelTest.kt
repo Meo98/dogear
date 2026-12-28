@@ -40,7 +40,8 @@ class VerwaltungViewModelTest {
     @BeforeTest fun start() = Dispatchers.setMain(UnconfinedTestDispatcher())
     @AfterTest fun ende() = beendenUndMainZuruecksetzen(viewModels)
 
-    private fun neu(api: ServerApi) = VerwaltungViewModel(api).also { viewModels += it }
+    /** Wie der Bildschirm: erst nach geladenen Rechten mit irgendeinem Recht starten. */
+    private fun neu(api: ServerApi) = VerwaltungViewModel(api).also { viewModels += it; it.starten() }
 
     private fun eintrag(nr: Int, fehlt: Boolean = false) = VerwaltungsEintrag(testBuch(nr), "Ordner/Buch $nr", fehlt, false)
 
@@ -224,5 +225,44 @@ class VerwaltungViewModelTest {
         vm.scannen()
         zweiterHinweis.await()
         assertEquals("Keine Berechtigung", withTimeout(5000) { vm.meldung.first { it != null } })
+    }
+
+    @Test
+    fun `laedtErstNachStarten`() = runBlocking {
+        val api = testApi { req ->
+            anfragen += "${req.method.value} ${req.url.encodedPath}"
+            respond(text(uebersicht()), HttpStatusCode.OK, json)
+        }
+        val vm = VerwaltungViewModel(api).also { viewModels += it }
+        // Ohne Rechte (oder solange sie laden) fragt die App die Übersicht nicht ab.
+        delay(100)
+        assertTrue(anfragen.isEmpty())
+        assertEquals(Laden.Laeuft, vm.zustand.value)
+
+        vm.starten()
+        fertig(vm)
+        vm.starten()
+        delay(100)
+        assertEquals(listOf("GET /api/verwaltung/uebersicht"), anfragen.toList())
+    }
+
+    @Test
+    fun `scanHinweisBisNeuLaden`() = runBlocking {
+        val api = testApi { req ->
+            anfragen += "${req.method.value} ${req.url.encodedPath}"
+            if (req.method == HttpMethod.Post) respond("", HttpStatusCode.Accepted)
+            else respond(text(uebersicht()), HttpStatusCode.OK, json)
+        }
+        val vm = neu(api)
+        fertig(vm)
+        assertEquals(false, vm.scanGestartet.value)
+        vm.scannen()
+        withTimeout(5000) { vm.scanGestartet.first { it } }
+        assertEquals("Scan läuft – Liste in ein paar Sekunden neu laden", SCAN_LAEUFT)
+
+        // «Neu laden» blendet den Hinweis aus und holt die Liste frisch.
+        vm.nochmals()
+        assertEquals(false, vm.scanGestartet.value)
+        withTimeout(5000) { while (anfragen.count { it == "GET /api/verwaltung/uebersicht" } < 2) delay(10) }
     }
 }

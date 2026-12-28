@@ -71,4 +71,62 @@ class RechteViewModelTest {
         vm.laden()
         assertEquals(erwartet.copy(admin = false), withTimeout(5000) { vm.rechte.first { !it.admin } })
     }
+
+    private fun rechteAntwort(admin: Boolean) =
+        """{"admin":$admin,"aendern":false,"loeschen":false,"hochladen":false,"coverImBuchordner":false,"absWebUrl":null}"""
+
+    @Test
+    fun `standDaNachAntwort`() = runBlocking {
+        val api = testApi { respond(rechteAntwort(false), HttpStatusCode.OK, json) }
+        val vm = RechteViewModel(api).also { viewModels += it }
+        // Eine echte Antwort ohne Rechte: erst jetzt darf «Keine Berechtigung» erscheinen.
+        withTimeout(5000) { vm.stand.first { it == RechteStand.DA } }
+        assertEquals(VerwaltungsRechte.KEINE, vm.rechte.value)
+        Unit
+    }
+
+    @Test
+    fun `verweigertIstKeinLadefehler`() = runBlocking {
+        val api = testApi { respond("""{"meldung":"Keine Berechtigung"}""", HttpStatusCode.Forbidden, json) }
+        val vm = RechteViewModel(api).also { viewModels += it }
+        withTimeout(5000) { vm.stand.first { it != RechteStand.LAEDT } }
+        assertEquals(RechteStand.DA, vm.stand.value)
+        assertEquals(VerwaltungsRechte.KEINE, vm.rechte.value)
+    }
+
+    @Test
+    fun `ladefehlerUndNochmals`() = runBlocking {
+        var kaputt = true
+        val api = testApi {
+            if (kaputt) respond("""{"meldung":"ABS antwortet nicht"}""", HttpStatusCode.BadGateway, json)
+            else respond(rechteAntwort(true), HttpStatusCode.OK, json)
+        }
+        val vm = RechteViewModel(api).also { viewModels += it }
+        // 5xx: Rechte unbekannt, nicht verweigert («Nochmals» statt «Keine Berechtigung»).
+        withTimeout(5000) { vm.stand.first { it == RechteStand.FEHLER } }
+        assertEquals(VerwaltungsRechte.KEINE, vm.rechte.value)
+
+        kaputt = false
+        vm.oeffnen()
+        withTimeout(5000) { vm.stand.first { it == RechteStand.DA } }
+        assertEquals(true, vm.rechte.value.admin)
+    }
+
+    @Test
+    fun `oeffnenSetztLaedt`() = runBlocking {
+        val tor = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var erster = true
+        val api = testApi {
+            if (!erster) tor.await()
+            erster = false
+            respond(rechteAntwort(true), HttpStatusCode.OK, json)
+        }
+        val vm = RechteViewModel(api).also { viewModels += it }
+        withTimeout(5000) { vm.stand.first { it == RechteStand.DA } }
+        // Beim Öffnen der Verwaltung zählt der alte Stand nicht: bis zur neuen Antwort «lädt».
+        vm.oeffnen()
+        assertEquals(RechteStand.LAEDT, vm.stand.value)
+        tor.complete(Unit)
+        assertEquals(RechteStand.DA, withTimeout(5000) { vm.stand.first { it == RechteStand.DA } })
+    }
 }

@@ -300,13 +300,15 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
         // Vollbild wie Downloads; ein Tipp öffnet das Detail, Zurück dort führt hierher zurück.
         BackHandler { verwaltungOffen = false }
         // Beim Öffnen die Rechte frisch holen (wie im Web); ABS kann sie inzwischen geändert haben.
-        LaunchedEffect(Unit) { rechteVm.laden() }
+        LaunchedEffect(Unit) { rechteVm.oeffnen() }
+        val rechteStand by rechteVm.stand.collectAsStateWithLifecycle()
         EigeneViewModels {
             val vvm: VerwaltungViewModel = viewModel(factory = VerwaltungViewModel.Fabrik(api))
             // Ein 403 heisst: ABS hat ein Recht entzogen; neu geladene Rechte blenden die Knöpfe aus.
             LaunchedEffect(vvm) { vvm.rechteVeraltet.collect { rechteVm.laden() } }
             VerwaltungScreen(
-                vvm, rechte, api, onZurueck = { verwaltungOffen = false }, onBuch = { detailId = it },
+                vvm, rechte, rechteStand, api, onZurueck = { verwaltungOffen = false }, onBuch = { detailId = it },
+                onRechteNochmals = rechteVm::oeffnen,
                 onRechteVeraltet = rechteVm::laden,
             )
         }
