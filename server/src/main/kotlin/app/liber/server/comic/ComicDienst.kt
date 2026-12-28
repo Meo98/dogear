@@ -1,21 +1,17 @@
 package app.liber.server.comic
 
+import app.liber.server.bild.UngueltigesBild
+import app.liber.server.bild.jpegVerkleinert
 import app.liber.shared.ComicInhalt
 import app.liber.shared.ComicSeite
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.awt.RenderingHints
-import java.awt.image.BufferedImage
-import java.io.ByteArrayInputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
-import javax.imageio.IIOImage
-import javax.imageio.ImageIO
-import javax.imageio.ImageWriteParam
 
 enum class Groesse(val langeSeite: Int) { GROSS(2000), KLEIN(400) }
 
@@ -74,54 +70,11 @@ class ComicDienst(private val cacheDir: Path, private val maxSeitenBytes: Int = 
             }
     }
 
-    /** Längste Seite höchstens [maximal] px, JPEG 0.85; grosse Bilder werden schon beim Lesen unterabgetastet. */
-    private fun verkleinern(bytes: ByteArray, maximal: Int): ByteArray {
-        val bild = ImageIO.createImageInputStream(ByteArrayInputStream(bytes)).use { eingang ->
-            val leser = ImageIO.getImageReaders(eingang).asSequence().firstOrNull()
-                ?: throw UngueltigesArchiv("Bildformat nicht lesbar")
-            try {
-                leser.input = eingang
-                val laenge = maxOf(leser.getWidth(0), leser.getHeight(0))
-                val param = leser.defaultReadParam
-                val teiler = maxOf(1, laenge / maximal)
-                if (teiler > 1) param.setSourceSubsampling(teiler, teiler, 0, 0)
-                leser.read(0, param)
-            } catch (e: java.io.IOException) {
-                throw UngueltigesArchiv("Bild nicht lesbar: ${e.message}")
-            } finally {
-                leser.dispose()
-            }
-        }
-        val lang = maxOf(bild.width, bild.height)
-        val faktor = if (lang > maximal) maximal.toDouble() / lang else 1.0
-        val b = maxOf(1, Math.round(bild.width * faktor).toInt())
-        val h = maxOf(1, Math.round(bild.height * faktor).toInt())
-        // JPEG kennt kein Alpha: auf Weiss in RGB zeichnen.
-        val ziel = BufferedImage(b, h, BufferedImage.TYPE_INT_RGB)
-        val g = ziel.createGraphics()
-        try {
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-            g.color = java.awt.Color.WHITE
-            g.fillRect(0, 0, b, h)
-            g.drawImage(bild, 0, 0, b, h, null)
-        } finally {
-            g.dispose()
-        }
-        val schreiber = ImageIO.getImageWritersByFormatName("jpeg").next()
-        val aus = java.io.ByteArrayOutputStream()
-        try {
-            ImageIO.createImageOutputStream(aus).use { os ->
-                schreiber.output = os
-                val p = schreiber.defaultWriteParam
-                p.compressionMode = ImageWriteParam.MODE_EXPLICIT
-                p.compressionQuality = 0.85f
-                schreiber.write(null, IIOImage(ziel, null, null), p)
-            }
-        } finally {
-            schreiber.dispose()
-        }
-        return aus.toByteArray()
+    /** Längste Seite höchstens [maximal] px, JPEG 0.85 ([jpegVerkleinert]). */
+    private fun verkleinern(bytes: ByteArray, maximal: Int): ByteArray = try {
+        jpegVerkleinert(bytes, maxLaenge = maximal)
+    } catch (e: UngueltigesBild) {
+        throw UngueltigesArchiv(e.message ?: "Bild nicht lesbar")
     }
 
     companion object {
