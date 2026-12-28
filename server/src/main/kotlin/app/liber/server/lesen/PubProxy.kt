@@ -84,7 +84,8 @@ class UngueltigerPubPfad : Exception("Ungültiger Pfad")
  *   gesetzt) führt der Browser so nichts davon als Skript aus.
  * - XHTML/HTML/SVG werden mit einem echten Parser entschärft ([entschaerfen]): `<script>`, eingebettete
  *   Frames/Objekte, `on…`-Attribute, `javascript:`-URLs, DOCTYPE/Entities und `xml-stylesheet` (XSLT) fallen weg.
- * - Cache: `private, no-cache` mit ETag/Last-Modified (aus Buchdatei und Pfad), 304 ohne `readium`.
+ * - Cache: `private, no-cache` mit ETag/Last-Modified (aus Buchdatei, Pfad und `readium`-Fassung), 304 ohne
+ *   `readium`; nur `If-None-Match: *` fragt erst `readium`, ob es die Ressource gibt.
  * - Manifeste und andere JSON-Antworten verlieren alle internen URLs von `readium` und den `self`-Link.
  * - [PUB_CSP] als zweite CSP.
  *
@@ -93,9 +94,11 @@ class UngueltigerPubPfad : Exception("Ungültiger Pfad")
 class PubProxy(
     private val basis: suspend () -> String?,
     private val http: HttpClient = httpClient(),
+    /** Kennung des `readium`-Programms (z. B. `readium --version`); geht ins ETag, ein Update macht neue ETags. */
+    private val readiumFassung: String = "",
     private val uhr: () -> Long = System::currentTimeMillis,
 ) {
-    constructor(readium: ReadiumDienst) : this({ readium.basis() })
+    constructor(readium: ReadiumDienst) : this({ readium.basis() }, readiumFassung = readium.fassung())
 
     /** (Token, Buch-ID) → (Publikation oder null = kein EPUB, gültig bis). */
     private val zuordnung = ConcurrentHashMap<Pair<String, String>, Pair<Publikation?, Long>>()
@@ -134,10 +137,12 @@ class PubProxy(
         // Ressourcen ändern sich nur mit der Buchdatei (oder mit dieser Liber-Fassung): dann ein neues ETag.
         val etag = etag(pub, segmente)
         val bekannt = call.request.header(HttpHeaders.IfNoneMatch)?.split(',')?.map { it.trim() }.orEmpty()
-        if (etag in bekannt || "*" in bekannt) {
+        if (etag in bekannt) {
             cacheHeader(call, etag, pub)
             return call.respond(HttpStatusCode.NotModified)
         }
+        // `*` passt nur auf eine vorhandene Ressource: erst readium fragen (fehlt sie, bleibt es 404).
+        val stern = "*" in bekannt
         val wurzel = basis() ?: return call.respond(HttpStatusCode.ServiceUnavailable, Fehler(EPUB_WEG))
         val prefix = "$wurzel/${pub.pfad}/"
         val url = prefix + segmente.joinToString("/") { it.encodeURLPathPart() }
@@ -146,7 +151,7 @@ class PubProxy(
         try {
             http.prepareGet(url) {
                 if (range != null) header(HttpHeaders.Range, range)
-            }.execute { antwort -> antworten(call, antwort, prefix, wurzel) { cacheHeader(call, etag, pub) } }
+            }.execute { antwort -> antworten(call, antwort, prefix, wurzel, stern) { cacheHeader(call, etag, pub) } }
         } catch (e: IOException) {
             if (call.response.isCommitted) throw e
             log.warn("Readium nicht erreichbar: {}", e.toString())
@@ -154,8 +159,18 @@ class PubProxy(
         }
     }
 
-    /** Antwortet auf [antwort]; [cache] setzt die Cache-Header, nur für Erfolgsantworten. */
-    private suspend fun antworten(call: ApplicationCall, antwort: HttpResponse, prefix: String, wurzel: String, cache: () -> Unit) {
+    /**
+     * Antwortet auf [antwort]; [cache] setzt die Cache-Header, nur für Erfolgsantworten. [stern] = `If-None-Match: *`:
+     * eine vorhandene, erlaubte Ressource gibt dann 304.
+     */
+    private suspend fun antworten(
+        call: ApplicationCall,
+        antwort: HttpResponse,
+        prefix: String,
+        wurzel: String,
+        stern: Boolean,
+        cache: () -> Unit,
+    ) {
         val status = antwort.status
         when {
             status == HttpStatusCode.NotFound -> return call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
@@ -174,6 +189,10 @@ class PubProxy(
         val art = ERLAUBT[basisTyp] ?: run {
             log.info("Buch-Ressource mit nicht erlaubtem Typ «{}» abgelehnt", basisTyp.take(80))
             return call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
+        }
+        if (stern) {
+            cache()
+            return call.respond(HttpStatusCode.NotModified)
         }
         val typ = ContentType.parse(basisTyp)
         if (art == Art.DATEI) {
@@ -218,7 +237,7 @@ class PubProxy(
     }
 
     private fun etag(pub: Publikation, segmente: List<String>): String {
-        val roh = listOf(FASSUNG, pub.pfad, pub.geaendert, pub.groesse, segmente.joinToString("/")).joinToString("\u0000")
+        val roh = listOf(FASSUNG, readiumFassung, pub.pfad, pub.geaendert, pub.groesse, segmente.joinToString("/")).joinToString("\u0000")
         val hash = MessageDigest.getInstance("SHA-256").digest(roh.toByteArray(Charsets.UTF_8))
         return "\"" + hash.take(12).joinToString("") { "%02x".format(it) } + "\""
     }
@@ -230,7 +249,10 @@ class PubProxy(
         private const val MAX_JSON = 5L * 1024 * 1024
         private const val MAX_MARKUP = 16L * 1024 * 1024
 
-        /** Fassung der Umschreibung; erhöhen, wenn sich Entschärfen oder JSON-Umschreiben ändern (neue ETags). */
+        /**
+         * Fassung der Umschreibung; erhöhen, wenn sich Entschärfen oder JSON-Umschreiben ändern (neue ETags).
+         * Die Fassung von `readium` selbst kommt über [readiumFassung] dazu.
+         */
         private const val FASSUNG = "2"
         private val HTTP_DATUM: DateTimeFormatter = DateTimeFormatter.RFC_1123_DATE_TIME.withZone(ZoneOffset.UTC)
 

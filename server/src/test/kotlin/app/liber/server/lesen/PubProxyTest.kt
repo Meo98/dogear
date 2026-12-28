@@ -445,6 +445,42 @@ class PubProxyTest {
     }
 
     @Test
+    fun etagHaengtAnReadiumFassung() {
+        val datei = epub()
+        val css: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData =
+            { respond("body{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/css")) }
+        var etagAlt = ""
+        mitPub(datei, PubProxy({ basisUrl }, readiumMock(css), readiumFassung = "readium version v0.11.0")) {
+            etagAlt = assertNotNull(holen("OEBPS/stil.css").headers[HttpHeaders.ETag])
+        }
+        // Anderes readium (Update): neues ETag, das alte gibt kein 304 mehr.
+        mitPub(datei, PubProxy({ basisUrl }, readiumMock(css), readiumFassung = "readium version v0.12.0")) {
+            val r = client.get("/api/buch/li_cbr/pub/OEBPS/stil.css") { bearerAuth("TEST-TOKEN"); header(HttpHeaders.IfNoneMatch, etagAlt) }
+            assertEquals(HttpStatusCode.OK, r.status)
+            assertTrue(r.headers[HttpHeaders.ETag] != etagAlt)
+        }
+    }
+
+    @Test
+    fun ifNoneMatchSternNurBeiVorhandenerRessource() {
+        val datei = epub()
+        val p = proxy { anfrage ->
+            if (anfrage.url.encodedPath.endsWith("/fehlt.css")) respond("", HttpStatusCode.NotFound)
+            else respond("body{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/css"))
+        }
+        mitPub(datei, p) {
+            val fehlt = client.get("/api/buch/li_cbr/pub/OEBPS/fehlt.css") { bearerAuth("TEST-TOKEN"); header(HttpHeaders.IfNoneMatch, "*") }
+            assertEquals(HttpStatusCode.NotFound, fehlt.status)
+            val da = client.get("/api/buch/li_cbr/pub/OEBPS/stil.css") { bearerAuth("TEST-TOKEN"); header(HttpHeaders.IfNoneMatch, "*") }
+            assertEquals(HttpStatusCode.NotModified, da.status)
+            assertNotNull(da.headers[HttpHeaders.ETag])
+            // Auch ein Skript bleibt 404, nie 304.
+            val skript = client.get("/api/buch/li_cbr/pub/OEBPS/a.js") { bearerAuth("TEST-TOKEN"); header(HttpHeaders.IfNoneMatch, "*") }
+            assertEquals(HttpStatusCode.NotFound, skript.status)
+        }
+    }
+
+    @Test
     fun utf16WirdUtf8() {
         val ein = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Gut Ä</p><script>BOESE()</script></body></html>"
         val aus = assertNotNull(entschaerfen(ein.toByteArray(Charsets.UTF_16), xml = true)).toString(Charsets.UTF_8)
