@@ -44,7 +44,11 @@ class WebRoutenTest {
     /** Was ABS zu sehen bekam: Pfad und Authorization-Header je Aufruf. */
     private val absAufrufe: MutableList<Pair<String, String?>> = Collections.synchronizedList(mutableListOf())
 
-    private fun mitWeb(mitDb: Boolean = true, test: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
+    private fun mitWeb(
+        mitDb: Boolean = true,
+        origins: Set<String> = emptySet(),
+        test: suspend ApplicationTestBuilder.() -> Unit,
+    ) = testApplication {
         val abs = AbsClient("http://abs.test", AbsClient.httpClient(MockEngine { req ->
             absAufrufe += req.url.encodedPath to req.headers[HttpHeaders.Authorization]
             when (req.url.encodedPath) {
@@ -62,7 +66,7 @@ class WebRoutenTest {
         }))
         val sm = ShelfmarkClient("http://shelfmark.test", ShelfmarkClient.httpClient(MockEngine { throw java.io.IOException("weg") }))
         val db = if (mitDb) AnfrageDb(Files.createTempDirectory("liber-webrouten").resolve("liber.db")) else null
-        application { liber(abs, einst, sm, db, null, null, webSitzungen = db?.let { WebSitzungen(it) }) }
+        application { liber(abs, einst.copy(webOrigins = origins), sm, db, null, null, webSitzungen = db?.let { WebSitzungen(it) }) }
         test()
     }
 
@@ -214,6 +218,44 @@ class WebRoutenTest {
             header(HttpHeaders.Origin, "https://liber.test:8924")
         }
         assertEquals(HttpStatusCode.OK, eigen.status)
+    }
+
+    @Test
+    fun konfigurierteOriginGiltHinterProxy() = mitWeb(origins = setOf("https://liber.test:8924", "https://zweit.test")) {
+        val c = cookie()
+        // Hinter einem Proxy kommt Host = interne Adresse an; die öffentliche Origin steht in LIBER_ORIGIN.
+        suspend fun mitOrigin(origin: String, weitere: HttpRequestBuilder.() -> Unit = {}) =
+            client.put("/api/buch/x/fortschritt") {
+                header(HttpHeaders.Cookie, c)
+                header(HttpHeaders.Host, "127.0.0.1:8095")
+                header(HttpHeaders.Origin, origin)
+                web()
+                weitere()
+                contentType(ContentType.Application.Json)
+                setBody("""{"anteil":0.4,"locator":null}""")
+            }.status
+        assertEquals(HttpStatusCode.NoContent, mitOrigin("https://liber.test:8924"))
+        assertEquals(HttpStatusCode.NoContent, mitOrigin("https://zweit.test"))
+        // Nur exakt: anderer Port, anderes Schema, Unterdomain, Präfix → abgelehnt.
+        for (falsch in listOf("https://liber.test", "http://liber.test:8924", "https://a.liber.test:8924", "https://liber.test:89245", "https://zweit.test:443")) {
+            assertEquals(HttpStatusCode.Forbidden, mitOrigin(falsch), falsch)
+        }
+        // X-Forwarded-Host zählt nicht.
+        assertEquals(HttpStatusCode.Forbidden, mitOrigin("https://boese.test") { header("X-Forwarded-Host", "boese.test") })
+        // Der Host-Vergleich gilt weiterhin.
+        assertEquals(HttpStatusCode.NoContent, mitOrigin("http://127.0.0.1:8095"))
+    }
+
+    @Test
+    fun ohneLiberOriginNurHost() = mitWeb {
+        val c = cookie()
+        val r = client.get("/api/bibliothek") {
+            header(HttpHeaders.Cookie, c)
+            header(HttpHeaders.Host, "127.0.0.1:8095")
+            header(HttpHeaders.Origin, "https://liber.test:8924")
+            header("X-Forwarded-Host", "liber.test:8924")
+        }
+        assertEquals(HttpStatusCode.Forbidden, r.status)
     }
 
     @Test

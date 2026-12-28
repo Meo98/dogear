@@ -53,17 +53,25 @@ internal suspend fun ApplicationCall.webToken(): String? {
     return withContext(Dispatchers.IO) { sitzungen.aufloesen(id) }?.absToken
 }
 
+/** Einstellungen für [CsrfSchutz]. */
+class CsrfKonfig {
+    /** Exakte Origins, die zusätzlich zum eigenen Host gelten (LIBER_ORIGIN). */
+    var erlaubteOrigins: Set<String> = emptySet()
+}
+
 /**
  * CSRF-Schutz für alles unter `/api`:
- * - Ein `Origin`-Header muss denselben Host (samt Port) haben wie der `Host`-Header.
+ * - Ein `Origin`-Header muss denselben Host (samt Port) haben wie der `Host`-Header oder exakt in
+ *   [CsrfKonfig.erlaubteOrigins] stehen. `X-Forwarded-Host` zählt bewusst nicht (vom Client fälschbar).
  * - Ohne Bearer, aber mit Sitzungs-Cookie brauchen alle Methoden ausser GET/HEAD `X-Liber-Web: 1`.
  * Die App schickt Bearer und keinen Origin, für sie ändert sich nichts.
  */
-val CsrfSchutz = createRouteScopedPlugin("CsrfSchutz") {
+val CsrfSchutz = createRouteScopedPlugin("CsrfSchutz", ::CsrfKonfig) {
+    val erlaubt = pluginConfig.erlaubteOrigins
     onCall { call ->
         val req = call.request
         req.header(HttpHeaders.Origin)?.let { origin ->
-            if (!gleicherHost(origin, req.header(HttpHeaders.Host))) throw CsrfAbgelehnt()
+            if (origin !in erlaubt && !gleicherHost(origin, req.header(HttpHeaders.Host))) throw CsrfAbgelehnt()
         }
         val lesend = req.httpMethod == HttpMethod.Get || req.httpMethod == HttpMethod.Head
         if (!lesend && req.bearerToken() == null && req.sitzungsId() != null && req.header(WEB_HEADER) != "1") {

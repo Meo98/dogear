@@ -19,4 +19,13 @@ class EinstellungenTest {
     fun ohnePortVorgabe8095() {
         assertEquals(8095, Einstellungen.ausUmgebung(emptyMap()).port)
     }
+
+    @Test
+    fun liberOriginAlsListe() {
+        assertEquals(emptySet(), Einstellungen.ausUmgebung(emptyMap()).webOrigins)
+        assertEquals(
+            setOf("https://liber.test:8924", "https://zweit.test"),
+            Einstellungen.ausUmgebung(mapOf("LIBER_ORIGIN" to " https://liber.test:8924/ ,https://zweit.test,, ")).webOrigins,
+        )
+    }
 }

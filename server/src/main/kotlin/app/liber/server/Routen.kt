@@ -178,7 +178,7 @@ fun Application.liber(
 
     routing {
         route("/api") {
-            install(CsrfSchutz)
+            install(CsrfSchutz) { erlaubteOrigins = einst.webOrigins }
             webRouten(abs, webSitzungen)
             get("/status") {
                 call.respond(mapOf("app" to "liber", "version" to SERVER_VERSION))

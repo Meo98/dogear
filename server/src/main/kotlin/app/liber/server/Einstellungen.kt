@@ -23,6 +23,11 @@ data class Einstellungen(
     val webDir: Path? = null,
     /** Pfad zum `readium`-Programm (EPUB/PDF fürs Web); null = kein Lesen im Browser. */
     val readium: String? = null,
+    /**
+     * Zusätzlich erlaubte `Origin`-Werte (LIBER_ORIGIN, Komma-Liste exakter Origins wie
+     * `https://liber.example:8924`), für Proxys, die den `Host`-Header umschreiben. Leer = nur Host-Vergleich.
+     */
+    val webOrigins: Set<String> = emptySet(),
 ) {
     companion object {
         fun ausUmgebung(env: Map<String, String>): Einstellungen = Einstellungen(
@@ -40,6 +45,8 @@ data class Einstellungen(
             vorschlagSprache = (env["VORSCHLAG_SPRACHE"] ?: "ger").trim().takeIf { it.isNotEmpty() },
             webDir = env["LIBER_WEB_DIR"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it) },
             readium = env["READIUM"]?.takeIf { it.isNotBlank() },
+            webOrigins = env["LIBER_ORIGIN"].orEmpty().split(',')
+                .map { it.trim().removeSuffix("/") }.filter { it.isNotEmpty() }.toSet(),
         )
     }
 }
