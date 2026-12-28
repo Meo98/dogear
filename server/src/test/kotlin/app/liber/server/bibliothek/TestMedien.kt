@@ -1,5 +1,12 @@
 package app.liber.server.bibliothek
 
+import org.apache.pdfbox.pdmodel.PDDocument
+import org.apache.pdfbox.pdmodel.PDPage
+import org.apache.pdfbox.pdmodel.PDPageContentStream
+import org.apache.pdfbox.pdmodel.common.PDMetadata
+import org.apache.pdfbox.pdmodel.common.PDRectangle
+import org.apache.pdfbox.pdmodel.font.PDType1Font
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
@@ -139,6 +146,53 @@ $guide
                 zip.write(daten)
                 zip.closeEntry()
             }
+        }
+        return ziel
+    }
+
+    /**
+     * Schreibt ein PDF mit [seiten] A5-Seiten nach [ziel]; jede trägt «Seite n» in Helvetica.
+     * [titel] und [autor] landen im `/Info`-Wörterbuch, [xmpTitel] (falls gesetzt) als `dc:title`
+     * im XMP-Paket des Katalogs.
+     */
+    fun pdf(
+        ziel: Path,
+        titel: String? = "Ein Bericht",
+        autor: String? = "Bea Muster",
+        xmpTitel: String? = null,
+        seiten: Int = 2,
+    ): Path {
+        Files.createDirectories(ziel.toAbsolutePath().parent)
+        PDDocument().use { doc ->
+            val schrift = PDType1Font(Standard14Fonts.FontName.HELVETICA)
+            repeat(seiten) { n ->
+                val seite = PDPage(PDRectangle.A5)
+                doc.addPage(seite)
+                PDPageContentStream(doc, seite).use { inhalt ->
+                    inhalt.beginText()
+                    inhalt.setFont(schrift, 18f)
+                    inhalt.newLineAtOffset(50f, 500f)
+                    inhalt.showText("Seite ${n + 1}")
+                    inhalt.endText()
+                }
+            }
+            doc.documentInformation.title = titel
+            doc.documentInformation.author = autor
+            if (xmpTitel != null) {
+                val xmp = """<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:title><rdf:Alt><rdf:li xml:lang="x-default">${esc(xmpTitel)}</rdf:li></rdf:Alt></dc:title>
+</rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"""
+                val metadaten = PDMetadata(doc)
+                metadaten.importXMPMetadata(xmp.toByteArray())
+                doc.documentCatalog.metadata = metadaten
+            }
+            doc.save(ziel.toFile())
         }
         return ziel
     }
