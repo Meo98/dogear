@@ -170,4 +170,67 @@ describe('ComicLeser', () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(sichtbar()).toEqual([seitenUrl(1)]);
   });
+
+  it('standLadefehlerOhneSpeichern', async () => {
+    // C15: ohne geladenen Stand würde Seite 1 den echten Stand überschreiben.
+    fortschritt = () => json(500, { meldung: 'kaputt' });
+    render(ComicLeser, { props: { id: 'c1', titel: 'Asterix' } });
+    expect(await screen.findByText('Lesestand konnte nicht geladen werden')).toBeTruthy();
+    expect(screen.queryAllByRole('img')).toEqual([]);
+    await fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(puts).toEqual([]);
+    fortschritt = () => json(200, stand(2));
+    await fireEvent.click(screen.getByRole('button', { name: 'Nochmals' }));
+    await screen.findAllByRole('img');
+    expect(sichtbar()).toEqual([seitenUrl(2)]);
+  });
+
+  it('antippenAmRandOhneVerzoegerung', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await zeige();
+    const buehne = screen.getByTestId('buehne');
+    await fireEvent.click(buehne, { clientX: window.innerWidth - 5, clientY: 100 });
+    expect(sichtbar()).toEqual([seitenUrl(1)]);
+    await fireEvent.click(buehne, { clientX: 5, clientY: 100 });
+    expect(sichtbar()).toEqual([seitenUrl(0)]);
+    // Die Mitte wartet, ob ein Doppelklick (Zoom) folgt.
+    await fireEvent.click(buehne, { clientX: window.innerWidth / 2, clientY: 100 });
+    expect(screen.queryByRole('slider', { name: 'Seitenregler' })).toBeNull();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(screen.getByRole('slider', { name: 'Seitenregler' })).toBeTruthy();
+  });
+
+  it('zurueckOhneAppVerlaufZurDetailseite', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    history.replaceState(null, '', '/lesen/c1');
+    await zeige();
+    await fireEvent.click(screen.getByTestId('buehne'), { clientX: window.innerWidth / 2, clientY: 100 });
+    await vi.advanceTimersByTimeAsync(300);
+    await fireEvent.click(screen.getByRole('button', { name: 'Zurück' }));
+    expect(location.pathname).toBe('/buch/c1');
+  });
+
+  it('zeigerWirdGefangen', async () => {
+    await zeige();
+    const buehne = screen.getByTestId('buehne');
+    const fangen = vi.fn();
+    buehne.setPointerCapture = fangen;
+    await fireEvent.pointerDown(buehne, { pointerId: 7, clientX: 10, clientY: 10, button: 0, pointerType: 'touch' });
+    expect(fangen).toHaveBeenCalledWith(7);
+  });
+
+  it('verschiebungBeiGroessenaenderungGeklemmt', async () => {
+    await zeige();
+    const buehne = screen.getByTestId('buehne');
+    let r = { left: 0, top: 0, width: 400, height: 600 };
+    buehne.getBoundingClientRect = () => ({ ...r, right: r.width, bottom: r.height, x: 0, y: 0 }) as DOMRect;
+    // Doppelklick in der Ecke: Zoom 2.5 um (0, 0), die Seite verschiebt sich weit nach rechts unten.
+    await fireEvent.dblClick(buehne, { clientX: 0, clientY: 0 });
+    const seiten = buehne.querySelector('.seiten') as HTMLElement;
+    const verschiebung = () => /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(seiten.style.transform)!.slice(1).map(Number);
+    expect(verschiebung()).toEqual([300, 450]);
+    r = { left: 0, top: 0, width: 100, height: 100 };
+    await fireEvent(window, new Event('resize'));
+    expect(verschiebung()).toEqual([75, 75]);
+  });
 });

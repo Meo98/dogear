@@ -8,7 +8,7 @@
   import Symbol from '../../lib/ui/Symbol.svelte';
   import { api } from '../../lib/api/api';
   import type { Fortschritt } from '../../lib/api/modelle';
-  import { zurueck } from '../../lib/router';
+  import { zurueckOder } from '../../lib/router';
   import { comicSetzen, seiteAusLocator } from '../fortschritt';
   import { Speicherer } from '../speicherer';
   import { doppelseiten, einzelseiten, gruppeVonSeite, neueSeite } from './doppelseiten';
@@ -55,17 +55,25 @@
   );
 
   const fehlerText = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Laden fehlgeschlagen');
+  const OHNE_STAND = 'Lesestand konnte nicht geladen werden';
 
   async function laden() {
     const nr = ++auftrag;
     zustand = { art: 'laedt' };
     try {
-      // Ohne gespeicherte Position lässt sich trotzdem lesen (wie die App).
+      // C15: «noch kein Stand» (null) ist in Ordnung; ein Ladefehler nicht, sonst würde Seite 1
+      // den echten Stand überschreiben. Dann gibt es keinen Speicherer, bis «Nochmals» gelingt.
       const [inhalt, stand] = await Promise.all([
         api.comicInhalt(id),
-        api.fortschritt(id).catch((): Fortschritt | null => null),
+        api.fortschritt(id).catch((): Fortschritt | null | 'fehler' => 'fehler'),
       ]);
       if (nr !== auftrag) return;
+      if (stand === 'fehler') {
+        void speicherer?.beenden();
+        speicherer = null;
+        zustand = { art: 'fehler', text: OHNE_STAND };
+        return;
+      }
       const n = inhalt.seiten.length;
       seite = seiteAusLocator(stand?.locator ?? null, n);
       // C10: der Server-Stand ist der Startstand; gemeldet wird erst beim Blättern.
@@ -151,7 +159,11 @@
     }
     clearTimeout(klickTimer);
     const x = e.clientX;
-    klickTimer = setTimeout(() => tippen(x), DOPPELKLICK_MS);
+    // Warten, ob ein Doppelklick folgt, nur wo er etwas tut: in der Mitte (Zoom) oder gezoomt.
+    // Am Rand blättert das Antippen sofort.
+    const anteil = (x - (buehne?.getBoundingClientRect().left ?? 0)) / breite();
+    if (zoom === 1 && (anteil < 0.3 || anteil > 0.7)) tippen(x);
+    else klickTimer = setTimeout(() => tippen(x), DOPPELKLICK_MS);
   }
 
   // --- Zoom und Ziehen ---
@@ -159,6 +171,11 @@
   function zoomZuruecksetzen() {
     zoom = 1;
     verschiebung = { x: 0, y: 0 };
+  }
+
+  /** Neue Fenstergrösse: die Verschiebung muss in die neuen Grenzen passen. */
+  function groesseGeaendert() {
+    if (zoom > 1) verschiebung = begrenzt(verschiebung.x, verschiebung.y, zoom);
   }
 
   /** Verschiebung so begrenzen, dass die gezoomte Seite den Rand nicht verlässt. */
@@ -212,6 +229,12 @@
   function zeigerRunter(e: PointerEvent) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     zeiger.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    // Ziehen und Wischen bleiben bei der Bühne, auch wenn der Zeiger sie verlässt.
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    } catch {
+      // Zeiger schon weg: nichts zu fangen.
+    }
     if (zeiger.size === 1) {
       start = { x: e.clientX, y: e.clientY };
       bewegt = false;
@@ -274,7 +297,7 @@
   }
 </script>
 
-<svelte:window onkeydown={taste} />
+<svelte:window onkeydown={taste} onresize={groesseGeaendert} />
 
 <div class="leser">
   {#if zustand.art === 'laedt'}
@@ -327,7 +350,7 @@
 
     {#if leiste}
       <header class="leiste oben">
-        <button type="button" class="symbolknopf" aria-label="Zurück" onclick={zurueck}>
+        <button type="button" class="symbolknopf" aria-label="Zurück" onclick={() => zurueckOder({ seite: 'buch', id })}>
           <Symbol name="arrow_back" />
         </button>
         <span class="titel">{titel}</span>
