@@ -1,6 +1,8 @@
 package app.liber.server
 
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.web.WebSitzung
+import app.liber.server.web.WebSitzungen
 import app.liber.shared.Art
 import java.nio.file.Files
 import java.nio.file.Path
@@ -95,6 +97,38 @@ class DatenbankUmzugTest {
 
         AnfrageDb(anfragenDbPfad(dir)!!).use { neu ->
             assertEquals(listOf("Momo"), neu.fuerBenutzer("u1").map { it.titel })
+        }
+    }
+
+    @Test
+    fun version6Auf7BehaeltAnfragen() {
+        // Echte v6-Datei, erzeugt mit dem Stand vor Schema 7 (AnfrageDb + WebSitzungen + Rohdaten in allen Tabellen).
+        val dir = Files.createTempDirectory("liber-v6")
+        val pfad = dir.resolve("liber.db")
+        javaClass.getResourceAsStream("/db/liber-v6.db")!!.use { Files.copy(it, pfad) }
+
+        AnfrageDb(pfad).use { db ->
+            fun wert(sql: String): String? = db.verbindung.createStatement().use { st ->
+                st.executeQuery(sql).use { rs -> if (rs.next()) rs.getString(1) else null }
+            }
+            assertEquals("7", wert("PRAGMA user_version"))
+            assertEquals("1", wert("PRAGMA foreign_keys"))
+            assertEquals(listOf("Momo"), db.fuerBenutzer("u1").map { it.titel })
+            val sitzungen = WebSitzungen(db, uhr = { 1_766_000_000_000 })
+            assertEquals(WebSitzung("TEST-TOKEN", "u1"), sitzungen.aufloesen("vbQ1rRkWzjHeThGqhJgeKuLUhXul_w6Es4YNddf1uOo"))
+            assertEquals(setOf("src1"), db.gesperrte("u1", "hardcover:1"))
+            assertEquals("fantasy", wert("SELECT schluessel FROM lieblingsgenre WHERE benutzer = 'u1'"))
+            assertEquals("{}", wert("SELECT json FROM vorschlag_cache WHERE benutzer = 'u1'"))
+            assertEquals("k1", wert("SELECT schluessel FROM aufloesung"))
+            assertEquals("/x/cover.jpg", wert("SELECT pfad FROM cover WHERE id = 'c1'"))
+            for (tabelle in listOf("wurzel", "buch", "buch_person", "buch_reihe", "datei", "spur", "kapitel", "ignoriert", "buch_fts")) {
+                assertEquals(tabelle, wert("SELECT name FROM sqlite_master WHERE name = '$tabelle'"), "Tabelle $tabelle fehlt")
+            }
+        }
+        // Zweites Öffnen: nichts doppelt, Version bleibt.
+        AnfrageDb(pfad).use { db ->
+            assertEquals(1, db.fuerBenutzer("u1").size)
+            assertEquals(7, db.verbindung.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { it.getInt(1) } })
         }
     }
 }

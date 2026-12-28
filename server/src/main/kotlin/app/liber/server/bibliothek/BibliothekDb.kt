@@ -1,0 +1,383 @@
+package app.liber.server.bibliothek
+
+import app.liber.server.anfrage.AnfrageDb
+import app.liber.shared.BuchFormat
+import app.liber.shared.LiberJson
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import java.nio.file.Path
+import java.sql.PreparedStatement
+import java.sql.ResultSet
+import java.sql.Types
+
+/** Art einer Bibliothekswurzel; in der DB klein geschrieben (`buecher`, `hoerbuecher`). */
+enum class WurzelArt { BUECHER, HOERBUECHER }
+
+data class Wurzel(val id: Long, val pfad: Path, val art: WurzelArt)
+
+/**
+ * Eine Zeile der Tabelle `buch` mit allem, was [Buch] nicht trägt. `buch.gruppe` ist [wurzelId] als Text,
+ * `buch.fehlt == (fehltSeit != null)`. [vonHand] sind die Spaltennamen, die kein Scan überschreibt.
+ */
+data class BuchZeile(
+    val buch: Buch,
+    val wurzelId: Long,
+    val istDatei: Boolean,
+    val dev: Long?,
+    val ino: Long?,
+    val fingerprint: String?,
+    val beschreibungHtml: String?,
+    val asin: String?,
+    val sprache: String?,
+    val verlag: String?,
+    val jahr: String?,
+    val tags: List<String>,
+    val cover: String?,
+    val coverHash: String?,
+    val gescannt: Long,
+    val fehltSeit: Long?,
+    val vonHand: Set<String>,
+)
+
+/** Eine Datei eines Buchs; [art] ist `ebook`, `ebook_neben`, `audio`, `bild`, `beigabe` oder `sonst`. */
+data class DateiZeile(val relPfad: String, val dev: Long?, val ino: Long?, val groesse: Long, val mtime: Long, val art: String)
+
+/** Eine Audiospur; [idx] bleibt stabil (App-Downloads), [datei] ist der relpfad im Buch. */
+data class SpurZeile(val idx: Int, val datei: String, val start: Double, val dauer: Double, val mime: String)
+
+data class KapitelZeile(val idx: Int, val start: Double, val ende: Double, val titel: String)
+
+data class IgnoriertEintrag(val pfad: String, val dev: Long?, val ino: Long?)
+
+/** Schon normalisierter Suchtext je FTS-Spalte (siehe `buch_fts`). */
+data class FtsText(val titel: String, val personen: String, val reihe: String, val beschreibung: String)
+
+private const val ROLLE_AUTOR = "autor"
+private const val ROLLE_SPRECHER = "sprecher"
+
+/**
+ * Die eigene Bibliothek in `liber.db` (Schema 7). Nutzt Verbindung und Sperre der [AnfrageDb];
+ * blockierend, Aufrufer aus Coroutinen gehen über `Dispatchers.IO`.
+ */
+class BibliothekDb(private val db: AnfrageDb) {
+
+    private val textListe = ListSerializer(String.serializer())
+    private val verbindung get() = db.verbindung
+
+    /** Die Wurzel zu [pfad] (absolut, normalisiert); legt sie an, falls neu. Eine geänderte [art] wird übernommen. */
+    fun wurzel(pfad: Path, art: WurzelArt): Wurzel = synchronized(db) {
+        val normal = pfad.toAbsolutePath().normalize()
+        val artText = art.name.lowercase()
+        verbindung.prepareStatement(
+            "INSERT INTO wurzel (pfad, art) VALUES (?, ?) ON CONFLICT (pfad) DO UPDATE SET art = excluded.art",
+        ).use { ps ->
+            ps.setString(1, normal.toString())
+            ps.setString(2, artText)
+            ps.executeUpdate()
+        }
+        val id = verbindung.prepareStatement("SELECT id FROM wurzel WHERE pfad = ?").use { ps ->
+            ps.setString(1, normal.toString())
+            ps.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+        }
+        Wurzel(id, normal, art)
+    }
+
+    /** Alle Buchzeilen, wahlweise nur einer Wurzel; auch fehlende. */
+    fun zeilen(wurzelId: Long? = null): List<BuchZeile> = synchronized(db) {
+        if (wurzelId == null) {
+            buchZeilen("SELECT * FROM buch ORDER BY wurzel, relpfad")
+        } else {
+            buchZeilen("SELECT * FROM buch WHERE wurzel = ? ORDER BY relpfad", wurzelId)
+        }
+    }
+
+    fun zeile(id: String): BuchZeile? = synchronized(db) {
+        buchZeilen("SELECT * FROM buch WHERE id = ?", id).firstOrNull()
+    }
+
+    /** Alle Bücher, neueste zuerst (wie ABS), auch fehlende. */
+    fun alle(): List<Buch> = synchronized(db) {
+        buchZeilen("SELECT * FROM buch ORDER BY hinzugefuegt DESC, id").map { it.buch }
+    }
+
+    fun dateien(id: String): List<DateiZeile> = synchronized(db) {
+        liste("SELECT * FROM datei WHERE buch = ? ORDER BY relpfad", id) { rs ->
+            DateiZeile(rs.getString("relpfad"), rs.langOderNull("dev"), rs.langOderNull("ino"), rs.getLong("groesse"), rs.getLong("mtime"), rs.getString("art"))
+        }
+    }
+
+    fun spuren(id: String): List<SpurZeile> = synchronized(db) {
+        liste("SELECT * FROM spur WHERE buch = ? ORDER BY idx", id) { rs ->
+            SpurZeile(rs.getInt("idx"), rs.getString("datei"), rs.getDouble("start"), rs.getDouble("dauer"), rs.getString("mime"))
+        }
+    }
+
+    fun kapitel(id: String): List<KapitelZeile> = synchronized(db) {
+        liste("SELECT * FROM kapitel WHERE buch = ? ORDER BY idx", id) { rs ->
+            KapitelZeile(rs.getInt("idx"), rs.getDouble("start"), rs.getDouble("ende"), rs.getString("titel"))
+        }
+    }
+
+    /**
+     * Schreibt [z] samt Personen und Reihen (aus `z.buch`), [dateien] und Suchtext in einer Transaktion.
+     * [spuren] bzw. [kapitel] null heisst: gespeicherte Zeilen bleiben unverändert.
+     */
+    fun speichern(z: BuchZeile, dateien: List<DateiZeile>, spuren: List<SpurZeile>?, kapitel: List<KapitelZeile>?, fts: FtsText) {
+        synchronized(db) {
+            transaktion {
+                buchSchreiben(z)
+                val id = z.buch.id
+                loeschen("buch_person", id)
+                verbindung.prepareStatement("INSERT INTO buch_person (buch, name, rolle, pos) VALUES (?, ?, ?, ?)").use { ps ->
+                    for ((rolle, namen) in listOf(ROLLE_AUTOR to z.buch.autoren, ROLLE_SPRECHER to z.buch.sprecher)) {
+                        namen.forEachIndexed { pos, name ->
+                            ps.setString(1, id); ps.setString(2, name); ps.setString(3, rolle); ps.setInt(4, pos)
+                            ps.executeUpdate()
+                        }
+                    }
+                }
+                loeschen("buch_reihe", id)
+                verbindung.prepareStatement("INSERT INTO buch_reihe (buch, name, folge, pos) VALUES (?, ?, ?, ?)").use { ps ->
+                    z.buch.reihen.forEachIndexed { pos, r ->
+                        ps.setString(1, id); ps.setString(2, r.name); ps.setString(3, r.folge); ps.setInt(4, pos)
+                        ps.executeUpdate()
+                    }
+                }
+                loeschen("datei", id)
+                verbindung.prepareStatement(
+                    "INSERT INTO datei (buch, relpfad, dev, ino, groesse, mtime, art) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ).use { ps ->
+                    for (d in dateien) {
+                        ps.setString(1, id); ps.setString(2, d.relPfad); ps.langOderNull(3, d.dev); ps.langOderNull(4, d.ino)
+                        ps.setLong(5, d.groesse); ps.setLong(6, d.mtime); ps.setString(7, d.art)
+                        ps.executeUpdate()
+                    }
+                }
+                if (spuren != null) {
+                    loeschen("spur", id)
+                    verbindung.prepareStatement("INSERT INTO spur (buch, idx, datei, start, dauer, mime) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
+                        for (s in spuren) {
+                            ps.setString(1, id); ps.setInt(2, s.idx); ps.setString(3, s.datei)
+                            ps.setDouble(4, s.start); ps.setDouble(5, s.dauer); ps.setString(6, s.mime)
+                            ps.executeUpdate()
+                        }
+                    }
+                }
+                if (kapitel != null) {
+                    loeschen("kapitel", id)
+                    verbindung.prepareStatement("INSERT INTO kapitel (buch, idx, start, ende, titel) VALUES (?, ?, ?, ?, ?)").use { ps ->
+                        for (k in kapitel) {
+                            ps.setString(1, id); ps.setInt(2, k.idx); ps.setDouble(3, k.start); ps.setDouble(4, k.ende); ps.setString(5, k.titel)
+                            ps.executeUpdate()
+                        }
+                    }
+                }
+                loeschen("buch_fts", id)
+                verbindung.prepareStatement(
+                    "INSERT INTO buch_fts (buch, titel, personen, reihe, beschreibung) VALUES (?, ?, ?, ?, ?)",
+                ).use { ps ->
+                    ps.setString(1, id); ps.setString(2, fts.titel); ps.setString(3, fts.personen)
+                    ps.setString(4, fts.reihe); ps.setString(5, fts.beschreibung)
+                    ps.executeUpdate()
+                }
+            }
+        }
+    }
+
+    /** Markiert [ids] als fehlend seit [seit]; ein schon gesetztes `fehlt_seit` bleibt stehen. */
+    fun fehltSetzen(ids: Collection<String>, seit: Long) {
+        if (ids.isEmpty()) return
+        synchronized(db) {
+            transaktion {
+                verbindung.prepareStatement("UPDATE buch SET fehlt_seit = ? WHERE id = ? AND fehlt_seit IS NULL").use { ps ->
+                    for (id in ids) {
+                        ps.setLong(1, seit); ps.setString(2, id)
+                        ps.executeUpdate()
+                    }
+                }
+            }
+        }
+    }
+
+    fun ignoriert(): List<IgnoriertEintrag> = synchronized(db) {
+        liste("SELECT pfad, dev, ino FROM ignoriert ORDER BY rowid") { rs ->
+            IgnoriertEintrag(rs.getString("pfad"), rs.langOderNull("dev"), rs.langOderNull("ino"))
+        }
+    }
+
+    fun ignorieren(pfad: String, dev: Long?, ino: Long?, grund: String, seit: Long) {
+        synchronized(db) {
+            verbindung.prepareStatement("INSERT INTO ignoriert (pfad, dev, ino, grund, seit) VALUES (?, ?, ?, ?, ?)").use { ps ->
+                ps.setString(1, pfad); ps.langOderNull(2, dev); ps.langOderNull(3, ino); ps.setString(4, grund); ps.setLong(5, seit)
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    /**
+     * Buch-IDs zum FTS5-Ausdruck [ausdruck] (schon escaped, siehe `Suche.kt`), beste zuerst.
+     * Gewichte Titel 10, Personen 5, Reihe 3, Beschreibung 1; die erste 0 gehört zur Spalte `buch`
+     * (UNINDEXED, zählt in `bm25` trotzdem als Spalte).
+     */
+    fun suchen(ausdruck: String, max: Int = 200): List<String> = synchronized(db) {
+        liste(
+            "SELECT buch FROM buch_fts WHERE buch_fts MATCH ? ORDER BY bm25(buch_fts, 0.0, 10.0, 5.0, 3.0, 1.0) LIMIT ?",
+            ausdruck, max.toLong(),
+        ) { rs -> rs.getString(1) }
+    }
+
+    private fun buchSchreiben(z: BuchZeile) {
+        val b = z.buch
+        val spalten = listOf(
+            "wurzel", "relpfad", "ist_datei", "dev", "ino", "fingerprint", "groesse", "format", "titel", "untertitel",
+            "beschreibung_html", "beschreibung", "isbn", "asin", "sprache", "verlag", "jahr", "genres", "tags", "dauer",
+            "cover", "cover_hash", "hinzugefuegt", "geaendert", "gescannt", "fehlt_seit", "ungueltig", "von_hand",
+        )
+        // Upsert statt REPLACE: REPLACE löscht die alte Zeile, und die Kaskade nähme Spuren und Kapitel mit.
+        val sql = "INSERT INTO buch (id, ${spalten.joinToString()}) VALUES (?${", ?".repeat(spalten.size)}) " +
+            "ON CONFLICT (id) DO UPDATE SET ${spalten.joinToString { "$it = excluded.$it" }}"
+        verbindung.prepareStatement(sql).use { ps ->
+            var i = 0
+            ps.setString(++i, b.id)
+            ps.setLong(++i, z.wurzelId)
+            ps.setString(++i, b.relPfad)
+            ps.setInt(++i, if (z.istDatei) 1 else 0)
+            ps.langOderNull(++i, z.dev)
+            ps.langOderNull(++i, z.ino)
+            ps.setString(++i, z.fingerprint)
+            ps.langOderNull(++i, b.groesse)
+            ps.setString(++i, b.format.name)
+            ps.setString(++i, b.titel)
+            ps.setString(++i, b.untertitel)
+            ps.setString(++i, z.beschreibungHtml)
+            ps.setString(++i, b.beschreibung)
+            ps.setString(++i, b.isbn)
+            ps.setString(++i, z.asin)
+            ps.setString(++i, z.sprache)
+            ps.setString(++i, z.verlag)
+            ps.setString(++i, z.jahr)
+            ps.setString(++i, LiberJson.encodeToString(textListe, b.genres))
+            ps.setString(++i, LiberJson.encodeToString(textListe, z.tags))
+            if (b.dauer == null) ps.setNull(++i, Types.REAL) else ps.setDouble(++i, b.dauer)
+            ps.setString(++i, z.cover)
+            ps.setString(++i, z.coverHash)
+            ps.setLong(++i, b.hinzugefuegt)
+            ps.setLong(++i, b.geaendert)
+            ps.setLong(++i, z.gescannt)
+            ps.langOderNull(++i, z.fehltSeit)
+            ps.setInt(++i, if (b.ungueltig) 1 else 0)
+            ps.setString(++i, LiberJson.encodeToString(textListe, z.vonHand.toList()))
+            ps.executeUpdate()
+        }
+    }
+
+    /** Liest Buchzeilen samt Personen und Reihen (je eine Abfrage für alle, in `pos`-Reihenfolge). */
+    private fun buchZeilen(sql: String, vararg werte: Any): List<BuchZeile> {
+        val roh = liste(sql, *werte) { rs -> rs.ohnePersonen() }
+        if (roh.isEmpty()) return emptyList()
+        val ids = roh.map { it.buch.id }
+        val personen = HashMap<String, MutableList<Pair<String, String>>>()
+        val reihen = HashMap<String, MutableList<Reihe>>()
+        // Bei einem Buch gezielt, sonst alles lesen und zuordnen (vermeidet lange IN-Listen).
+        val filter = if (ids.size == 1) " WHERE buch = ?" else ""
+        val param: Array<Any> = if (ids.size == 1) arrayOf(ids[0]) else emptyArray()
+        liste("SELECT buch, name, rolle FROM buch_person$filter ORDER BY buch, rolle, pos", *param) { rs ->
+            personen.getOrPut(rs.getString(1)) { mutableListOf() }.add(rs.getString(3) to rs.getString(2))
+        }
+        liste("SELECT buch, name, folge FROM buch_reihe$filter ORDER BY buch, pos", *param) { rs ->
+            reihen.getOrPut(rs.getString(1)) { mutableListOf() }.add(Reihe(rs.getString(2), rs.getString(3)))
+        }
+        return roh.map { z ->
+            val p = personen[z.buch.id].orEmpty()
+            z.copy(
+                buch = z.buch.copy(
+                    autoren = p.filter { it.first == ROLLE_AUTOR }.map { it.second },
+                    sprecher = p.filter { it.first == ROLLE_SPRECHER }.map { it.second },
+                    reihen = reihen[z.buch.id].orEmpty(),
+                ),
+            )
+        }
+    }
+
+    /** Spalten von `buch`; Personen und Reihen ergänzt [buchZeilen]. */
+    private fun ResultSet.ohnePersonen(): BuchZeile {
+        val wurzelId = getLong("wurzel")
+        val fehltSeit = langOderNull("fehlt_seit")
+        return BuchZeile(
+            buch = Buch(
+                id = getString("id"),
+                titel = getString("titel"),
+                untertitel = getString("untertitel"),
+                autoren = emptyList(),
+                sprecher = emptyList(),
+                reihen = emptyList(),
+                format = BuchFormat.entries.firstOrNull { it.name == getString("format") } ?: BuchFormat.ANDERES,
+                hinzugefuegt = getLong("hinzugefuegt"),
+                geaendert = getLong("geaendert"),
+                dauer = getDouble("dauer").takeUnless { wasNull() },
+                groesse = langOderNull("groesse"),
+                beschreibung = getString("beschreibung"),
+                isbn = getString("isbn"),
+                genres = LiberJson.decodeFromString(textListe, getString("genres")),
+                gruppe = wurzelId.toString(),
+                relPfad = getString("relpfad"),
+                fehlt = fehltSeit != null,
+                ungueltig = getInt("ungueltig") != 0,
+            ),
+            wurzelId = wurzelId,
+            istDatei = getInt("ist_datei") != 0,
+            dev = langOderNull("dev"),
+            ino = langOderNull("ino"),
+            fingerprint = getString("fingerprint"),
+            beschreibungHtml = getString("beschreibung_html"),
+            asin = getString("asin"),
+            sprache = getString("sprache"),
+            verlag = getString("verlag"),
+            jahr = getString("jahr"),
+            tags = LiberJson.decodeFromString(textListe, getString("tags")),
+            cover = getString("cover"),
+            coverHash = getString("cover_hash"),
+            gescannt = getLong("gescannt"),
+            fehltSeit = fehltSeit,
+            vonHand = LiberJson.decodeFromString(textListe, getString("von_hand")).toSet(),
+        )
+    }
+
+    private fun loeschen(tabelle: String, id: String) {
+        verbindung.prepareStatement("DELETE FROM $tabelle WHERE buch = ?").use { ps ->
+            ps.setString(1, id)
+            ps.executeUpdate()
+        }
+    }
+
+    private inline fun transaktion(block: () -> Unit) {
+        verbindung.autoCommit = false
+        try {
+            block()
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    private fun <T> liste(sql: String, vararg werte: Any, lesen: (ResultSet) -> T): List<T> =
+        verbindung.prepareStatement(sql).use { ps ->
+            werte.forEachIndexed { i, w ->
+                when (w) {
+                    is String -> ps.setString(i + 1, w)
+                    is Long -> ps.setLong(i + 1, w)
+                    else -> error("Unbekannter Parametertyp")
+                }
+            }
+            ps.executeQuery().use { rs -> buildList { while (rs.next()) add(lesen(rs)) } }
+        }
+
+    private fun ResultSet.langOderNull(spalte: String): Long? = getLong(spalte).takeUnless { wasNull() }
+
+    private fun PreparedStatement.langOderNull(i: Int, wert: Long?) {
+        if (wert == null) setNull(i, Types.INTEGER) else setLong(i, wert)
+    }
+}

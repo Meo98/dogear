@@ -67,6 +67,8 @@ class AnfrageDb(pfad: Path) : Closeable {
         verbindung = DriverManager.getConnection("jdbc:sqlite:${pfad.toAbsolutePath()}")
         verbindung.createStatement().use { st ->
             st.execute("PRAGMA journal_mode = WAL")
+            // Nur ausserhalb einer Transaktion wirksam; gilt je Verbindung (Kaskaden der Bibliothekstabellen).
+            st.execute("PRAGMA foreign_keys = ON")
             st.execute(
                 """
                 CREATE TABLE IF NOT EXISTS anfrage (
@@ -93,6 +95,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             if (version < 4) migrierenAuf4(st)
             if (version < 5) migrierenAuf5(st)
             if (version < 6) migrierenAuf6(st)
+            if (version < 7) migrierenAuf7(st)
         }
     }
 
@@ -217,6 +220,87 @@ class AnfrageDb(pfad: Path) : Closeable {
                 """.trimIndent(),
             )
             st.execute("PRAGMA user_version = 6")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 7: eigene Bibliothek (`BibliothekDb`): Wurzeln, Bücher mit Personen, Reihen, Dateien,
+     * Spuren und Kapiteln, Ignorierliste und Volltextsuche. Kindtabellen folgen Löschen und
+     * ID-Umschreibung des Buchs. Bestehende Tabellen bleiben unverändert; alles in einer Transaktion.
+     */
+    private fun migrierenAuf7(st: java.sql.Statement) {
+        val kind = "buch TEXT NOT NULL REFERENCES buch(id) ON DELETE CASCADE ON UPDATE CASCADE"
+        verbindung.autoCommit = false
+        try {
+            st.execute("CREATE TABLE IF NOT EXISTS wurzel (id INTEGER PRIMARY KEY, pfad TEXT NOT NULL UNIQUE, art TEXT NOT NULL)")
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS buch (
+                    id TEXT PRIMARY KEY,
+                    wurzel INTEGER NOT NULL REFERENCES wurzel(id),
+                    relpfad TEXT NOT NULL,
+                    ist_datei INTEGER NOT NULL,
+                    dev INTEGER,
+                    ino INTEGER,
+                    fingerprint TEXT,
+                    groesse INTEGER,
+                    format TEXT NOT NULL,
+                    titel TEXT NOT NULL,
+                    untertitel TEXT,
+                    beschreibung_html TEXT,
+                    beschreibung TEXT,
+                    isbn TEXT,
+                    asin TEXT,
+                    sprache TEXT,
+                    verlag TEXT,
+                    jahr TEXT,
+                    genres TEXT NOT NULL DEFAULT '[]',
+                    tags TEXT NOT NULL DEFAULT '[]',
+                    dauer REAL,
+                    cover TEXT,
+                    cover_hash TEXT,
+                    hinzugefuegt INTEGER NOT NULL,
+                    geaendert INTEGER NOT NULL,
+                    gescannt INTEGER NOT NULL,
+                    fehlt_seit INTEGER,
+                    ungueltig INTEGER NOT NULL DEFAULT 0,
+                    von_hand TEXT NOT NULL DEFAULT '[]',
+                    UNIQUE (wurzel, relpfad)
+                )
+                """.trimIndent(),
+            )
+            st.execute("CREATE INDEX IF NOT EXISTS buch_dev_ino ON buch(dev, ino)")
+            st.execute("CREATE INDEX IF NOT EXISTS buch_fingerprint ON buch(fingerprint)")
+            st.execute("CREATE TABLE IF NOT EXISTS buch_person ($kind, name TEXT NOT NULL, rolle TEXT NOT NULL, pos INTEGER NOT NULL)")
+            st.execute("CREATE INDEX IF NOT EXISTS buch_person_buch ON buch_person(buch)")
+            st.execute("CREATE TABLE IF NOT EXISTS buch_reihe ($kind, name TEXT NOT NULL, folge TEXT, pos INTEGER NOT NULL)")
+            st.execute("CREATE INDEX IF NOT EXISTS buch_reihe_buch ON buch_reihe(buch)")
+            st.execute(
+                "CREATE TABLE IF NOT EXISTS datei ($kind, relpfad TEXT NOT NULL, dev INTEGER, ino INTEGER, " +
+                    "groesse INTEGER NOT NULL, mtime INTEGER NOT NULL, art TEXT NOT NULL, PRIMARY KEY (buch, relpfad))",
+            )
+            st.execute(
+                "CREATE TABLE IF NOT EXISTS spur ($kind, idx INTEGER NOT NULL, datei TEXT NOT NULL, start REAL NOT NULL, " +
+                    "dauer REAL NOT NULL, mime TEXT NOT NULL, PRIMARY KEY (buch, idx))",
+            )
+            st.execute(
+                "CREATE TABLE IF NOT EXISTS kapitel ($kind, idx INTEGER NOT NULL, start REAL NOT NULL, ende REAL NOT NULL, " +
+                    "titel TEXT NOT NULL, PRIMARY KEY (buch, idx))",
+            )
+            st.execute(
+                "CREATE TABLE IF NOT EXISTS ignoriert (pfad TEXT NOT NULL, dev INTEGER, ino INTEGER, grund TEXT NOT NULL, seit INTEGER NOT NULL)",
+            )
+            st.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS buch_fts USING fts5(buch UNINDEXED, titel, personen, reihe, beschreibung, " +
+                    "tokenize='unicode61 remove_diacritics 2', prefix='2 3')",
+            )
+            st.execute("PRAGMA user_version = 7")
             verbindung.commit()
         } catch (e: Exception) {
             verbindung.rollback()
