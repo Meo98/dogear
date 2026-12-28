@@ -20,6 +20,8 @@ import io.ktor.server.request.header
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
@@ -64,6 +66,12 @@ class NativeBibliothek(
 
     /** Für angestossene Scans: lebt so lange wie der Server, ein Fehlschlag reisst nichts mit. */
     private val scanScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** true, bis [scansBeenden] lief. */
+    internal val scansAktiv: Boolean get() = scanScope.isActive
+
+    /** Bricht angestossene Scans ab (beim Beenden des Dienstes, [NativeDienst.stoppen]). */
+    internal fun scansBeenden() = scanScope.cancel()
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 

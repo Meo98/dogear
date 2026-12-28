@@ -82,7 +82,8 @@ class NativeDienst(
     }
 
     /**
-     * Beendet Watcher und Zeitplan (wartet je bis 10 s auf ihr Ende) und bricht [scope] ab; blockiert, darum nicht
+     * Beendet Watcher und Zeitplan (wartet je bis 10 s auf ihr Ende), bricht angestossene Scans der
+     * [NativeBibliothek] und [scope] ab; blockiert, darum nicht
      * aus einer Coroutine aufrufen. Idempotent.
      */
     @Synchronized
@@ -93,6 +94,7 @@ class NativeDienst(
             if (fertig == null) log.warn("Zeitplan endete nicht innert 10 s")
         }
         plan = null
+        bibliothek.scansBeenden()
         scope.cancel()
     }
 
