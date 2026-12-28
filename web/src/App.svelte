@@ -1,7 +1,10 @@
 <script lang="ts">
   import Rahmen from './lib/ui/Rahmen.svelte';
   import KontoMenue from './lib/ui/KontoMenue.svelte';
+  import Meldung from './lib/ui/Meldung.svelte';
   import Leer from './seiten/Leer.svelte';
+  import Start from './seiten/Start.svelte';
+  import Genres from './seiten/Genres.svelte';
   import Anmelden from './seiten/Anmelden.svelte';
   import { route } from './lib/router';
   import { pruefen, sitzung } from './lib/sitzung.svelte';
@@ -15,10 +18,18 @@
 {:else if sitzung.geprueft && sitzung.benutzer}
   <Rahmen ziel={route.ziel}>
     {#snippet kinder()}
-      <Leer ziel={route.ziel} />
+      {#if route.ziel.seite === 'start'}
+        <Start />
+      {:else if route.ziel.seite === 'genres'}
+        <Genres />
+      {:else}
+        <Leer ziel={route.ziel} />
+      {/if}
     {/snippet}
     {#snippet konto()}
       <KontoMenue />
     {/snippet}
   </Rahmen>
 {/if}
+
+<Meldung />

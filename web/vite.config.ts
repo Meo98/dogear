@@ -12,5 +12,7 @@ export default defineConfig(({ mode }) => ({
   test: {
     environment: 'jsdom',
     include: ['src/**/*.test.ts'],
+    // Feste Zeitzone, damit Datumstests überall gleich laufen.
+    env: { TZ: 'Europe/Zurich' },
   },
 }));

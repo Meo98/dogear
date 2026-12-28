@@ -10,6 +10,9 @@
   --on-surface: #171d1a;
   --surface-container: #eaefea;
   --outline: #707973;
+  /* Fehlerfarben: Material-3-Vorgaben wie colorScheme.error in der App. */
+  --error: #ba1a1a;
+  --on-error: #ffffff;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -23,5 +26,7 @@
     --on-surface: #dfe4df;
     --surface-container: #1c211e;
     --outline: #89938c;
+    --error: #ffb4ab;
+    --on-error: #690005;
   }
 }

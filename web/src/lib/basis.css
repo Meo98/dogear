@@ -40,3 +40,71 @@ h3 {
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   gap: 1rem;
 }
+
+/* Knöpfe: gefüllt (.knopf) und als Text (.knopf.text), wie Button/TextButton in der App. */
+.knopf {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  height: 2.5rem;
+  padding: 0 1.5rem;
+  border: none;
+  border-radius: 1.25rem;
+  background: var(--primary);
+  color: var(--on-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.knopf.text {
+  padding: 0 0.75rem;
+  background: transparent;
+  color: var(--primary);
+}
+.knopf:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.knopf:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Kacheln (Kachel.svelte, FundKachel.svelte): Cover, Titel 2 Zeilen, kleine Zeilen darunter. */
+.kachel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.kachel:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 0.5rem;
+}
+.kachel-titel {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+}
+.kachel-klein {
+  overflow: hidden;
+  color: var(--secondary);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
