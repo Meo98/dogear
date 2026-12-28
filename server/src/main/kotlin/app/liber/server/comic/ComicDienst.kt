@@ -70,14 +70,20 @@ class ComicDienst(private val cacheDir: Path, private val maxSeitenBytes: Int = 
             }
     }
 
-    /** Längste Seite höchstens [maximal] px, JPEG 0.85 ([jpegVerkleinert]). */
+    /**
+     * Längste Seite höchstens [maximal] px, JPEG 0.85 ([jpegVerkleinert]). Seiten dürfen mehr Pixel haben
+     * als Cover ([MAX_SEITEN_PIXEL], z. B. 600-dpi-Scans); gelesen wird unterabgetastet.
+     */
     private fun verkleinern(bytes: ByteArray, maximal: Int): ByteArray = try {
-        jpegVerkleinert(bytes, maxLaenge = maximal)
+        jpegVerkleinert(bytes, maxLaenge = maximal, maxPixel = MAX_SEITEN_PIXEL)
     } catch (e: UngueltigesBild) {
         throw UngueltigesArchiv(e.message ?: "Bild nicht lesbar")
     }
 
     companion object {
         const val MAX_SEITEN_BYTES = 100 * 1024 * 1024
+
+        /** Höchstzahl Pixel einer Comicseite laut Kopf; 600-dpi-Tabloid-Scans haben rund 70 MP. */
+        const val MAX_SEITEN_PIXEL = 250_000_000L
     }
 }

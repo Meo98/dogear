@@ -1,12 +1,12 @@
 package app.liber.server.bibliothek
 
+import app.liber.server.bild.UngueltigesBild
 import app.liber.server.bild.jpegVerkleinert
 import app.liber.server.verwaltung.bildEndung
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 
@@ -23,7 +23,8 @@ class CoverAblage(stateDir: Path, cacheDir: Path) {
 
     private val originale = stateDir.resolve("cover")
     private val vorschauen = cacheDir.resolve("cover")
-    private val sperren = ConcurrentHashMap<String, Any>()
+    /** Feste Zahl Sperren, nach Pfad-Hash verteilt (begrenzt, wächst nicht mit der Zahl der Bücher). */
+    private val sperren = Array(SPERREN) { Any() }
 
     /**
      * Speichert [bytes] als Original der Quelle [quelle]. Nur JPEG, PNG, WebP oder GIF nach Magic Bytes
@@ -45,7 +46,10 @@ class CoverAblage(stateDir: Path, cacheDir: Path) {
         val cache = vorschauen.resolve(buchId)
         synchronized(sperre(cache)) {
             if (Files.isDirectory(cache)) {
-                cache.listDirectoryEntries().filter { !it.name.startsWith(hash.take(16) + "-") }.forEach { Files.deleteIfExists(it) }
+                // Nur fertige Vorschauen anderer Originale; Temp-Dateien (beginnen mit «.») gehören laufenden Vorschauen.
+                cache.listDirectoryEntries("*.jpg")
+                    .filter { !it.name.startsWith(".") && !it.name.startsWith(hash.take(16) + "-") }
+                    .forEach { Files.deleteIfExists(it) }
             }
         }
         return CoverInfo(datei, hash)
@@ -53,7 +57,7 @@ class CoverAblage(stateDir: Path, cacheDir: Path) {
 
     /**
      * JPEG-Vorschau (q 0.85, höchstens [breite] px breit, nie hochskaliert) des Originals [info]: aus dem
-     * Cache, sonst neu erzeugt und atomar abgelegt. Nicht lesbares Original → `UngueltigesBild`.
+     * Cache, sonst neu erzeugt und atomar abgelegt. Fehlendes oder nicht lesbares Original → [UngueltigesBild].
      */
     fun vorschau(buchId: String, info: CoverInfo, breite: Int = 400): Path {
         pruefeId(buchId)
@@ -65,7 +69,11 @@ class CoverAblage(stateDir: Path, cacheDir: Path) {
         val ziel = ordner.resolve(name)
         synchronized(sperre(ziel)) {
             if (Files.exists(ziel)) return ziel
-            val original = Files.readAllBytes(originale.resolve(buchId).resolve(info.datei))
+            val original = try {
+                Files.readAllBytes(originale.resolve(buchId).resolve(info.datei))
+            } catch (e: java.nio.file.NoSuchFileException) {
+                throw UngueltigesBild("Cover-Original fehlt")
+            }
             schreibeAtomar(ordner, name, jpegVerkleinert(original, maxBreite = breite))
         }
         return ziel
@@ -79,7 +87,7 @@ class CoverAblage(stateDir: Path, cacheDir: Path) {
         }
     }
 
-    private fun sperre(pfad: Path): Any = sperren.computeIfAbsent(pfad.toString()) { Any() }
+    private fun sperre(pfad: Path): Any = sperren[Math.floorMod(pfad.toString().hashCode(), SPERREN)]
 
     private fun schreibeAtomar(ordner: Path, name: String, bytes: ByteArray) {
         Files.createDirectories(ordner)
@@ -95,6 +103,7 @@ class CoverAblage(stateDir: Path, cacheDir: Path) {
     companion object {
         const val MAX_BYTES = 10 * 1024 * 1024
         private const val MAX_BREITE = 4000
+        private const val SPERREN = 64
         private val ID = Regex("[A-Za-z0-9_-]+")
         private val QUELLE = Regex("[a-z]+")
         private val DATEI = Regex("[a-z]+\\.(jpg|png|webp|gif)")

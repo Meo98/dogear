@@ -216,4 +216,32 @@ class CoverAblageTest {
         assertEquals(200, b.width)
         assertEquals(600, b.height)
     }
+
+    @Test
+    fun fehlendesOriginalIstUngueltigesBild() {
+        val info = assertNotNull(ablage.speichern("f1", bild(100, 100, "png")))
+        Files.delete(state.resolve("cover/f1/${info.datei}"))
+        assertFailsWith<UngueltigesBild> { ablage.vorschau("f1", info) }
+    }
+
+    @Test
+    fun speichernLaesstFremdeTempDateienImCacheStehen() {
+        val info = assertNotNull(ablage.speichern("t1", bild(100, 100, "png")))
+        val vorschau = ablage.vorschau("t1", info)
+        // Eine gerade laufende Vorschau schreibt in eine versteckte Temp-Datei; die darf nicht verschwinden.
+        val temp = Files.createFile(vorschau.parent.resolve(".cover123.tmp"))
+        val fremd = Files.createFile(vorschau.parent.resolve("notiz.txt"))
+        assertNotNull(ablage.speichern("t1", bild(200, 100, "png")))
+        assertTrue(temp.exists())
+        assertTrue(fremd.exists())
+        assertFalse(vorschau.exists())
+    }
+
+    @Test
+    fun coverGrenzeBleibt40Megapixel() {
+        // 7000×6000 = 42 MP: als Comicseite erlaubt, als Cover nicht.
+        val png = bild(7000, 6000, "png", BufferedImage.TYPE_BYTE_BINARY)
+        val info = assertNotNull(ablage.speichern("m1", png))
+        assertFailsWith<UngueltigesBild> { ablage.vorschau("m1", info) }
+    }
 }
