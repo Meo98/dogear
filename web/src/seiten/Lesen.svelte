@@ -1,7 +1,7 @@
 <script lang="ts">
   // Leser-Seite im Vollbild: lädt das Buch und wählt den Leser nach dem Format. CBR/CBZ öffnet der
-  // Comic-Leser; EPUB und PDF tragen Task 15/16 per dynamischem import() ein, damit Readium und
-  // PDF.js nur bei Bedarf geladen werden.
+  // Comic-Leser; EPUB lädt den Readium-Leser per dynamischem import(), damit Readium nur bei Bedarf
+  // geladen wird (PDF trägt Task 16 ebenso ein).
   import Laden from '../lib/ui/Laden.svelte';
   import Symbol from '../lib/ui/Symbol.svelte';
   import ComicLeser from '../lesen/comic/ComicLeser.svelte';
@@ -36,6 +36,14 @@
 
 {#if zustand.art === 'fertig' && (zustand.buch.kurz.format === 'CBR' || zustand.buch.kurz.format === 'CBZ')}
   <ComicLeser {id} titel={zustand.buch.kurz.titel} />
+{:else if zustand.art === 'fertig' && zustand.buch.kurz.format === 'EPUB'}
+  {#await import('../lesen/epub/EpubLeser.svelte')}
+    <Laden />
+  {:then { default: EpubLeser }}
+    <EpubLeser {id} titel={zustand.buch.kurz.titel} />
+  {:catch}
+    <Laden fehler="Leser konnte nicht geladen werden" nochmals={() => location.reload()} />
+  {/await}
 {:else}
   <div class="lesen">
     <header class="leiste">
