@@ -1,0 +1,27 @@
+/* Farben wie in der App (app/src/main/kotlin/app/liber/app/ui/Thema.kt). */
+:root {
+  color-scheme: light dark;
+  --primary: #2e6b4f;
+  --on-primary: #ffffff;
+  --primary-container: #b7efd0;
+  --on-primary-container: #002114;
+  --secondary: #4d6357;
+  --surface: #f6fbf6;
+  --on-surface: #171d1a;
+  --surface-container: #eaefea;
+  --outline: #707973;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --primary: #9cd3b5;
+    --on-primary: #003824;
+    --primary-container: #14513a;
+    --on-primary-container: #b7efd0;
+    --secondary: #b3ccbd;
+    --surface: #101512;
+    --on-surface: #dfe4df;
+    --surface-container: #1c211e;
+    --outline: #89938c;
+  }
+}

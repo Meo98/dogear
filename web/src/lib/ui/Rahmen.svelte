@@ -1,0 +1,123 @@
+<script lang="ts">
+  // Seitenrahmen: Leiste oben mit Suche, Navigation unten (schmal) bzw. links (ab 840 px).
+  // Leser, Player und Anmeldung laufen ohne Rahmen im Vollbild.
+  import type { Snippet } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
+  import Navigation from './Navigation.svelte';
+  import Verweis from '../Verweis.svelte';
+  import { gehe, type Ziel } from '../router';
+
+  let { ziel, kinder }: { ziel: Ziel; kinder: Snippet } = $props();
+
+  const breit = new MediaQuery('(min-width: 840px)');
+  const ohneRahmen = $derived(
+    ziel.seite === 'lesen' || ziel.seite === 'hoeren' || ziel.seite === 'anmelden',
+  );
+
+  let suchtext = $state('');
+  // Auf der Suchseite zeigt das Feld den aktuellen Suchtext.
+  $effect(() => {
+    if (ziel.seite === 'suche') suchtext = ziel.q ?? '';
+  });
+
+  function taste(e: KeyboardEvent) {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const q = suchtext.trim();
+    gehe(q ? { seite: 'suche', q } : { seite: 'suche' });
+  }
+</script>
+
+{#if ohneRahmen}
+  {@render kinder()}
+{:else}
+  <div class={["rahmen", { breit: breit.current }]}>
+    <header class="leiste">
+      <Verweis ziel={{ seite: 'start' }} class="marke">
+        {#snippet kinder()}Liber{/snippet}
+      </Verweis>
+      <input
+        class="suche"
+        type="search"
+        aria-label="Suchen"
+        placeholder="Bücher und Hörbücher suchen"
+        enterkeyhint="search"
+        bind:value={suchtext}
+        onkeydown={taste}
+      />
+    </header>
+    {#if breit.current}
+      <Navigation lage="links" aktiv={ziel.seite} />
+    {/if}
+    <main class="inhalt">{@render kinder()}</main>
+    {#if !breit.current}
+      <Navigation lage="unten" aktiv={ziel.seite} />
+    {/if}
+  </div>
+{/if}
+
+<style>
+  .rahmen {
+    display: grid;
+    min-height: 100dvh;
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas: 'leiste' 'inhalt' 'navigation';
+  }
+  .rahmen.breit {
+    grid-template-columns: auto 1fr;
+    grid-template-rows: auto 1fr;
+    grid-template-areas: 'leiste leiste' 'navigation inhalt';
+  }
+  .leiste {
+    grid-area: leiste;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.5rem 1rem;
+    background: var(--surface);
+  }
+  .rahmen > :global(.navigation) {
+    grid-area: navigation;
+  }
+  .rahmen:not(.breit) > :global(.navigation) {
+    position: sticky;
+    bottom: 0;
+  }
+  .rahmen.breit > :global(.navigation) {
+    position: sticky;
+    top: 4rem;
+    align-self: start;
+  }
+  .inhalt {
+    grid-area: inhalt;
+    min-width: 0;
+    padding: 1rem;
+  }
+  .leiste :global(.marke) {
+    color: var(--primary);
+    font-size: 1.375rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .suche {
+    flex: 1;
+    max-width: 40rem;
+    height: 3rem;
+    padding: 0 1.25rem;
+    border: none;
+    border-radius: 1.5rem;
+    background: var(--surface-container);
+    color: var(--on-surface);
+    font: inherit;
+  }
+  .suche::placeholder {
+    color: var(--outline);
+  }
+  .suche:focus-visible {
+    outline: 2px solid var(--primary);
+  }
+</style>
