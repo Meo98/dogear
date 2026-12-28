@@ -197,6 +197,32 @@ $guide
         return ziel
     }
 
+    /** Die Bytes der Comicseite mit Index [i] (0-basiert); jede Seite hat eine eigene Breite. */
+    fun comicSeite(i: Int): ByteArray = pngBytes(10 + i, 15, 0x228844 + i * 0x10)
+
+    /**
+     * Schreibt ein Comic-ZIP nach [ziel] (für CBR dieselbe Funktion mit Endung `.cbr`).
+     * Ohne [namen] heissen die Seiten `seite01.png` … ; sonst trägt `namen[i]` die Bytes
+     * [comicSeite]`(i)`. [comicInfo] (falls gesetzt) liegt als `ComicInfo.xml` in der Wurzel.
+     */
+    fun cbz(ziel: Path, seiten: Int = 3, comicInfo: String? = null, namen: List<String>? = null): Path {
+        Files.createDirectories(ziel.toAbsolutePath().parent)
+        val dateien = namen ?: (1..seiten).map { "seite%02d.png".format(it) }
+        ZipOutputStream(Files.newOutputStream(ziel)).use { zip ->
+            dateien.forEachIndexed { i, name ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(comicSeite(i))
+                zip.closeEntry()
+            }
+            if (comicInfo != null) {
+                zip.putNextEntry(ZipEntry("ComicInfo.xml"))
+                zip.write(comicInfo.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        return ziel
+    }
+
     private fun esc(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 }
