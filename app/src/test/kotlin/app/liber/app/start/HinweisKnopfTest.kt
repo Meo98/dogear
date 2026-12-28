@@ -2,6 +2,8 @@ package app.liber.app.start
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class HinweisKnopfTest {
     @Test
@@ -13,5 +15,14 @@ class HinweisKnopfTest {
     @Test
     fun andereHinweiseHeissenWaehlen() {
         assertEquals("Genres wählen", hinweisKnopf("Wähle Genres, damit hier Vorschläge erscheinen"))
+    }
+
+    @Test
+    fun untenNurOhneAnpassenInDerKarte() {
+        // Die Hinweiskarte hat schon «Genres anpassen»: unten nicht nochmals.
+        assertFalse(genresAnpassenUnten(HINWEIS_KEINE_NEUEN))
+        assertTrue(genresAnpassenUnten(null))
+        assertTrue(genresAnpassenUnten("Wähle Genres, damit hier Vorschläge erscheinen"))
+        assertTrue(genresAnpassenUnten("Vorschläge werden berechnet"))
     }
 }

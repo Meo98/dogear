@@ -159,9 +159,12 @@
           </div>
         {/if}
       {/if}
-      <button type="button" class="knopf text anpassen" onclick={() => gehe({ seite: 'genres' })}>
-        Genres anpassen
-      </button>
+      <!-- Zeigt die Hinweiskarte schon «Genres anpassen», hier nicht nochmals. -->
+      {#if vorschlaege?.hinweis !== KEINE_NEUEN}
+        <button type="button" class="knopf text anpassen" onclick={() => gehe({ seite: 'genres' })}>
+          Genres anpassen
+        </button>
+      {/if}
     {/if}
   </div>
 {/if}

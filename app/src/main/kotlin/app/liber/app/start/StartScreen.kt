@@ -131,8 +131,10 @@ private fun StartInhalt(
                 itemsIndexed(vorschlaege.reihen, key = { i, _ -> i }) { _, r -> FundReihe(r, api, onFund) }
                 vorschlaege.hinweis?.let { h -> item { HinweisKarte(h, onGenres) } }
             }
-            item {
-                TextButton(onClick = onGenres, Modifier.fillMaxWidth()) { Text("Genres anpassen") }
+            if (genresAnpassenUnten(vorschlaege.hinweis)) {
+                item {
+                    TextButton(onClick = onGenres, Modifier.fillMaxWidth()) { Text("Genres anpassen") }
+                }
             }
         }
     }
@@ -161,6 +163,9 @@ internal const val HINWEIS_KEINE_NEUEN = "Zu deinen Genres gibt es gerade keine 
 /** Beschriftung des Knopfs in der Hinweiskarte: Genres sind schon gewählt → «anpassen», sonst «wählen». */
 internal fun hinweisKnopf(hinweis: String): String =
     if (hinweis == HINWEIS_KEINE_NEUEN) "Genres anpassen" else "Genres wählen"
+
+/** Unten «Genres anpassen», ausser die Hinweiskarte zeigt denselben Knopf schon. */
+internal fun genresAnpassenUnten(hinweis: String?): Boolean = hinweis != HINWEIS_KEINE_NEUEN
 
 @Composable
 private fun HinweisKarte(text: String, onGenres: () -> Unit) {

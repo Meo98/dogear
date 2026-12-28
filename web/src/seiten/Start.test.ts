@@ -125,6 +125,8 @@ describe('Start', () => {
     const karte = text.closest('.hinweis') as HTMLElement;
     expect(within(karte).getByRole('button', { name: 'Genres anpassen' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Genres wählen' })).toBeNull();
+    // Nur ein «Genres anpassen» auf der Seite, nicht noch einmal darunter.
+    expect(screen.getAllByRole('button', { name: 'Genres anpassen' })).toHaveLength(1);
     await fireEvent.click(within(karte).getByRole('button', { name: 'Genres anpassen' }));
     expect(route.ziel).toEqual({ seite: 'genres' });
   });
