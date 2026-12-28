@@ -5,7 +5,8 @@ import app.liber.server.bibliothek.Reihe
 /**
  * Metadaten, wie ein Leser sie aus einer Datei (oder Beigabe wie OPF) holt.
  * Jedes Feld ist optional; was fehlt, bleibt null bzw. leer.
- * `beschreibungHtml` ist ungefiltertes HTML aus der Quelle und muss vor der Anzeige bereinigt werden.
+ * `beschreibungHtml` ist ungefiltertes HTML aus der Quelle. Vor dem Speichern wird es mit
+ * `htmlZuText` (verwaltung/Regeln.kt) in Klartext gewandelt; Clients bekommen nie HTML (E4).
  */
 data class Metadaten(
     val titel: String? = null,

@@ -7,7 +7,7 @@ import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.io.ByteArrayInputStream
 import java.io.EOFException
-import java.io.InputStream
+import java.io.IOException
 import java.net.URLDecoder
 import java.nio.file.Path
 import java.util.zip.ZipEntry
@@ -29,38 +29,94 @@ object EpubLeser {
     /** Höchstgrösse eines entpackten Coverbilds; grössere werden übersprungen. */
     const val MAX_BILD_BYTES = 20 * 1024 * 1024
 
-    private val bildEndungen = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "svg")
+    /** Höchstens so viele Bytes entpackt ein Aufruf von [lesen] insgesamt. */
+    const val MAX_GESAMT_BYTES = 64 * 1024 * 1024
 
-    fun lesen(pfad: Path): Gelesen {
+    /** Höchstens so viele Cover-Kandidaten (Bilder oder Umschlagseiten) werden geöffnet. */
+    const val MAX_COVER_KANDIDATEN = 8
+
+    /** Mehr Einträge hat kein echtes EPUB; mehr → [UngueltigeDatei]. */
+    const val MAX_EINTRAEGE = 10_000
+
+    private val bildEndungen = setOf("png", "jpg", "jpeg", "gif", "webp")
+
+    /**
+     * Zustand eines Lesevorgangs: Namensverzeichnis (einmal gebaut), Bytebudget, Kandidatenzähler.
+     * `internal`, damit Tests die Grenzen nachweisen können.
+     */
+    internal class Lesung(val zip: ZipFile) {
+        private val klein: Map<String, ZipEntry>
+        var verbraucht = 0L
+            private set
+        var erschoepft = false
+            private set
+        var kandidaten = 0
+
+        init {
+            if (zip.size() > MAX_EINTRAEGE) throw UngueltigeDatei("mehr als $MAX_EINTRAEGE ZIP-Einträge")
+            val m = HashMap<String, ZipEntry>(zip.size() * 2)
+            for (e in zip.entries()) if (!e.isDirectory) m.putIfAbsent(e.name.lowercase(), e)
+            klein = m
+        }
+
+        fun eintrag(pfad: String): ZipEntry? =
+            zip.getEntry(pfad)?.takeIf { !it.isDirectory } ?: klein[pfad.lowercase()]
+
+        /**
+         * Liest höchstens [grenze] Bytes und nie mehr als das Restbudget. Zu gross → null;
+         * Budget aufgebraucht → null und [erschoepft]. Die Grössenangabe im ZIP zählt nicht.
+         */
+        fun begrenztLesen(eintrag: ZipEntry, grenze: Int): ByteArray? {
+            val rest = MAX_GESAMT_BYTES - verbraucht
+            if (rest <= 0) {
+                erschoepft = true
+                return null
+            }
+            val bytes = zip.getInputStream(eintrag).use { it.readNBytes(minOf(grenze.toLong(), rest).toInt() + 1) }
+            verbraucht += bytes.size
+            if (bytes.size > rest) {
+                erschoepft = true
+                return null
+            }
+            return if (bytes.size > grenze) null else bytes
+        }
+    }
+
+    fun lesen(pfad: Path): Gelesen = lesenMitLesung(pfad).first
+
+    /** Wie [lesen], liefert zusätzlich den Zustand des Lesevorgangs (für Tests). */
+    internal fun lesenMitLesung(pfad: Path): Pair<Gelesen, Lesung> {
         val zip = try {
             ZipFile(pfad.toFile())
         } catch (e: ZipException) {
             throw UngueltigeDatei("kein gültiges ZIP: ${e.message}", e)
         }
         return zip.use { z ->
-            try {
-                lesenAus(z)
+            val lesung = Lesung(z)
+            val meta = try {
+                metaLesen(lesung)
             } catch (e: ZipException) {
                 throw UngueltigeDatei("ZIP-Eintrag beschädigt: ${e.message}", e)
             } catch (e: EOFException) {
                 throw UngueltigeDatei("ZIP-Eintrag abgeschnitten", e)
             }
+            Gelesen(meta.first, cover(lesung, meta.second, meta.third)) to lesung
         }
     }
 
-    private fun lesenAus(zip: ZipFile): Gelesen {
-        val container = xmlEintrag(zip, "META-INF/container.xml")
+    /** Metadaten, OPF-Dokument und OPF-Ordner. Fehler hier machen die Datei ungültig. */
+    private fun metaLesen(lesung: Lesung): Triple<Metadaten, Document, String> {
+        val container = xmlEintrag(lesung, "META-INF/container.xml")
             ?: throw UngueltigeDatei("META-INF/container.xml fehlt")
         val opfPfad = container.allElements.firstOrNull { it.lokalName() == "rootfile" && it.attrLokal("full-path") != null }
             ?.attrLokal("full-path")
             ?.let { normalisieren("", it) }
             ?: throw UngueltigeDatei("container.xml nennt kein OPF")
-        val opf = xmlEintrag(zip, opfPfad) ?: throw UngueltigeDatei("OPF fehlt: $opfPfad")
+        val opf = xmlEintrag(lesung, opfPfad) ?: throw UngueltigeDatei("OPF fehlt: $opfPfad")
         if (opf.allElements.none { it.lokalName() == "package" || it.lokalName() == "metadata" }) {
             throw UngueltigeDatei("OPF ohne package/metadata: $opfPfad")
         }
-        val opfOrdner = opfPfad.substringBeforeLast('/', "")
-        return Gelesen(opfLesen(opf), cover(zip, opf, opfOrdner))
+        return Triple(opfLesen(opf), opf, opfPfad.substringBeforeLast('/', ""))
     }
 
     /** Liest ein OPF (aus einem EPUB oder als Beigabe-Datei neben einem Buch). */
@@ -171,24 +227,45 @@ object EpubLeser {
 
     // --- Cover ---
 
-    private fun cover(zip: ZipFile, opf: Document, opfOrdner: String): ByteArray? {
+    /** Ein möglicher Fundort: ein Bild oder eine (X)HTML-Seite, deren erstes Bild gemeint ist. */
+    private data class Kandidat(val pfad: String, val seite: Boolean)
+
+    /**
+     * Sucht das Cover. Ein kaputter oder zu grosser Kandidat verwirft nie die Metadaten:
+     * Fehler beim Entpacken beenden nur die Suche (Ergebnis null).
+     */
+    private fun cover(lesung: Lesung, opf: Document, opfOrdner: String): ByteArray? = try {
+        kandidaten(opf, opfOrdner)
+            .distinct()
+            .take(MAX_COVER_KANDIDATEN)
+            .firstNotNullOfOrNull { k ->
+                if (lesung.erschoepft) return@firstNotNullOfOrNull null
+                lesung.kandidaten++
+                if (k.seite) bildAusSeite(lesung, k.pfad) else bild(lesung, k.pfad)
+            }
+    } catch (e: UngueltigeDatei) {
+        null
+    } catch (e: IOException) { // umfasst ZipException und EOFException
+        null
+    }
+
+    /** Reihenfolge: EPUB3 cover-image, EPUB2 meta cover, guide type=cover, dann jedes Bild im Manifest. */
+    private fun kandidaten(opf: Document, opfOrdner: String): Sequence<Kandidat> = sequence {
         val items = opf.allElements.filter { it.lokalName() == "item" && it.attrLokal("href") != null }
         fun pfad(item: Element) = normalisieren(opfOrdner, item.attrLokal("href")!!)
         fun istBild(item: Element) = item.attrLokal("media-type")?.lowercase()?.startsWith("image/") == true
 
-        // 1. EPUB3: properties enthält cover-image
         items.firstOrNull { it.attrLokal("properties")?.split(Regex("\\s+"))?.contains("cover-image") == true }
-            ?.let { bild(zip, pfad(it)) }?.let { return it }
+            ?.let { yield(Kandidat(pfad(it), false)) }
 
-        // 2. EPUB2: <meta name="cover" content="id"> → Manifest (manche Werkzeuge schreiben dort den href)
+        // EPUB2: <meta name="cover" content="id"> → Manifest (manche Werkzeuge schreiben dort den href)
         val coverId = opf.allElements.firstOrNull { it.lokalName() == "meta" && it.attrLokal("name") == "cover" }
             ?.attrLokal("content")?.trim()
         if (!coverId.isNullOrEmpty()) {
             (items.firstOrNull { it.id() == coverId } ?: items.firstOrNull { it.attrLokal("href") == coverId })
-                ?.let { bild(zip, pfad(it)) }?.let { return it }
+                ?.let { yield(Kandidat(pfad(it), false)) }
         }
 
-        // 3. guide reference type=cover: Bild direkt oder erstes Bild in der Seite
         val guideHref = opf.allElements.firstOrNull {
             it.lokalName() == "reference" && it.attrLokal("type")?.lowercase() == "cover" && it.attrLokal("href") != null
         }?.attrLokal("href")
@@ -196,16 +273,14 @@ object EpubLeser {
             val ziel = normalisieren(opfOrdner, guideHref)
             val item = items.firstOrNull { pfad(it) == ziel }
             val alsBild = (item != null && istBild(item)) || ziel.substringAfterLast('.').lowercase() in bildEndungen
-            val treffer = if (alsBild) bild(zip, ziel) else bildAusSeite(zip, ziel)
-            if (treffer != null) return treffer
+            yield(Kandidat(ziel, !alsBild))
         }
 
-        // 4. erstes Bild im Manifest
-        return items.filter(::istBild).firstNotNullOfOrNull { bild(zip, pfad(it)) }
+        for (item in items) if (istBild(item)) yield(Kandidat(pfad(item), false))
     }
 
-    private fun bildAusSeite(zip: ZipFile, seitenPfad: String): ByteArray? {
-        val seite = xmlEintrag(zip, seitenPfad) ?: return null
+    private fun bildAusSeite(lesung: Lesung, seitenPfad: String): ByteArray? {
+        val seite = xmlEintrag(lesung, seitenPfad) ?: return null
         val ordner = seitenPfad.substringBeforeLast('/', "")
         val quelle = seite.allElements.firstNotNullOfOrNull { e ->
             when (e.lokalName()) {
@@ -214,34 +289,33 @@ object EpubLeser {
                 else -> null
             }?.takeIf { it.isNotBlank() }
         } ?: return null
-        return bild(zip, normalisieren(ordner, quelle))
+        return bild(lesung, normalisieren(ordner, quelle))
     }
 
-    private fun bild(zip: ZipFile, pfad: String): ByteArray? {
-        val eintrag = eintrag(zip, pfad) ?: return null
-        return begrenztLesen(zip.getInputStream(eintrag), MAX_BILD_BYTES)?.takeIf { it.isNotEmpty() }
+    /** Bildbytes nur, wenn die Signatur JPEG, PNG, GIF oder WebP ist (SVG und Unbekanntes fallen weg). */
+    private fun bild(lesung: Lesung, pfad: String): ByteArray? {
+        val eintrag = lesung.eintrag(pfad) ?: return null
+        return lesung.begrenztLesen(eintrag, MAX_BILD_BYTES)?.takeIf(::istRasterbild)
+    }
+
+    internal fun istRasterbild(b: ByteArray): Boolean {
+        fun ab(o: Int, vararg w: Int) = b.size >= o + w.size && w.indices.all { (b[o + it].toInt() and 0xFF) == w[it] }
+        return ab(0, 0xFF, 0xD8, 0xFF) ||
+            ab(0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) ||
+            ab(0, 0x47, 0x49, 0x46, 0x38) ||
+            (ab(0, 0x52, 0x49, 0x46, 0x46) && ab(8, 0x57, 0x45, 0x42, 0x50))
     }
 
     // --- ZIP und XML ---
 
-    private fun eintrag(zip: ZipFile, pfad: String): ZipEntry? =
-        zip.getEntry(pfad)?.takeIf { !it.isDirectory }
-            ?: zip.entries().asSequence().firstOrNull { !it.isDirectory && it.name.equals(pfad, ignoreCase = true) }
-
-    /** Liest einen XML-Eintrag; fehlt er, null. Zu gross → [UngueltigeDatei]. */
-    private fun xmlEintrag(zip: ZipFile, pfad: String): Document? {
-        val eintrag = eintrag(zip, pfad) ?: return null
-        val bytes = begrenztLesen(zip.getInputStream(eintrag), MAX_XML_BYTES)
-            ?: throw UngueltigeDatei("$pfad grösser als $MAX_XML_BYTES Bytes")
+    /** Liest einen XML-Eintrag; fehlt er, null. Zu gross oder Budget aufgebraucht → [UngueltigeDatei]. */
+    private fun xmlEintrag(lesung: Lesung, pfad: String): Document? {
+        val eintrag = lesung.eintrag(pfad) ?: return null
+        val bytes = lesung.begrenztLesen(eintrag, MAX_XML_BYTES)
+            ?: throw UngueltigeDatei("$pfad grösser als $MAX_XML_BYTES Bytes oder Budget aufgebraucht")
         // Zeichensatz aus BOM bzw. XML-Deklaration, sonst UTF-8.
         return Jsoup.parse(ByteArrayInputStream(bytes), null, "", Parser.xmlParser())
             .also { it.outputSettings().prettyPrint(false) }
-    }
-
-    /** Liest höchstens [grenze] Bytes; mehr → null. Verlässt sich nicht auf die Grössenangabe im ZIP. */
-    private fun begrenztLesen(ein: InputStream, grenze: Int): ByteArray? = ein.use {
-        val bytes = it.readNBytes(grenze + 1)
-        if (bytes.size > grenze) null else bytes
     }
 
     /** Löst [href] relativ zu [ordner] auf: ohne Fragment, %-entschlüsselt, `.`/`..` aufgelöst. */

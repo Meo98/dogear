@@ -238,4 +238,128 @@ $rest
         assertEquals("X", g.meta.titel)
         assertNull(g.cover)
     }
+
+    private val containerA = "META-INF/container.xml" to
+        """<container><rootfiles><rootfile full-path="a.opf"/></rootfiles></container>""".toByteArray()
+
+    private fun opfMitManifest(items: String, guide: String = "") = opf(
+        "<dc:title>Titel bleibt</dc:title><dc:creator>Ada Beispiel</dc:creator>",
+        "<manifest>$items</manifest>$guide",
+    ).toByteArray()
+
+    @Test
+    fun vieleRiesigeBilderSindBegrenzt() {
+        val anzahl = 6
+        val gross = ByteArray(EpubLeser.MAX_BILD_BYTES + 1)
+        val items = (1..anzahl).joinToString("") { """<item id="b$it" href="b$it.png" media-type="image/png"/>""" }
+        val datei = TestMedien.zip(
+            ordner.resolve("riesen.epub"),
+            listOf(containerA, "a.opf" to opfMitManifest(items)) + (1..anzahl).map { "b$it.png" to gross },
+        )
+        val (g, lesung) = EpubLeser.lesenMitLesung(datei)
+        assertEquals("Titel bleibt", g.meta.titel)
+        assertNull(g.cover)
+        assertTrue(lesung.verbraucht <= EpubLeser.MAX_GESAMT_BYTES + 1, "verbraucht ${lesung.verbraucht}")
+        assertTrue(lesung.erschoepft, "Budget hätte greifen müssen")
+    }
+
+    @Test
+    fun hoechstensAchtCoverKandidaten() {
+        val items = (1..50).joinToString("") { """<item id="b$it" href="b$it.png" media-type="image/png"/>""" }
+        val datei = TestMedien.zip(
+            ordner.resolve("viele.epub"),
+            listOf(containerA, "a.opf" to opfMitManifest(items)) + (1..50).map { "b$it.png" to "kein Bild".toByteArray() },
+        )
+        val (g, lesung) = EpubLeser.lesenMitLesung(datei)
+        assertNull(g.cover)
+        assertEquals(EpubLeser.MAX_COVER_KANDIDATEN, lesung.kandidaten)
+    }
+
+    @Test
+    fun zuVieleEintraegeWerdenAbgelehnt() {
+        val datei = TestMedien.zip(
+            ordner.resolve("eintraege.epub"),
+            listOf(containerA, "a.opf" to opfMitManifest("")) +
+                (1..EpubLeser.MAX_EINTRAEGE).map { "x/$it.txt" to ByteArray(0) },
+        )
+        assertFailsWith<UngueltigeDatei> { EpubLeser.lesen(datei) }
+    }
+
+    @Test
+    fun zuGrosseUmschlagseiteBehaeltMetadaten() {
+        val seite = "<html><body>" + " ".repeat(EpubLeser.MAX_XML_BYTES + 10) + "<img src=\"c.png\"/></body></html>"
+        val datei = TestMedien.zip(
+            ordner.resolve("grosse-seite.epub"),
+            listOf(
+                containerA,
+                "a.opf" to opfMitManifest(
+                    """<item id="s" href="s.xhtml" media-type="application/xhtml+xml"/>""",
+                    """<guide><reference type="cover" href="s.xhtml"/></guide>""",
+                ),
+                "s.xhtml" to seite.toByteArray(),
+                "c.png" to TestMedien.coverBytes,
+            ),
+        )
+        val g = EpubLeser.lesen(datei)
+        assertEquals("Titel bleibt", g.meta.titel)
+        assertNull(g.cover)
+    }
+
+    @Test
+    fun kaputterCoverEintragBehaeltMetadaten() {
+        val datei = TestMedien.zip(
+            ordner.resolve("kaputtes-cover.epub"),
+            listOf(
+                containerA,
+                "a.opf" to opfMitManifest("""<item id="c" href="kaputt.png" media-type="image/png" properties="cover-image"/>"""),
+                "kaputt.png" to TestMedien.pngBytes(300, 300) + ByteArray(50_000) { (it * 31).toByte() },
+            ),
+        )
+        // Deflate-Daten des Eintrags zerstören: 0xFF ergibt einen ungültigen Blocktyp.
+        val roh = Files.readAllBytes(datei)
+        val name = "kaputt.png".toByteArray()
+        val kopf = (0 until roh.size - 30).first { i ->
+            roh[i] == 0x50.toByte() && roh[i + 1] == 0x4B.toByte() && roh[i + 2] == 3.toByte() && roh[i + 3] == 4.toByte() &&
+                roh.copyOfRange(i + 30, i + 30 + name.size).contentEquals(name)
+        }
+        fun u16(o: Int) = (roh[o].toInt() and 0xFF) or ((roh[o + 1].toInt() and 0xFF) shl 8)
+        val daten = kopf + 30 + u16(kopf + 26) + u16(kopf + 28)
+        for (i in 0 until 16) roh[daten + i] = 0xFF.toByte()
+        Files.write(datei, roh)
+
+        val g = EpubLeser.lesen(datei)
+        assertEquals("Titel bleibt", g.meta.titel)
+        assertEquals(listOf("Ada Beispiel"), g.meta.autoren)
+        assertNull(g.cover)
+    }
+
+    @Test
+    fun coverOhneBildSignaturWirdVerworfen() {
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>""".toByteArray()
+        val datei = TestMedien.zip(
+            ordner.resolve("svg.epub"),
+            listOf(
+                containerA,
+                "a.opf" to opfMitManifest(
+                    """<item id="v" href="v.svg" media-type="image/svg+xml" properties="cover-image"/>""" +
+                        """<item id="p" href="p.png" media-type="image/png"/>""",
+                ),
+                "v.svg" to svg,
+                "p.png" to TestMedien.coverBytes,
+            ),
+        )
+        // SVG fällt weg, das nächste echte Bild gewinnt.
+        assertContentEquals(TestMedien.coverBytes, EpubLeser.lesen(datei).cover)
+    }
+
+    @Test
+    fun tiefeVerschachtelungBleibtSchnell() {
+        val tiefe = 100_000
+        val xml = opf("<x>".repeat(tiefe) + "</x>".repeat(tiefe) + "<dc:title>Tief</dc:title>")
+        val start = System.nanoTime()
+        val m = EpubLeser.opfLesen(xml)
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertTrue(ms < 10_000, "dauerte $ms ms")
+        assertEquals("Tief", m.titel)
+    }
 }
