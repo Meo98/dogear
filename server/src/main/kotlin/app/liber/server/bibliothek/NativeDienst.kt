@@ -1,6 +1,7 @@
 package app.liber.server.bibliothek
 
 import app.liber.server.Einstellungen
+import app.liber.server.backend.AbsIdQuelle
 import app.liber.server.bibliothek.lesen.AudioLeser
 import app.liber.server.bibliothek.lesen.Extraktion
 import app.liber.server.bibliothek.scan.Scanner
@@ -23,14 +24,16 @@ import java.time.ZoneId
  * aufgelöst) oder zwei ineinander verschachtelte Wurzeln brechen mit [IllegalStateException] ab: Das Lesen
  * im Web (`pubPfad`) liefert nur Dateien unter `MEDIEN_DIR` aus.
  *
- * [istAdmin] entscheidet, wer die eigene Bibliothek im Probebetrieb sehen darf (E18). [ffprobe] nur für Tests.
+ * [istAdmin] entscheidet, wer die eigene Bibliothek sehen darf (E18/E19). [absIds] liefert dem Scanner die
+ * ABS-Items für die ID-Übernahme (E19, nur lesend); null = immer neue IDs. [ffprobe] nur für Tests.
  */
 class NativeDienst(
-    db: BibliothekDb,
+    val db: BibliothekDb,
     private val einst: Einstellungen,
     scope: CoroutineScope,
     istAdmin: suspend (token: String) -> Boolean,
     ffprobe: String = Werkzeuge.ffprobe,
+    absIds: AbsIdQuelle? = null,
 ) {
     private val log = LoggerFactory.getLogger(NativeDienst::class.java)
 
@@ -45,7 +48,7 @@ class NativeDienst(
 
     val cover: CoverAblage = CoverAblage(einst.stateDir, einst.cacheDir)
 
-    val scanner: Scanner = Scanner(db, wurzeln, extraktion, cover)
+    val scanner: Scanner = Scanner(db, wurzeln, extraktion, cover, absIds = absIds)
 
     val bibliothek: NativeBibliothek = NativeBibliothek(db, wurzeln, cover, scanner, istAdmin)
 

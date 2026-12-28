@@ -96,6 +96,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             if (version < 5) migrierenAuf5(st)
             if (version < 6) migrierenAuf6(st)
             if (version < 7) migrierenAuf7(st)
+            if (version < 8) migrierenAuf8(st)
         }
     }
 
@@ -307,6 +308,40 @@ class AnfrageDb(pfad: Path) : Closeable {
                     "tokenize='unicode61 remove_diacritics 2', prefix='2 3')",
             )
             st.execute("PRAGMA user_version = 7")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 8: `fortschritt_lokal`, der Lesestand je ABS-Benutzer für Bücher der eigenen Bibliothek, die
+     * Audiobookshelf nicht kennt (E19). Bücher mit ABS-Gegenstück behalten ihren Fortschritt in ABS.
+     * Folgt Löschen und ID-Umschreibung des Buchs wie die anderen Kindtabellen.
+     */
+    private fun migrierenAuf8(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS fortschritt_lokal (
+                    benutzer TEXT NOT NULL,
+                    buch TEXT NOT NULL REFERENCES buch(id) ON DELETE CASCADE ON UPDATE CASCADE,
+                    anteil REAL NOT NULL,
+                    locator TEXT,
+                    fertig INTEGER NOT NULL DEFAULT 0,
+                    fertig_am INTEGER,
+                    sekunden REAL,
+                    aktualisiert INTEGER NOT NULL,
+                    PRIMARY KEY (benutzer, buch)
+                )
+                """.trimIndent(),
+            )
+            st.execute("CREATE INDEX IF NOT EXISTS fortschritt_lokal_buch ON fortschritt_lokal(buch)")
+            st.execute("PRAGMA user_version = 8")
             verbindung.commit()
         } catch (e: Exception) {
             verbindung.rollback()

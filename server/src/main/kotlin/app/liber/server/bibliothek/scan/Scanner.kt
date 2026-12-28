@@ -1,5 +1,8 @@
 package app.liber.server.bibliothek.scan
 
+import app.liber.server.backend.AbsIdIndex
+import app.liber.server.backend.AbsIdQuelle
+import app.liber.server.backend.absIdIndexLaden
 import app.liber.server.bibliothek.BibliothekDb
 import app.liber.server.bibliothek.Buch
 import app.liber.server.bibliothek.BuchZeile
@@ -96,6 +99,10 @@ private object Feld {
  * Extrahiert wird auf `Dispatchers.IO` mit höchstens [parallel] Büchern gleichzeitig (E7). Meldet ein
  * Leser [LeserAusgelastet], wartet das Buch mit wachsendem Abstand bis höchstens [ausgelastetGrenzeMs]
  * und bleibt sonst für den nächsten Lauf liegen (E10): kein Eintrag, nichts ungültig, nichts fehlend.
+ *
+ * Ein neues Buch übernimmt die ABS-Item-ID aus [absIds], wenn genau ein ABS-Item denselben absoluten
+ * Pfad hat und die ID in `liber.db` noch frei ist (E19); sonst bekommt es eine neue. Wiedererkannte
+ * Bücher behalten immer ihre ID.
  */
 class Scanner(
     private val db: BibliothekDb,
@@ -105,6 +112,7 @@ class Scanner(
     private val uhr: () -> Long = System::currentTimeMillis,
     private val parallel: Int = 4,
     private val ausgelastetGrenzeMs: Long = 60_000,
+    private val absIds: AbsIdQuelle? = null,
 ) {
     init {
         require(parallel >= 1) { "parallel muss mindestens 1 sein" }
@@ -296,10 +304,13 @@ class Scanner(
             }
         }
 
+        // ABS-IDs nur holen, wenn es neue Bücher gibt (E19); ohne ABS ein leerer Index.
+        val neueIds = NeueIds(if (arbeiten.any { it.alt == null }) absIdIndexLaden(absIds) else AbsIdIndex.LEER)
+
         var bericht = ScanBericht()
         for (stapel in arbeiten.chunked(STAPEL)) {
             val ergebnisse = coroutineScope {
-                stapel.map { a -> async(arbeiter) { bearbeiten(a, jetzt, fingerprints) } }.awaitAll()
+                stapel.map { a -> async(arbeiter) { bearbeiten(a, jetzt, fingerprints, neueIds) } }.awaitAll()
             }.filterNotNull()
             stapelweise(ergebnisse.mapNotNull { it.speicherung }, { it.zeile.buch.relPfad }, db::speichernStapel)
             stapelweise(ergebnisse.mapNotNull { it.ort }, { it.relPfad }, db::ortNachfuehrenStapel)
@@ -369,8 +380,34 @@ class Scanner(
         }
     }
 
+    /**
+     * IDs für neue Bücher eines Laufs: die ABS-ID aus [index], wenn eindeutig und weder in `liber.db` noch
+     * schon in diesem Lauf vergeben, sonst eine neue UUID.
+     */
+    private inner class NeueIds(private val index: AbsIdIndex) {
+        private val vergeben = ConcurrentHashMap.newKeySet<String>()
+
+        fun fuer(k: Kandidat): String {
+            val pfade = listOfNotNull(
+                k.wurzel.pfad.resolve(k.relPfad),
+                try {
+                    k.pfad.toRealPath()
+                } catch (e: IOException) {
+                    null
+                },
+            )
+            val abs = index.idFuer(pfade)
+            if (abs != null && db.zeile(abs) == null && vergeben.add(abs)) {
+                log.debug("{} übernimmt die ABS-ID {}", k.relPfad, abs)
+                return abs
+            }
+            if (abs != null) log.info("ABS-ID für {} schon vergeben: neue ID", k.relPfad)
+            return UUID.randomUUID().toString()
+        }
+    }
+
     /** Bearbeitet einen Kandidaten; null, wenn er in diesem Lauf liegen bleibt (ausgelastet, Fehler). */
-    private suspend fun bearbeiten(a: Arbeit, jetzt: Long, fingerprints: Map<Kandidat, String>): Ergebnis? {
+    private suspend fun bearbeiten(a: Arbeit, jetzt: Long, fingerprints: Map<Kandidat, String>, neueIds: NeueIds): Ergebnis? {
         val k = a.k
         val alt = a.alt
         val altDateien = alt?.let { db.dateien(it.buch.id) }.orEmpty()
@@ -408,7 +445,7 @@ class Scanner(
         }
 
         val e = extrahieren(k) ?: return null
-        val id = alt?.buch?.id ?: UUID.randomUUID().toString()
+        val id = alt?.buch?.id ?: neueIds.fuer(k)
         val vonHand = alt?.vonHand.orEmpty()
         val coverInfo = if (Feld.COVER !in vonHand && e.cover != null) {
             try {

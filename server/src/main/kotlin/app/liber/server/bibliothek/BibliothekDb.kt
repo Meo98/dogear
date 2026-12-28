@@ -89,7 +89,7 @@ private const val ROLLE_AUTOR = "autor"
 private const val ROLLE_SPRECHER = "sprecher"
 
 /**
- * Die eigene Bibliothek in `liber.db` (Schema 7). Nutzt Verbindung und Sperre der [AnfrageDb];
+ * Die eigene Bibliothek in `liber.db` (Schema 7, lokaler Fortschritt ab 8). Nutzt Verbindung und Sperre der [AnfrageDb];
  * blockierend, Aufrufer aus Coroutinen gehen über `Dispatchers.IO`.
  */
 class BibliothekDb(private val db: AnfrageDb) {
@@ -437,6 +437,47 @@ class BibliothekDb(private val db: AnfrageDb) {
             vonHand = LiberJson.decodeFromString(textListe, getString("von_hand")).toSet(),
         )
     }
+
+    /** Lokaler Lesestand von [benutzer] (ABS-Benutzer-ID) für [buchId]; null = keiner (E19). */
+    fun lokalerFortschritt(benutzer: String, buchId: String): Lesestand? = synchronized(db) {
+        liste("SELECT * FROM fortschritt_lokal WHERE benutzer = ? AND buch = ?", benutzer, buchId) { it.lesestand() }.firstOrNull()
+    }
+
+    /** Alle lokalen Lesestände von [benutzer], zuletzt geänderte zuerst. */
+    fun lokaleFortschritte(benutzer: String): List<Lesestand> = synchronized(db) {
+        liste("SELECT * FROM fortschritt_lokal WHERE benutzer = ? ORDER BY aktualisiert DESC, buch", benutzer) { it.lesestand() }
+    }
+
+    /** Schreibt den lokalen Lesestand [l] von [benutzer]; das Buch muss in `buch` stehen (Fremdschlüssel). */
+    fun lokalSetzen(benutzer: String, l: Lesestand) = synchronized(db) {
+        verbindung.prepareStatement(
+            "INSERT INTO fortschritt_lokal (benutzer, buch, anteil, locator, fertig, fertig_am, sekunden, aktualisiert) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (benutzer, buch) DO UPDATE SET anteil = excluded.anteil, " +
+                "locator = excluded.locator, fertig = excluded.fertig, fertig_am = excluded.fertig_am, " +
+                "sekunden = excluded.sekunden, aktualisiert = excluded.aktualisiert",
+        ).use { ps ->
+            ps.setString(1, benutzer)
+            ps.setString(2, l.buchId)
+            ps.setDouble(3, l.anteil)
+            if (l.locator == null) ps.setNull(4, Types.VARCHAR) else ps.setString(4, l.locator)
+            ps.setInt(5, if (l.fertig) 1 else 0)
+            ps.langOderNull(6, l.fertigAm)
+            if (l.sekunden == null) ps.setNull(7, Types.REAL) else ps.setDouble(7, l.sekunden)
+            ps.setLong(8, l.aktualisiert)
+            ps.executeUpdate()
+        }
+        Unit
+    }
+
+    private fun ResultSet.lesestand(): Lesestand = Lesestand(
+        buchId = getString("buch"),
+        anteil = getDouble("anteil"),
+        locator = getString("locator"),
+        fertig = getInt("fertig") != 0,
+        fertigAm = langOderNull("fertig_am"),
+        sekunden = getDouble("sekunden").takeUnless { wasNull() },
+        aktualisiert = getLong("aktualisiert"),
+    )
 
     private fun loeschen(tabelle: String, id: String) {
         verbindung.prepareStatement("DELETE FROM $tabelle WHERE buch = ?").use { ps ->

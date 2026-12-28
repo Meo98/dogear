@@ -5,7 +5,11 @@ import app.liber.server.anfrage.Abgleich
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.abs.AbsKonten
 import app.liber.server.backend.Backend
+import app.liber.server.backend.AbsIdQuelle
+import app.liber.server.backend.AbsItemQuelle
 import app.liber.server.backend.BackendArt
+import app.liber.server.backend.NativFortschritte
+import app.liber.server.backend.hybridBauen
 import app.liber.server.backend.Fortschritte
 import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.BibliothekDb
@@ -53,15 +57,29 @@ fun main() {
     val coverVorschau = CoverVorschau(CoverVorschau.httpClient())
     if (einst.verwaltungNurLesen) log.info("VERWALTUNG_NUR_LESEN=1: Verwaltung nur lesend (Prüfmodus)")
     val anfragen = anfragenDbPfad(einst.stateDir)?.let { anfragenOeffnen(it) }
+    // Admin-Token nur aus Datei (nie aus dem Repo); fehlt sie, bleibt es beim ABS-Ordner-Watcher.
+    val adminToken = einst.absAdminTokenDatei?.let { datei ->
+        runCatching { Files.readString(datei).trim().takeIf { it.isNotEmpty() } }
+            .onFailure { log.warn("ABS_ADMIN_TOKEN_FILE nicht lesbar: {}", it.message) }
+            .getOrNull()
+    }
+    // Der Scanner übernimmt die ABS-Item-IDs (E19): nur lesend, mit dem Admin-Token; ohne Token neue IDs.
+    val absIds: AbsIdQuelle? = adminToken?.let { AbsItemQuelle(abs, it) }
+    val istAdmin: suspend (String) -> Boolean = { token -> rechte.von(token).admin }
     // Eigene Bibliothek nur unter `nativ` oder im Schatten (LIBER_SCHATTEN=1), und nur mit liber.db.
-    // Im Probebetrieb sieht sie nur, wer in ABS Admin ist (E18).
-    val nativ = nativOeffnen(einst, anfragen) { token -> rechte.von(token).admin }
+    val nativ = nativOeffnen(einst, anfragen, istAdmin, absIds)
+    if (nativ != null && absIds == null) log.warn("Ohne ABS_ADMIN_TOKEN_FILE keine Übernahme der ABS-IDs: neue Bücher bekommen neue IDs")
     // Bibliothek, Fortschritt und Anmeldung der Routen: die eigene Bibliothek (Vorgabe) oder Audiobookshelf (`abs`).
-    val backend = backendBauen(einst, abs, nativ)
+    // Unter `nativ` als Hybrid (E19): ABS-Admins lesen aus der eigenen Bibliothek, Fortschritt über ABS (lokal
+    // für Bücher ohne ABS-Gegenstück); alle anderen Konten bekommen je Anfrage den ABS-Weg.
+    val backend = hybridBauen(
+        backendBauen(einst, abs, nativ) { dienst -> NativFortschritte(abs, dienst.db) },
+        abs, einst, istAdmin,
+    )
     // Unter `nativ` keine Verwaltung: `/api/verwaltung/…` antwortet 503 (Etappe 1: Verwaltung bleibt ABS).
     val mitVerwaltung = backend.art == BackendArt.ABS
     if (!mitVerwaltung) {
-        log.warn("LIBER_BACKEND=nativ: Probebetrieb (Anmeldung über ABS, kein Fortschritt, keine Verwaltung) – nicht für den Live-Betrieb")
+        log.warn("LIBER_BACKEND=nativ: Hybrid (Anmeldung und Fortschritt über ABS, keine Verwaltung; Nicht-Admins über ABS)")
     }
     nativ?.starten()
     // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
@@ -73,12 +91,6 @@ fun main() {
         cover = cover,
         standardSprache = sprachCode(einst.vorschlagSprache),
     )
-    // Admin-Token nur aus Datei (nie aus dem Repo); fehlt sie, bleibt es beim ABS-Ordner-Watcher.
-    val adminToken = einst.absAdminTokenDatei?.let { datei ->
-        runCatching { Files.readString(datei).trim().takeIf { it.isNotEmpty() } }
-            .onFailure { log.warn("ABS_ADMIN_TOKEN_FILE nicht lesbar: {}", it.message) }
-            .getOrNull()
-    }
     // Der Abgleich läuft im Hintergrund im Namen des Admin-Kontos (Scan nach «fertig»).
     val hintergrund = adminToken?.let { Aufrufer(it, backend.konten::ich) }
     val abgleich = anfragen?.let { Abgleich(it, shelfmark, backend.bibliothek, hintergrund) }
@@ -130,7 +142,12 @@ fun main() {
  * offen ist; sonst null. Unter `nativ` bricht eine unzulässige Wurzel den Start ab, im Schatten wird sie nur
  * geloggt, damit der Betrieb über ABS weiterläuft.
  */
-internal fun nativOeffnen(einst: Einstellungen, anfragen: AnfrageDb?, istAdmin: suspend (String) -> Boolean): NativeDienst? {
+internal fun nativOeffnen(
+    einst: Einstellungen,
+    anfragen: AnfrageDb?,
+    istAdmin: suspend (String) -> Boolean,
+    absIds: AbsIdQuelle? = null,
+): NativeDienst? {
     if (einst.backend != BackendArt.NATIV && !einst.schatten) return null
     val log = LoggerFactory.getLogger("app.liber.server.Main")
     if (anfragen == null) {
@@ -139,7 +156,7 @@ internal fun nativOeffnen(einst: Einstellungen, anfragen: AnfrageDb?, istAdmin: 
     }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     return try {
-        NativeDienst(BibliothekDb(anfragen), einst, scope, istAdmin)
+        NativeDienst(BibliothekDb(anfragen), einst, scope, istAdmin, absIds = absIds)
     } catch (e: IllegalStateException) {
         log.error("Eigene Bibliothek nicht nutzbar: {}", e.message)
         if (einst.backend == BackendArt.NATIV) throw e
@@ -150,7 +167,8 @@ internal fun nativOeffnen(einst: Einstellungen, anfragen: AnfrageDb?, istAdmin: 
 /**
  * Bibliothek, Fortschritt und Anmeldung nach `LIBER_BACKEND`: unter `abs` alles über Audiobookshelf wie bis 0.8.0;
  * unter `nativ` Anmeldung über ABS, Bibliothek aus [nativ] und Fortschritt aus [fortschritte] (Vorgabe: der
- * Platzhalter [NativeDienst.fortschritte] ohne Fortschritt; Task 19b setzt hier den Fortschritt über ABS ein).
+ * Platzhalter [NativeDienst.fortschritte] ohne Fortschritt; `main` setzt [NativFortschritte] ein und macht
+ * daraus mit [hybridBauen] den Hybrid, E19).
  */
 internal fun backendBauen(
     einst: Einstellungen,
