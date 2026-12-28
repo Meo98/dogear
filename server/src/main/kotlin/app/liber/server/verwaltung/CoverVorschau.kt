@@ -17,6 +17,7 @@ import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -32,7 +33,7 @@ internal const val MAX_VORSCHAU_BYTES = 5L * 1024 * 1024
 /** Höchstens so viele Weiterleitungen folgt die Vorschau (jede neu geprüft). */
 private const val MAX_WEITERLEITUNGEN = 3
 
-/** Gesamtzeit je Abruf (Ruling 7). */
+/** Gesamtzeit je Vorschau samt Weiterleitungen (Ruling 7). */
 private const val VORSCHAU_ZEITLIMIT_MS = 10_000L
 
 /** Hosts der ABS-Anbieter, exakt (Ruling 7). */
@@ -79,7 +80,10 @@ internal fun vorschauErlaubt(url: String): Boolean {
 
 /**
  * Adressen, die Liber nie abruft: Loopback, privat, link-local, Multicast, unspezifiziert, CGNAT/Tailnet
- * (100.64.0.0/10), ULA (fc00::/7) und IPv6-Formen mit eingebetteter IPv4 (6to4, NAT64, IPv4-kompatibel).
+ * (100.64.0.0/10), IETF-Protokolle (192.0.0.0/24), TEST-NETs (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24),
+ * Benchmark (198.18.0.0/15), ULA (fc00::/7) und IPv6-Formen mit eingebetteter IPv4: 6to4 (2002::/16), Teredo
+ * (2001::/32), NAT64 (ganz 64:ff9b::/32, also auch 64:ff9b::/96 und lokal 64:ff9b:1::/48), IPv4-gemappt
+ * (::ffff:0:0/96), SIIT (::ffff:0:0:0/96) und IPv4-kompatibel (::/96).
  */
 internal fun nichtOeffentlich(a: InetAddress): Boolean {
     if (a.isLoopbackAddress || a.isAnyLocalAddress || a.isLinkLocalAddress || a.isSiteLocalAddress || a.isMulticastAddress) {
@@ -88,12 +92,18 @@ internal fun nichtOeffentlich(a: InetAddress): Boolean {
     val b = a.address.map { it.toInt() and 0xFF }
     return when (a) {
         is Inet4Address ->
-            b[0] == 0 || b[0] >= 240 || (b[0] == 100 && b[1] in 64..127) || (b[0] == 198 && b[1] in 18..19)
+            b[0] == 0 || b[0] >= 240 || (b[0] == 100 && b[1] in 64..127) || (b[0] == 198 && b[1] in 18..19) ||
+                (b[0] == 192 && b[1] == 0 && (b[2] == 0 || b[2] == 2)) ||
+                (b[0] == 198 && b[1] == 51 && b[2] == 100) ||
+                (b[0] == 203 && b[1] == 0 && b[2] == 113)
         is Inet6Address ->
             (b[0] and 0xFE) == 0xFC ||
                 (b[0] == 0x20 && b[1] == 0x02) ||
+                (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) ||
                 (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B) ||
-                b.subList(0, 12).all { it == 0 }
+                b.subList(0, 12).all { it == 0 } ||
+                (b.subList(0, 10).all { it == 0 } && b[10] == 0xFF && b[11] == 0xFF) ||
+                (b.subList(0, 8).all { it == 0 } && b[8] == 0xFF && b[9] == 0xFF && b[10] == 0 && b[11] == 0)
         else -> true
     }
 }
@@ -112,6 +122,8 @@ class CoverVorschau(
     private val aufloesen: suspend (String) -> List<InetAddress> = { host ->
         withContext(Dispatchers.IO) { InetAddress.getAllByName(host).toList() }
     },
+    /** Gesamtzeit eines Abrufs samt DNS und Weiterleitungen; nur Tests ändern sie. */
+    private val zeitlimitMs: Long = VORSCHAU_ZEITLIMIT_MS,
 ) {
     /** Ausgang eines einzelnen Abrufs. */
     private sealed interface Schritt {
@@ -125,10 +137,16 @@ class CoverVorschau(
      * passt (Host, Adresse, Weiterleitung, Typ, Grösse, Fehler). Fehler in [block] gehen an den Aufrufer.
      */
     suspend fun <T> holen(url: String, block: suspend (ContentType, ByteArray) -> T): T? {
+        // Ein Zeitlimit für alles zusammen (DNS, alle Weiterleitungen, Body); [block] läuft ausserhalb.
+        val bild = withTimeoutOrNull(zeitlimitMs) { bildHolen(url) } ?: return null
+        return block(bild.typ, bild.bytes)
+    }
+
+    private suspend fun bildHolen(url: String): Schritt.Bild? {
         var ziel = url
         for (versuch in 0..MAX_WEITERLEITUNGEN) {
             when (val s = abrufen(ziel)) {
-                is Schritt.Bild -> return block(s.typ, s.bytes)
+                is Schritt.Bild -> return s
                 is Schritt.Weiter -> ziel = s.ziel
                 Schritt.Nichts -> return null
             }
@@ -189,7 +207,8 @@ class CoverVorschau(
     companion object {
         /**
          * Eigener Client der Vorschau: folgt nie selbst Weiterleitungen (sonst liefe ein Ziel an [vorschauErlaubt]
-         * vorbei), 10 s Gesamtzeit. [engine] nur für Tests.
+         * vorbei), 10 s je Anfrage, 5 s Verbindungsaufbau und Funkstille. Die Gesamtzeit über alle Weiterleitungen
+         * begrenzt [holen]. [engine] nur für Tests.
          */
         fun httpClient(engine: HttpClientEngine? = null): HttpClient {
             val konfig: HttpClientConfig<*>.() -> Unit = {
@@ -198,6 +217,8 @@ class CoverVorschau(
                 install(HttpTimeout) {
                     requestTimeoutMillis = VORSCHAU_ZEITLIMIT_MS
                     connectTimeoutMillis = 5_000
+                    // Ein Anbieter, der zwischen zwei Paketen hängt, hält den Abruf höchstens 5 s.
+                    socketTimeoutMillis = 5_000
                 }
             }
             return if (engine == null) HttpClient(CIO, konfig) else HttpClient(engine, konfig)

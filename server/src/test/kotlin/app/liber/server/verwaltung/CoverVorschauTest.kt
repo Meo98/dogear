@@ -25,6 +25,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.ListSerializer
 import java.net.InetAddress
@@ -41,14 +42,16 @@ import kotlin.test.assertTrue
  * Cover-Vorschau der Treffer (Ruling 7): nur feste Anbieter-Hosts, nur https/443, Weiterleitungen von Hand
  * und je neu geprüft, nur Rasterbilder bis 5 MiB. Kein echtes Netz: Anbieter als MockEngine, DNS als Funktion.
  */
+private const val OEFFENTLICH = "151.101.0.1"
+
 class CoverVorschauTest {
 
     /** Kleinstes «JPEG», das die Magic-Bytes-Prüfung besteht. */
     private val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(60) { 7 }
     private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + ByteArray(40) { 3 }
 
-    /** Öffentliche Adresse aus dem Dokumentationsbereich (RFC 5737), nie wirklich angesprochen. */
-    private val oeffentlich: suspend (String) -> List<InetAddress> = { listOf(InetAddress.getByName("192.0.2.10")) }
+    /** Öffentliche Adresse (ein CDN), nie wirklich angesprochen: alle Abrufe gehen an die MockEngine. */
+    private val oeffentlich: suspend (String) -> List<InetAddress> = { listOf(InetAddress.getByName(OEFFENTLICH)) }
 
     private fun bild(bytes: ByteArray = jpeg, typ: String = "image/jpeg"): suspend MockRequestHandleScope.() -> HttpResponseData =
         { respond(bytes, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, typ)) }
@@ -250,7 +253,7 @@ class CoverVorschauTest {
             .forEach { ip ->
                 val abrufe = mutableListOf<String>()
                 // Eine öffentliche und eine private Adresse: schon eine private reicht zum Ablehnen.
-                val dns: suspend (String) -> List<InetAddress> = { listOf(InetAddress.getByName("192.0.2.10"), InetAddress.getByName(ip)) }
+                val dns: suspend (String) -> List<InetAddress> = { listOf(InetAddress.getByName(OEFFENTLICH), InetAddress.getByName(ip)) }
                 assertNull(vorschau(abrufe, dns, mapOf(url to bild())).probe(url), ip)
                 assertEquals(emptyList(), abrufe, ip)
             }
@@ -261,11 +264,53 @@ class CoverVorschauTest {
         // Auch das Ziel einer Weiterleitung wird aufgelöst und geprüft.
         val abrufe2 = mutableListOf<String>()
         val dns2: suspend (String) -> List<InetAddress> = { host ->
-            listOf(InetAddress.getByName(if (host == "archive.org") "127.0.0.1" else "192.0.2.10"))
+            listOf(InetAddress.getByName(if (host == "archive.org") "127.0.0.1" else OEFFENTLICH))
         }
         val v = vorschau(abrufe2, dns2, mapOf(url to weiter("https://archive.org/x.jpg"), "https://archive.org/x.jpg" to bild()))
         assertNull(v.probe(url))
         assertEquals(listOf(url), abrufe2)
+    }
+
+    @Test
+    fun besondereAdressbereicheAbgelehnt() {
+        listOf(
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2", // Teredo 2001::/32
+            "64:ff9b:1::a00:1", // lokales NAT64 64:ff9b:1::/48
+            "::ffff:0:a00:1", // SIIT ::ffff:0:0:0/96
+            "192.0.0.8", // IETF-Protokollzuweisungen 192.0.0.0/24
+            "192.0.2.10", // TEST-NET-1
+            "198.51.100.7", // TEST-NET-2
+            "203.0.113.9", // TEST-NET-3
+            "198.18.0.1", // Benchmark 198.18.0.0/15
+            "198.19.255.1",
+        ).forEach { ip -> assertTrue(nichtOeffentlich(InetAddress.getByName(ip)), ip) }
+        // IPv4-gemappt (::ffff:0:0/96) als echte IPv6-Adresse, auch mit öffentlicher IPv4 dahinter.
+        val gemappt = ByteArray(10) + byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 8, 8, 8, 8)
+        assertTrue(nichtOeffentlich(java.net.Inet6Address.getByAddress(null, gemappt, -1)))
+        // Öffentliche Nachbarn bleiben öffentlich.
+        listOf(OEFFENTLICH, "192.0.3.1", "198.20.0.1", "203.0.114.1", "2001:4860::8888", "2a00:1450::1")
+            .forEach { ip -> assertFalse(nichtOeffentlich(InetAddress.getByName(ip)), ip) }
+    }
+
+    @Test
+    fun gesamtzeitBegrenzt() {
+        val url = "https://archive.org/x.jpg"
+        // Hängende DNS-Auflösung: nach dem Zeitlimit null statt ewig warten.
+        val abrufe = mutableListOf<String>()
+        val langsamesDns: suspend (String) -> List<InetAddress> = { delay(30_000); oeffentlich(it) }
+        val v = CoverVorschau(CoverVorschau.httpClient(MockEngine { respond("", HttpStatusCode.NotFound) }), langsamesDns, zeitlimitMs = 200)
+        val start = System.nanoTime()
+        assertNull(v.probe(url))
+        assertTrue(System.nanoTime() - start < 5_000_000_000L, "Zeitlimit greift nicht")
+        // Hängender Anbieter, über mehrere Weiterleitungen verteilt: die Gesamtzeit zählt, nicht die je Abruf.
+        val engine = MockEngine { req ->
+            abrufe += req.url.toString()
+            delay(150)
+            respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://archive.org/weiter${abrufe.size}.jpg"))
+        }
+        val v2 = CoverVorschau(CoverVorschau.httpClient(engine), oeffentlich, zeitlimitMs = 250)
+        assertNull(v2.probe(url))
+        assertTrue(abrufe.size <= 2, abrufe.toString())
     }
 
     @Test
