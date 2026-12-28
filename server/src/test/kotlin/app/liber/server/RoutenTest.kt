@@ -198,6 +198,47 @@ class RoutenTest {
         }
     }
 
+    /**
+     * M1: Durchgereichte Dateien tragen nur Typen aus der Liste ihrer Route, sonst application/octet-stream;
+     * dazu die Sandbox-CSP und bei Buchdateien (ausser PDF, das PDF.js per fetch lädt) attachment.
+     */
+    @Test
+    fun durchreichenNurErlaubteTypen() {
+        // Pfad -> (Typ von ABS, erwarteter Typ, erwartete Content-Disposition)
+        val faelle = listOf(
+            Triple("/api/buch/li_cbr/datei", "application/epub+zip", "application/epub+zip") to "attachment",
+            Triple("/api/buch/li_cbr/datei", "application/pdf", "application/pdf") to null,
+            Triple("/api/buch/li_cbr/datei", "application/vnd.comicbook-rar", "application/vnd.comicbook-rar") to "attachment",
+            Triple("/api/buch/li_cbr/datei", "application/vnd.comicbook+zip", "application/vnd.comicbook+zip") to "attachment",
+            Triple("/api/buch/li_cbr/datei", "application/octet-stream", "application/octet-stream") to "attachment",
+            Triple("/api/buch/li_cbr/datei", "text/html; charset=utf-8", "application/octet-stream") to "attachment",
+            Triple("/api/buch/li_cbr/datei", "application/javascript", "application/octet-stream") to "attachment",
+            Triple("/api/buch/li_cbr/cover", "image/webp", "image/webp") to null,
+            Triple("/api/buch/li_cbr/cover", "image/svg+xml", "application/octet-stream") to null,
+            Triple("/api/buch/li_cbr/cover", "text/html", "application/octet-stream") to null,
+            Triple("/api/buch/li_hoerbuch/spur/0", "audio/mp4", "audio/mp4") to null,
+            Triple("/api/buch/li_hoerbuch/spur/0", "text/javascript", "application/octet-stream") to null,
+            Triple("/api/buch/li_hoerbuch/spur/0", "image/jpeg", "application/octet-stream") to null,
+        )
+        for ((fall, anhang) in faelle) {
+            val (pfad, absTyp, erwartet) = fall
+            mitAbs({ req ->
+                if (req.url.encodedPath == "/api/items/li_hoerbuch") antwort("item-hoerbuch-expanded.json")
+                else respond(byteArrayOf(1, 2), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, absTyp))
+            }) {
+                val r = client.get(pfad) { bearerAuth("TEST-TOKEN") }
+                assertEquals(HttpStatusCode.OK, r.status, "$pfad $absTyp")
+                assertEquals(erwartet, r.headers[HttpHeaders.ContentType], "$pfad $absTyp")
+                assertEquals(anhang, r.headers[HttpHeaders.ContentDisposition], "$pfad $absTyp")
+                assertTrue(
+                    r.headers.getAll("Content-Security-Policy").orEmpty().any { it.startsWith("sandbox; script-src 'none'") },
+                    "$pfad $absTyp: ${r.headers.getAll("Content-Security-Policy")}",
+                )
+                assertContentEquals(byteArrayOf(1, 2), r.bodyAsBytes())
+            }
+        }
+    }
+
     @Test
     fun coverHatCacheHeader() = mitAbs({
         respond(byteArrayOf(1, 2, 3), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
@@ -415,6 +456,7 @@ class RoutenTest {
             assertEquals(HttpStatusCode.OK, r.status)
             assertEquals("image/jpeg", r.headers[HttpHeaders.ContentType])
             assertEquals("max-age=86400", r.headers[HttpHeaders.CacheControl])
+            assertTrue(r.headers.getAll("Content-Security-Policy").orEmpty().any { it.startsWith("sandbox;") })
             assertContentEquals(byteArrayOf(7, 8), r.bodyAsBytes())
             assertEquals("/api/covers/hardcover_1001?url=aHR0cHM6Ly9leGFtcGxlLnRlc3QvY292ZXIuanBn", gesehen)
         }
