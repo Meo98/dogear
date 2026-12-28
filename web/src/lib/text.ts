@@ -6,5 +6,8 @@
  */
 export function ohneHtml(s: string): string {
   if (!s) return '';
-  return (new DOMParser().parseFromString(s, 'text/html').body.textContent ?? '').trim();
+  const doc = new DOMParser().parseFromString(s, 'text/html');
+  // Quelltext von Skripten und Stilen (und noscript-Ersatz) ist kein Text: samt Inhalt weg.
+  for (const el of doc.body.querySelectorAll('script, style, noscript, template')) el.remove();
+  return (doc.body.textContent ?? '').trim();
 }
