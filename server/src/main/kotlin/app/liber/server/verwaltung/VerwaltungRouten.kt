@@ -1,9 +1,12 @@
 package app.liber.server.verwaltung
 
+import app.liber.server.BuchIdPruefen
 import app.liber.server.Einstellungen
 import app.liber.server.abs.AbsClient
 import app.liber.server.abs.AbsFehler
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.anfrage.GELOESCHT_MELDUNG
+import app.liber.server.nachAbsLoeschung
 import app.liber.server.nichtAngemeldet
 import app.liber.server.token
 import app.liber.server.vorschlag.VorschlagDienst
@@ -17,9 +20,13 @@ import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.hooks.CallFailed
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
+import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.util.AttributeKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** 403-Text, wenn Liber oder ABS eine Verwaltungsaktion verweigert. */
 internal const val KEINE_BERECHTIGUNG = "Keine Berechtigung"
@@ -28,6 +35,20 @@ internal const val NUR_LESEN = "Prüfmodus: nur lesen"
 
 /** Antwort, wenn der Server ohne Verwaltung läuft (nur Tests bzw. alter Aufruf von `liber(…)`). */
 internal const val VERWALTUNG_WEG = "Verwaltung gerade nicht verfügbar"
+
+/** 409, wenn der Grund zum Entfernen bei der frischen Prüfung nicht mehr gilt. */
+internal const val EINTRAG_GEAENDERT = "Eintrag hat sich geändert – Liste neu laden"
+
+/** Warum ein Eintrag entfernt werden darf (`?grund=`); jeder Grund wird vor dem DELETE frisch bei ABS geprüft. */
+private enum class EntfernGrund(val wert: String) {
+    FEHLT("fehlt"),
+    DOPPELT("doppelt"),
+    ;
+
+    companion object {
+        fun aus(wert: String?): EntfernGrund? = entries.firstOrNull { it.wert == wert }
+    }
+}
 
 private val RECHTE_CACHE = AttributeKey<RechteCache>("RechteCache")
 
@@ -66,9 +87,7 @@ internal val VerwaltungKontext = createRouteScopedPlugin("VerwaltungKontext", ::
 
 /**
  * Hängt `/verwaltung/…` an (innerhalb von `route("/api")`). Jede Aktion läuft mit dem Token des Aufrufers.
- * [verwaltung], [anfragenDb] und [vorschlaege] brauchen erst die Routen der folgenden Tasks.
  */
-@Suppress("UNUSED_PARAMETER")
 fun Route.verwaltungRouten(
     abs: AbsClient,
     verwaltung: AbsVerwaltung,
@@ -98,6 +117,33 @@ fun Route.verwaltungRouten(
                     dateinamenTitel = dateinamenTitel(items).map { it.zuEintrag() },
                 ),
             )
+        }
+        // Scan aller Buch-Bibliotheken mit dem Token des Aufrufers (ABS verlangt Admin).
+        post("/scan") {
+            val (token, _) = call.mitRecht { it.admin } ?: return@post
+            abs.scan(token)
+            call.respond(HttpStatusCode.Accepted)
+        }
+        // Entfernt nur den ABS-Eintrag, nie Dateien; der Grund muss bei ABS frisch noch gelten.
+        route("/eintrag/{id}") {
+            install(BuchIdPruefen)
+            delete {
+                val (token, ich) = call.mitRecht { it.loeschen } ?: return@delete
+                val id = call.parameters["id"]!!
+                val grund = EntfernGrund.aus(call.request.queryParameters["grund"])
+                    ?: return@delete call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: grund"))
+                val giltNoch = when (grund) {
+                    EntfernGrund.FEHLT -> verwaltung.item(token, id).let { it.isMissing || it.isInvalid }
+                    EntfernGrund.DOPPELT -> doppelteGruppen(abs.itemsRoh(token)).any { g -> g.any { it.id == id } }
+                }
+                if (!giltNoch) return@delete call.respond(HttpStatusCode.Conflict, Fehler(EINTRAG_GEAENDERT))
+                verwaltung.eintragEntfernen(token, id)
+                nachAbsLoeschung("Eintrag entfernen") {
+                    withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(ich.benutzerId, id, GELOESCHT_MELDUNG) }
+                    vorschlaege?.veraltet(ich.benutzerId)
+                }
+                call.respond(HttpStatusCode.NoContent)
+            }
         }
     }
 }

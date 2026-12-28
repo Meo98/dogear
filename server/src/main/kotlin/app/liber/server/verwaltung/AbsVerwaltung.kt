@@ -2,10 +2,13 @@ package app.liber.server.verwaltung
 
 import app.liber.server.abs.AbsAuthorize
 import app.liber.server.abs.AbsFehler
+import app.liber.server.abs.AbsItem
 import app.liber.server.abs.geprueft
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
 import io.ktor.client.request.post
 import java.util.concurrent.ConcurrentHashMap
 
@@ -45,6 +48,18 @@ class AbsVerwaltung(basisUrl: String, private val http: HttpClient) {
             hochladen = aktiv && u.permissions.upload,
             coverImBuchordner = a.serverSettings.storeCoverWithItem,
         )
+    }
+
+    /** `GET /api/items/{id}?expanded=1`: ein Eintrag frisch aus ABS (mit `isMissing`/`isInvalid`). */
+    suspend fun item(token: String, id: String): AbsItem =
+        http.get("$basis/api/items/$id?expanded=1") { bearerAuth(token) }.geprueft().body()
+
+    /**
+     * `DELETE /api/items/{id}` **ohne** Query-Parameter: ABS entfernt nur den Datenbankeintrag.
+     * Nie `hard=1` – das löschte auch die Dateien (`LibraryItemController.delete`, ABS 2.38.0).
+     */
+    suspend fun eintragEntfernen(token: String, id: String) {
+        http.delete("$basis/api/items/$id") { bearerAuth(token) }.geprueft()
     }
 }
 
