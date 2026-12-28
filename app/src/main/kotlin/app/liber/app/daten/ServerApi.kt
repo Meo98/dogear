@@ -64,7 +64,8 @@ import kotlin.coroutines.cancellation.CancellationException
 sealed class ApiFehler(meldung: String) : Exception(meldung) {
     object AnmeldungAbgelaufen : ApiFehler("Anmeldung abgelaufen")
     object NichtErreichbar : ApiFehler("Server nicht erreichbar")
-    data class Server(val meldung: String) : ApiFehler(meldung)
+    /** `status`: HTTP-Status der Antwort, falls der Fehler von einer kam (z. B. 403, 409); null bei eigenen Fehlern. */
+    data class Server(val meldung: String, val status: Int? = null) : ApiFehler(meldung)
 
     /** 409 beim Anfordern: das Buch liegt schon in der Bibliothek. */
     data class SchonVorhanden(val buchId: String) : ApiFehler("Schon in deiner Bibliothek")
@@ -430,8 +431,8 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
         val vorhandenId = fehler?.buchId
         if (antwort.status == HttpStatusCode.Conflict && vorhandenId != null) throw ApiFehler.SchonVorhanden(vorhandenId)
         // 403 ohne eigene Meldung (z. B. vom Proxy): ABS hat das Recht nicht (mehr).
-        if (antwort.status == HttpStatusCode.Forbidden && fehler == null) throw ApiFehler.Server(KEINE_BERECHTIGUNG)
-        throw ApiFehler.Server(fehler?.meldung ?: "Fehler ${antwort.status.value}")
+        if (antwort.status == HttpStatusCode.Forbidden && fehler == null) throw ApiFehler.Server(KEINE_BERECHTIGUNG, 403)
+        throw ApiFehler.Server(fehler?.meldung ?: "Fehler ${antwort.status.value}", antwort.status.value)
     }
 
     private suspend fun meldung(antwort: HttpResponse): String? = fehler(antwort)?.meldung

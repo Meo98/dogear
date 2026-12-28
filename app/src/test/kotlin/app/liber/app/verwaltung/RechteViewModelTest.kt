@@ -1,5 +1,6 @@
 package app.liber.app.verwaltung
 
+import app.liber.app.beendenUndMainZuruecksetzen
 import app.liber.app.testApi
 import app.liber.shared.VerwaltungsRechte
 import io.ktor.client.engine.mock.respond
@@ -11,7 +12,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlin.test.AfterTest
@@ -23,18 +23,32 @@ import kotlin.test.assertEquals
 class RechteViewModelTest {
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
 
+    private val viewModels = mutableListOf<RechteViewModel>()
+
     @BeforeTest fun start() = Dispatchers.setMain(UnconfinedTestDispatcher())
-    @AfterTest fun ende() = Dispatchers.resetMain()
+    @AfterTest fun ende() = beendenUndMainZuruecksetzen(viewModels)
 
     @Test
     fun `fehlerHeisstKeine`() = runBlocking {
-        var aufrufe = 0
-        val api = testApi { aufrufe++; respond("""{"meldung":"ABS antwortet nicht"}""", HttpStatusCode.BadGateway, json) }
-        val vm = RechteViewModel(api)
+        // Erst echte Rechte, dann ein Fehler: das Ergebnis muss KEINE sein, nicht der alte Stand.
+        var kaputt = false
+        val api = testApi {
+            if (kaputt) {
+                respond("""{"meldung":"ABS antwortet nicht"}""", HttpStatusCode.BadGateway, json)
+            } else {
+                respond(
+                    """{"admin":true,"aendern":true,"loeschen":true,"hochladen":true,"coverImBuchordner":false,"absWebUrl":null}""",
+                    HttpStatusCode.OK, json,
+                )
+            }
+        }
+        val vm = RechteViewModel(api).also { viewModels += it }
+        // Der MockEngine-Aufruf läuft auf einem IO-Thread; darum auf den Zustand warten statt advanceUntilIdle.
+        withTimeout(5000) { vm.rechte.first { it.admin } }
 
-        withTimeout(5000) { while (aufrufe == 0) kotlinx.coroutines.delay(10) }
-        kotlinx.coroutines.delay(50)
-        assertEquals(VerwaltungsRechte.KEINE, vm.rechte.value)
+        kaputt = true
+        vm.laden()
+        assertEquals(VerwaltungsRechte.KEINE, withTimeout(5000) { vm.rechte.first { it == VerwaltungsRechte.KEINE } })
     }
 
     @Test
@@ -48,7 +62,7 @@ class RechteViewModelTest {
                 HttpStatusCode.OK, json,
             )
         }
-        val vm = RechteViewModel(api)
+        val vm = RechteViewModel(api).also { viewModels += it }
         val erwartet = VerwaltungsRechte(true, true, false, true, false, "https://abs.test")
         assertEquals(erwartet, withTimeout(5000) { vm.rechte.first { it != VerwaltungsRechte.KEINE } })
 

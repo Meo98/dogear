@@ -76,6 +76,9 @@ import app.liber.app.anfragen.AnfragenViewModel
 import app.liber.app.verlauf.VerlaufScreen
 import app.liber.app.verlauf.VerlaufViewModel
 import app.liber.app.verwaltung.RechteViewModel
+import app.liber.app.verwaltung.VerwaltungScreen
+import app.liber.app.verwaltung.VerwaltungViewModel
+import app.liber.app.verwaltung.irgendeinRecht
 import app.liber.app.suche.SucheScreen
 import app.liber.app.suche.SucheViewModel
 import app.liber.app.start.GenresScreen
@@ -147,10 +150,12 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     val comicQuelle = remember(api) { ComicQuelle(api, app.downloads) }
     val leseEinstellungen = remember { LeseEinstellungenSpeicher(kontext) }
     val startVm: StartViewModel = viewModel(key = sitzungsSchluessel("start", sitzungId), factory = StartViewModel.Fabrik(api, app.downloads))
-    // Verwaltungsrechte pro Sitzung; lädt sich beim Anlegen selbst (die Oberfläche dazu folgt).
-    viewModel<RechteViewModel>(key = sitzungsSchluessel("rechte", sitzungId), factory = RechteViewModel.Fabrik(api))
+    // Verwaltungsrechte pro Sitzung; lädt sich beim Anlegen selbst. Die Verwaltung holt dasselbe VM über diesen Schlüssel.
+    val rechteVm: RechteViewModel = viewModel(key = sitzungsSchluessel("rechte", sitzungId), factory = RechteViewModel.Fabrik(api))
+    val rechte by rechteVm.rechte.collectAsStateWithLifecycle()
     var playerOffen by rememberSaveable { mutableStateOf(false) }
     var downloadsOffen by rememberSaveable { mutableStateOf(false) }
+    var verwaltungOffen by rememberSaveable { mutableStateOf(false) }
     // Offener Vorschlags-Fund (vom Start) als JSON, damit rememberSaveable ihn speichern kann.
     var fundJson by rememberSaveable { mutableStateOf<String?>(null) }
     var genresOffen by rememberSaveable { mutableStateOf(false) }
@@ -265,6 +270,19 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
         }
         return
     }
+    if (verwaltungOffen) {
+        // Vollbild wie Downloads; ein Tipp öffnet das Detail, Zurück dort führt hierher zurück.
+        BackHandler { verwaltungOffen = false }
+        // Beim Öffnen die Rechte frisch holen (wie im Web); ABS kann sie inzwischen geändert haben.
+        LaunchedEffect(Unit) { rechteVm.laden() }
+        EigeneViewModels {
+            val vvm: VerwaltungViewModel = viewModel(factory = VerwaltungViewModel.Fabrik(api))
+            // Ein 403 heisst: ABS hat ein Recht entzogen; neu geladene Rechte blenden die Knöpfe aus.
+            LaunchedEffect(vvm) { vvm.rechteVeraltet.collect { rechteVm.laden() } }
+            VerwaltungScreen(vvm, rechte, api, onZurueck = { verwaltungOffen = false }, onBuch = { detailId = it })
+        }
+        return
+    }
     val bibVm: BibliothekViewModel = viewModel(key = sitzungsSchluessel("bibliothek", sitzungId), factory = BibliothekViewModel.Fabrik(api))
     val sucheVm: SucheViewModel = viewModel(key = sitzungsSchluessel("suche", sitzungId), factory = SucheViewModel.Fabrik(api))
     val verlaufVm: VerlaufViewModel = viewModel(key = sitzungsSchluessel("verlauf", sitzungId), factory = VerlaufViewModel.Fabrik(api))
@@ -320,15 +338,30 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
                     }
                 }
                 // Das Konto-Menü (Abmelden usw.) bleibt oben rechts darüber.
-                KontoMenue(sitzung, onDownloads = { downloadsOffen = true }, onGenres = { genresOffen = true }, modifier = Modifier.align(Alignment.TopEnd))
+                KontoMenue(
+                    sitzung,
+                    onDownloads = { downloadsOffen = true },
+                    onGenres = { genresOffen = true },
+                    onVerwaltung = if (rechte.irgendeinRecht()) ({ verwaltungOffen = true }) else null,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
             }
         }
     }
 }
 
-/** Menü oben rechts: Downloads, Lieblingsgenres und Abmelden (auch zum Wechseln des Servers). Die Anmeldung belegt die bisherige Adresse vor. */
+/**
+ * Menü oben rechts: Downloads, Lieblingsgenres, Verwaltung (nur mit einem Recht, sonst [onVerwaltung] null) und
+ * Abmelden (auch zum Wechseln des Servers). Die Anmeldung belegt die bisherige Adresse vor.
+ */
 @Composable
-private fun KontoMenue(sitzung: Sitzung, onDownloads: () -> Unit, onGenres: () -> Unit, modifier: Modifier = Modifier) {
+private fun KontoMenue(
+    sitzung: Sitzung,
+    onDownloads: () -> Unit,
+    onGenres: () -> Unit,
+    onVerwaltung: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
     var offen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Box(modifier) {
@@ -350,6 +383,15 @@ private fun KontoMenue(sitzung: Sitzung, onDownloads: () -> Unit, onGenres: () -
                     onGenres()
                 },
             )
+            if (onVerwaltung != null) {
+                DropdownMenuItem(
+                    text = { Text("Verwaltung") },
+                    onClick = {
+                        offen = false
+                        onVerwaltung()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Abmelden") },
                 onClick = {

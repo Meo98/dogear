@@ -487,10 +487,10 @@ class ServerApiTest {
         }
         val api = ServerApi(neuerHttpClient(engine), s)
 
-        assertEquals(ApiFehler.Server("Keine Berechtigung"), assertFailsWith<ApiFehler.Server> { api.scan() })
+        assertEquals(ApiFehler.Server("Keine Berechtigung", 403), assertFailsWith<ApiFehler.Server> { api.scan() })
         mitBody = false
         assertEquals(
-            ApiFehler.Server("Keine Berechtigung"),
+            ApiFehler.Server("Keine Berechtigung", 403),
             assertFailsWith<ApiFehler.Server> { api.eintragEntfernen("li_1", EntfernGrund.DOPPELT) },
         )
         // 403 meldet nicht ab
