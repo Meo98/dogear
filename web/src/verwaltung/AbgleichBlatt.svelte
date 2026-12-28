@@ -86,6 +86,11 @@
     {#if abgleich.fehler}
       <p class="fehler" role="alert">{abgleich.fehler}</p>
     {/if}
+    {#if abgleich.veraltet}
+      <button type="button" class="knopf text" disabled={abgleich.laedtStand} onclick={() => void abgleich.neuLaden()}
+        >Neu laden</button
+      >
+    {/if}
 
     {#if ergebnis?.art === 'laedt'}
       <Laden />
@@ -140,7 +145,7 @@
                 <button
                   type="button"
                   class="knopf"
-                  disabled={gewaehlt(t).length === 0 || abgleich.uebernimmt}
+                  disabled={gewaehlt(t).length === 0 || abgleich.uebernimmt || abgleich.laedtStand}
                   onclick={() => void abgleich.uebernehmen(t.trefferId, gewaehlt(t))}>Übernehmen</button
                 >
               </div>

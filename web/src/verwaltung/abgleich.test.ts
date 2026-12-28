@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { abgleich, TREFFER_ABGELAUFEN } from './abgleich.svelte';
+import { abgleich, abgleichStarten, TREFFER_ABGELAUFEN } from './abgleich.svelte';
+import { gehe } from '../lib/router';
 import type { BuchKurz, Treffer } from '../lib/api/modelle';
 
 // Nur gegen den fetch-Mock: nie ein echter Abgleich gegen ABS.
@@ -151,6 +152,92 @@ describe('abgleich', () => {
     expect(suchen()).toHaveLength(1);
     // 409 kann «Cover im Buchordner» heissen: die Rechte werden frisch geholt.
     expect(aufrufe.some((a) => a.pfad === '/api/verwaltung/rechte')).toBe(true);
+  });
+
+  it('konfliktNeuLadenHoltFrischenStand', async () => {
+    const onFertig = vi.fn();
+    abgleich.oeffnen(buch(), 1700, onFertig);
+    await fertig();
+    antwort = () => json(409, { meldung: 'Inzwischen geändert – bitte neu laden' });
+    await abgleich.uebernehmen('t1', ['TITEL']);
+    expect(abgleich.veraltet).toBe(true);
+    // «Neu laden»: frischen Stand holen, Treffer bleiben, Meldung weg.
+    antwort = (a) =>
+      a.pfad === '/api/verwaltung/buch/li_1/metadaten'
+        ? json(200, { buchId: 'li_1', titel: 'x', autoren: [], reihe: null, reihenNummer: null, beschreibung: null, stand: 1900 })
+        : json(200, {});
+    await abgleich.neuLaden();
+    expect(aufrufe.filter((a) => a.pfad === '/api/verwaltung/buch/li_1/metadaten')).toHaveLength(1);
+    expect(abgleich.veraltet).toBe(false);
+    expect(abgleich.fehler).toBeNull();
+    expect(abgleich.ergebnis).toEqual({ art: 'fertig', treffer: [treffer] });
+    // Erneut übernehmen: mit dem neuen Stand.
+    await abgleich.uebernehmen('t1', ['TITEL']);
+    const post = aufrufe.filter((a) => a.methode === 'POST');
+    expect(post).toHaveLength(2);
+    expect(JSON.parse(post[1].body!).stand).toBe(1900);
+    expect(onFertig).toHaveBeenCalledWith(['TITEL']);
+  });
+
+  it('neuLadenFehlerBleibtVeraltet', async () => {
+    abgleich.oeffnen(buch(), 1700);
+    await fertig();
+    antwort = () => json(409, { meldung: 'Inzwischen geändert – bitte neu laden' });
+    await abgleich.uebernehmen('t1', ['TITEL']);
+    antwort = () => Promise.reject(new TypeError('Failed to fetch'));
+    await abgleich.neuLaden();
+    expect(abgleich.veraltet).toBe(true);
+    expect(abgleich.fehler).toBe('Server nicht erreichbar');
+  });
+
+  it('neuLadenNachSchliessenZaehltNicht', async () => {
+    abgleich.oeffnen(buch(), 1700);
+    await fertig();
+    antwort = () => json(409, { meldung: 'Inzwischen geändert – bitte neu laden' });
+    await abgleich.uebernehmen('t1', ['TITEL']);
+    let loesen!: (r: Response) => void;
+    antwort = () => new Promise<Response>((r) => (loesen = r));
+    const lauf = abgleich.neuLaden();
+    abgleich.schliessen();
+    loesen(json(200, { buchId: 'li_1', titel: 'x', autoren: [], reihe: null, reihenNummer: null, beschreibung: null, stand: 1900 }));
+    await lauf;
+    expect(abgleich.buch).toBeNull();
+    expect(abgleich.veraltet).toBe(false);
+  });
+
+  it('startenDoppelklickNurEinmal', async () => {
+    gehe({ seite: 'verwaltung' }, undefined, true);
+    let loesen!: (r: Response) => void;
+    antwort = (a) =>
+      a.pfad === '/api/verwaltung/buch/li_1/metadaten' ? new Promise<Response>((r) => (loesen = r)) : json(200, [treffer]);
+    const erster = abgleichStarten(buch());
+    const zweiter = abgleichStarten(buch());
+    loesen(json(200, { buchId: 'li_1', titel: 'x', autoren: [], reihe: null, reihenNummer: null, beschreibung: null, stand: 1700 }));
+    await Promise.all([erster, zweiter]);
+    expect(aufrufe.filter((a) => a.pfad === '/api/verwaltung/buch/li_1/metadaten')).toHaveLength(1);
+    expect(abgleich.buch?.id).toBe('li_1');
+    // Nach dem Start ist die Sperre wieder offen.
+    abgleich.schliessen();
+    antwort = (a) =>
+      a.pfad === '/api/verwaltung/buch/li_1/metadaten'
+        ? json(200, { buchId: 'li_1', titel: 'x', autoren: [], reihe: null, reihenNummer: null, beschreibung: null, stand: 1701 })
+        : json(200, [treffer]);
+    await abgleichStarten(buch());
+    expect(abgleich.buch?.id).toBe('li_1');
+  });
+
+  it('startenNachNavigationOeffnetNicht', async () => {
+    gehe({ seite: 'buch', id: 'li_1' }, undefined, true);
+    let loesen!: (r: Response) => void;
+    antwort = (a) =>
+      a.pfad === '/api/verwaltung/buch/li_1/metadaten' ? new Promise<Response>((r) => (loesen = r)) : json(200, [treffer]);
+    const lauf = abgleichStarten(buch());
+    // Seite verlassen, bevor der Stand da ist: kein Blatt über der neuen Seite.
+    gehe({ seite: 'verwaltung' });
+    loesen(json(200, { buchId: 'li_1', titel: 'x', autoren: [], reihe: null, reihenNummer: null, beschreibung: null, stand: 1700 }));
+    await lauf;
+    expect(abgleich.buch).toBeNull();
+    expect(suchen()).toHaveLength(0);
   });
 
   it('ohneFelderKeinAufruf', async () => {

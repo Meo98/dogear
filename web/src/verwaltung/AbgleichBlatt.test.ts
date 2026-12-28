@@ -51,6 +51,7 @@ type Aufruf = { pfad: string; methode: string; body?: string };
 let aufrufe: Aufruf[];
 let suche: () => Response;
 let uebernehmen: () => Response;
+let metadaten: () => Response;
 
 beforeEach(() => {
   abgleich.schliessen();
@@ -58,6 +59,7 @@ beforeEach(() => {
   aufrufe = [];
   suche = () => json(200, [treffer()]);
   uebernehmen = () => json(200, {});
+  metadaten = () => json(200, { buchId: 'li_1', titel: 'x', autoren: [], reihe: null, reihenNummer: null, beschreibung: null, stand: 1900 });
   vi.stubGlobal(
     'fetch',
     vi.fn(async (pfad: string, init: RequestInit = {}) => {
@@ -65,6 +67,7 @@ beforeEach(() => {
       aufrufe.push({ pfad, methode, body: init.body as string | undefined });
       if (methode === 'GET' && pfad.startsWith('/api/verwaltung/buch/li_1/treffer?')) return suche();
       if (methode === 'POST' && pfad === '/api/verwaltung/buch/li_1/abgleich') return uebernehmen();
+      if (methode === 'GET' && pfad === '/api/verwaltung/buch/li_1/metadaten') return metadaten();
       return json(404, { meldung: 'unbekannt' });
     }),
   );
@@ -215,6 +218,22 @@ describe('AbgleichBlatt', () => {
       cleanup();
       abgleich.schliessen();
     }
+  });
+
+  it('konfliktNeuLadenUndErneutUebernehmen', async () => {
+    uebernehmen = () => json(409, { meldung: 'Inzwischen geändert – bitte neu laden' });
+    const zeile = await zeigen();
+    expect(screen.queryByRole('button', { name: 'Neu laden' })).toBeNull();
+    await fireEvent.click(within(zeile).getByRole('button', { name: 'Übernehmen' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Inzwischen geändert – bitte neu laden');
+    uebernehmen = () => json(200, {});
+    await fireEvent.click(screen.getByRole('button', { name: 'Neu laden' }));
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Neu laden' })).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+    // Treffer stehen noch: erneut übernehmen, jetzt mit dem frischen Stand.
+    await fireEvent.click(within(screen.getByText('Der Process').closest('li') as HTMLElement).getByRole('button', { name: 'Übernehmen' }));
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    expect(JSON.parse(posts()[1].body!).stand).toBe(1900);
   });
 
   it('abgelaufenZeigtMeldungUndSuchtNeu', async () => {

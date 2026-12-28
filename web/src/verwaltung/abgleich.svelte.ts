@@ -5,6 +5,7 @@ import { api } from '../lib/api/api';
 import { ApiFehler } from '../lib/api/fehler';
 import type { BuchKurz, Treffer, TrefferFeld } from '../lib/api/modelle';
 import { meldung } from '../lib/ui/Meldung.svelte';
+import { pfadVon, route } from '../lib/router';
 import { aktionsFehler, rechteLaden } from './rechte.svelte';
 
 export const TREFFER_ABGELAUFEN = 'Treffer abgelaufen – bitte neu suchen';
@@ -26,6 +27,10 @@ class Abgleich {
   /** Meldung zum Übernehmen (409, 422, 502, abgelaufen …); bleibt stehen, bis neu gesucht oder übernommen wird. */
   fehler = $state<string | null>(null);
   uebernimmt = $state(false);
+  /** 409 beim Übernehmen: der `stand` ist überholt; «Neu laden» holt ihn frisch, dann erneut übernehmen. */
+  veraltet = $state(false);
+  /** «Neu laden» läuft. */
+  laedtStand = $state(false);
 
   /** ABS-`updatedAt` beim Öffnen, gegen gleichzeitiges Ändern. */
   private stand = 0;
@@ -46,6 +51,8 @@ class Abgleich {
     this.anbieter = buch.format === 'HOERBUCH' ? 'audible.de' : 'google';
     this.fehler = null;
     this.uebernimmt = false;
+    this.veraltet = false;
+    this.laedtStand = false;
     void this.suchen();
   }
 
@@ -86,7 +93,7 @@ class Abgleich {
   /** Übernimmt die gewählten Felder des Treffers; ohne Felder geschieht nichts. */
   async uebernehmen(trefferId: string, felder: TrefferFeld[]): Promise<void> {
     const b = this.buch;
-    if (!b || this.uebernimmt || felder.length === 0) return;
+    if (!b || this.uebernimmt || this.laedtStand || felder.length === 0) return;
     const nr = this.lauf;
     this.uebernimmt = true;
     this.fehler = null;
@@ -101,8 +108,12 @@ class Abgleich {
         this.fehler = TREFFER_ABGELAUFEN;
         return;
       }
-      // 409 kann «Cover liegen in ABS im Buchordner» heissen: frische Rechte blenden das Cover-Häkchen aus.
-      if (e instanceof ApiFehler && e.status === 409) void rechteLaden();
+      // 409 heisst «inzwischen geändert» oder «Cover liegen in ABS im Buchordner»: frische Rechte blenden
+      // das Cover-Häkchen aus, «Neu laden» holt den aktuellen Stand.
+      if (e instanceof ApiFehler && e.status === 409) {
+        void rechteLaden();
+        this.veraltet = true;
+      }
       this.fehler = aktionsFehler(e, 'Übernehmen fehlgeschlagen');
       return;
     }
@@ -111,6 +122,26 @@ class Abgleich {
     this.schliessen();
     meldung(UEBERNOMMEN);
     fertig?.(felder);
+  }
+
+  /** Nach einem 409: den aktuellen `stand` holen; Suche und Treffer bleiben, danach erneut übernehmen. */
+  async neuLaden(): Promise<void> {
+    const b = this.buch;
+    if (!b || this.laedtStand || this.uebernimmt) return;
+    const nr = this.lauf;
+    this.laedtStand = true;
+    try {
+      const m = await api.metadaten(b.id);
+      if (nr !== this.lauf) return;
+      this.stand = m.stand;
+      this.veraltet = false;
+      this.fehler = null;
+    } catch (e) {
+      if (nr !== this.lauf) return;
+      this.fehler = aktionsFehler(e, 'Laden fehlgeschlagen');
+    } finally {
+      if (nr === this.lauf) this.laedtStand = false;
+    }
   }
 
   /** Schliesst das Blatt und bricht eine laufende Suche ab. */
@@ -123,22 +154,34 @@ class Abgleich {
     this.ergebnis = null;
     this.fehler = null;
     this.uebernimmt = false;
+    this.veraltet = false;
+    this.laedtStand = false;
   }
 }
 
 export const abgleich = new Abgleich();
 
+/** Ein Start holt gerade den Stand: weitere Klicks (Doppelklick) tun nichts. */
+let startet = false;
+
 /**
  * Für Detail und Verwaltung: holt den aktuellen `stand` des Buchs und öffnet dann das Blatt.
- * Ein Fehler (403, Netz) erscheint als Meldung, das Blatt bleibt zu.
+ * Ein Fehler (403, Netz) erscheint als Meldung, das Blatt bleibt zu. Wurde die Seite während des
+ * Ladens verlassen, öffnet sich nichts (und es kommt keine Meldung über einer fremden Seite).
  */
 export async function abgleichStarten(buch: BuchKurz, onFertig?: Fertig): Promise<void> {
+  if (startet) return;
+  startet = true;
+  const seite = pfadVon(route.ziel);
   let stand: number;
   try {
     stand = (await api.metadaten(buch.id)).stand;
   } catch (e) {
-    meldung(aktionsFehler(e, 'Laden fehlgeschlagen'));
+    if (pfadVon(route.ziel) === seite) meldung(aktionsFehler(e, 'Laden fehlgeschlagen'));
     return;
+  } finally {
+    startet = false;
   }
+  if (pfadVon(route.ziel) !== seite) return;
   abgleich.oeffnen(buch, stand, onFertig);
 }
