@@ -437,7 +437,6 @@ fun Application.dogear(
     }
 }
 
-/** Löscht das Buch in ABS (hart, mit Dateien); false = ABS verweigert es diesem Konto (403). */
 private val log = LoggerFactory.getLogger("app.dogear.server.Routen")
 
 /**
@@ -454,6 +453,7 @@ private suspend fun nachAbsLoeschung(was: String, block: suspend () -> Unit) {
     }
 }
 
+/** Löscht das Buch in ABS (hart, mit Dateien); false = ABS verweigert es diesem Konto (403). */
 private suspend fun inAbsGeloescht(abs: AbsClient, token: String, id: String): Boolean =
     try {
         abs.loeschen(token, id)
