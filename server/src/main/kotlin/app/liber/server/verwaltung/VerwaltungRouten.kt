@@ -11,7 +11,11 @@ import app.liber.server.nichtAngemeldet
 import app.liber.server.token
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.shared.Fehler
+import app.liber.shared.METADATEN_ANBIETER
 import app.liber.shared.MetadatenAendern
+import app.liber.shared.Treffer
+import app.liber.shared.TrefferFeld
+import app.liber.shared.TrefferUebernehmen
 import app.liber.shared.VerwaltungUebersicht
 import app.liber.shared.VerwaltungsRechte
 import io.ktor.http.HttpMethod
@@ -61,6 +65,15 @@ internal const val LAENGE_FEHLT = "Content-Length fehlt"
 
 /** 409, wenn ABS Cover in den Buchordner schreibt (`storeCoverWithItem`, Ruling 9). */
 internal const val COVER_IM_BUCHORDNER = "Cover liegen in ABS im Buchordner – bitte in Audiobookshelf ändern"
+
+/** 404, wenn ein Treffer fehlt, abgelaufen ist oder einem anderen Konto bzw. Buch gehört. */
+internal const val TREFFER_ABGELAUFEN = "Treffer abgelaufen – bitte neu suchen"
+
+/** Höchstens so viele Treffer je Suche gehen an den Client (und ins Register). */
+private const val MAX_TREFFER = 20
+
+/** Höchstlänge von Titel und Autor einer Treffersuche. */
+private const val MAX_SUCHTEXT = 300
 
 /** Warum ein Eintrag entfernt werden darf (`?grund=`); jeder Grund wird vor dem DELETE frisch bei ABS geprüft. */
 private enum class EntfernGrund(val wert: String) {
@@ -118,6 +131,7 @@ fun Route.verwaltungRouten(
     einst: Einstellungen,
     anfragenDb: AnfrageDb?,
     vorschlaege: VorschlagDienst?,
+    treffer: TrefferRegister,
 ) {
     route("/verwaltung") {
         install(VerwaltungKontext) {
@@ -195,6 +209,57 @@ fun Route.verwaltungRouten(
                 call.respond(verwaltung.item(token, id).zuMetadatenStand())
             }
         }
+        // Treffer suchen (lesend, auch im Prüfmodus): ABS fragt den Anbieter, Liber merkt sich die vollen
+        // Treffer und gibt nur IDs und Text nach aussen, nie eine URL (Ruling 7).
+        route("/buch/{id}/treffer") {
+            install(BuchIdPruefen)
+            get {
+                val (token, ich) = call.mitRecht { it.aendern } ?: return@get
+                val id = call.parameters["id"]!!
+                val q = call.request.queryParameters
+                val anbieter = q["anbieter"]?.takeIf { it in METADATEN_ANBIETER }
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: anbieter"))
+                val titel = q["titel"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_SUCHTEXT }
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: titel"))
+                val autor = q["autor"].orEmpty().trim().takeIf { it.length <= MAX_SUCHTEXT }
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: autor"))
+                // V2: das Buch zuerst mit dem Token des Aufrufers holen (Bibliotheks-/Tag-Grenzen von ABS).
+                verwaltung.item(token, id)
+                val liste = verwaltung.suchen(token, anbieter, titel, autor)
+                    .filter { !it.title.isNullOrBlank() }
+                    .take(MAX_TREFFER)
+                    .map { t -> t.zuTreffer(treffer.ablegen(ich.benutzerId, id, t), anbieter) }
+                call.respond(liste)
+            }
+        }
+        // Gewählte Felder eines gespeicherten Treffers übernehmen; der PATCH entsteht allein aus dem Treffer.
+        route("/buch/{id}/abgleich") {
+            install(BuchIdPruefen)
+            // Prüfmodus (503) greift schon in VerwaltungKontext, vor dem Recht.
+            post {
+                val (token, ich) = call.mitRecht { it.aendern } ?: return@post
+                val id = call.parameters["id"]!!
+                // Ein `url` im Body kennt TrefferUebernehmen nicht und wird ignoriert.
+                val wahl = try {
+                    call.receive<TrefferUebernehmen>()
+                } catch (_: BadRequestException) {
+                    return@post call.respond(HttpStatusCode.BadRequest, Fehler(UNGUELTIGE_ANFRAGE))
+                }
+                val felder = wahl.felder.toSet()
+                if (felder.isEmpty()) return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: felder"))
+                val t = treffer.holen(ich.benutzerId, id, wahl.trefferId)
+                    ?: return@post call.respond(HttpStatusCode.NotFound, Fehler(TREFFER_ABGELAUFEN))
+                if (TrefferFeld.COVER in felder) {
+                    if (!ich.hochladen) return@post call.respond(HttpStatusCode.Forbidden, Fehler(KEINE_BERECHTIGUNG))
+                    if (ich.coverImBuchordner) return@post call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
+                }
+                val alt = verwaltung.item(token, id)
+                if (wahl.stand != alt.updatedAt) return@post call.respond(HttpStatusCode.Conflict, Fehler(INZWISCHEN_GEAENDERT))
+                val patch = trefferPatch(alt, t, felder) ?: return@post call.respond(alt.zuMetadatenStand())
+                verwaltung.mediaSetzen(token, id, patch)
+                call.respond(verwaltung.item(token, id).zuMetadatenStand())
+            }
+        }
         // Roher Bildbody (kein Multipart vom Client): Grösse vor und beim Lesen begrenzt, Typ nach Magic Bytes.
         route("/buch/{id}/cover") {
             install(BuchIdPruefen)
@@ -216,6 +281,23 @@ fun Route.verwaltungRouten(
             }
         }
     }
+}
+
+/** Ein ABS-Treffer für den Client: Text als Klartext, statt der Cover-URL nur `hatCover`. */
+private fun AbsTreffer.zuTreffer(trefferId: String, anbieter: String): Treffer {
+    val reihe = reiheVon()
+    return Treffer(
+        trefferId = trefferId,
+        anbieter = anbieter,
+        titel = title.orEmpty(),
+        untertitel = subtitle,
+        autoren = author,
+        jahr = publishedYear,
+        reihe = reihe?.first,
+        reihenNummer = reihe?.second,
+        beschreibung = description?.let(::htmlZuText)?.takeIf { it.isNotEmpty() },
+        hatCover = cover != null,
+    )
 }
 
 /**

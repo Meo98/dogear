@@ -4,6 +4,7 @@ import app.liber.server.abs.AbsAuthorize
 import app.liber.server.abs.AbsFehler
 import app.liber.server.abs.AbsItem
 import app.liber.server.abs.geprueft
+import app.liber.shared.LiberJson
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.bearerAuth
@@ -18,7 +19,14 @@ import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLParameter
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -34,6 +42,32 @@ data class AbsRechte(
     val hochladen: Boolean,
     val coverImBuchordner: Boolean,
 )
+
+/**
+ * Ein Treffer aus `GET /api/search/books` (ABS 2.38.0, `BookFinder.search`, Felder der Anbieter wie
+ * `GoogleBooks.cleanResult`/`Audible.cleanResult`). Nur die Felder, die Liber zeigt oder übernimmt.
+ * `series` hat nur Audible (`[{series, sequence}]`), darum roh; lesen über [reiheVon].
+ */
+@Serializable
+data class AbsTreffer(
+    val title: String? = null,
+    val subtitle: String? = null,
+    val author: String? = null,
+    val publishedYear: String? = null,
+    val description: String? = null,
+    val cover: String? = null,
+    val isbn: String? = null,
+    val series: JsonElement? = null,
+)
+
+/** Name und Nummer der ersten Reihe (Audible: `[{series, sequence}]`); null ohne Reihe oder Namen. */
+internal fun AbsTreffer.reiheVon(): Pair<String, String?>? {
+    val erste = (series as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
+    fun text(feld: String) = (erste[feld] as? JsonPrimitive)?.takeUnless { it is JsonNull }
+        ?.content?.trim()?.takeIf { it.isNotEmpty() }
+    val name = text("series") ?: return null
+    return name to text("sequence")
+}
 
 /**
  * Verwaltungsaufrufe an ABS, immer mit dem Token des Aufrufers (Bearer der App oder Web-Sitzung).
@@ -99,6 +133,33 @@ class AbsVerwaltung(basisUrl: String, private val http: HttpClient) {
                 ),
             )
         }.geprueft()
+    }
+
+    /**
+     * `GET /api/search/books?provider=&title=&author=`: ABS fragt den Anbieter selbst an. Parameter URL-kodiert
+     * mit %20 für Leerzeichen, ohne `id` (sonst filtert ABS nach dem Item). Ein Nicht-Array (Fehlerobjekt) zählt als
+     * leer; Einträge, die keine Objekte sind oder sich nicht lesen lassen (Google liefert `null`), fallen weg.
+     */
+    suspend fun suchen(token: String, anbieter: String, titel: String, autor: String): List<AbsTreffer> {
+        val antwort = http.get("$basis/api/search/books") {
+            bearerAuth(token)
+            // Selbst kodiert (Leerzeichen als %20, `+` als %2B): `parameter` schriebe Leerzeichen als `+`.
+            url {
+                encodedParameters.append("provider", anbieter.encodeURLParameter())
+                encodedParameters.append("title", titel.encodeURLParameter())
+                encodedParameters.append("author", autor.encodeURLParameter())
+            }
+        }.geprueft().body<JsonElement>()
+        val liste = antwort as? JsonArray ?: return emptyList()
+        return liste.mapNotNull { e ->
+            if (e !is JsonObject) return@mapNotNull null
+            try {
+                LiberJson.decodeFromJsonElement(AbsTreffer.serializer(), e)
+            } catch (_: SerializationException) {
+                // Falscher Typ in einem Feld (etwa eine Zahl als Titel): nur dieser Treffer fällt weg.
+                null
+            }
+        }
     }
 
     /**

@@ -21,6 +21,7 @@ import app.liber.server.vorschlag.verlauf
 import app.liber.server.verwaltung.AbsVerwaltung
 import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
 import app.liber.server.verwaltung.RechteCache
+import app.liber.server.verwaltung.TrefferRegister
 import app.liber.server.verwaltung.VERWALTUNG_WEG
 import app.liber.server.verwaltung.verwaltungRouten
 import app.liber.server.web.CsrfAbgelehnt
@@ -145,6 +146,8 @@ fun Application.liber(
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val ichCache = IchCache(abs)
+    /** Metadaten-Treffer der Verwaltung (Ruling 7): einmal je Server, nur im Speicher. */
+    val trefferRegister = TrefferRegister()
     webSitzungen?.let { attributes.put(WEB_SITZUNGEN, it) }
     sicherheitsHeader()
     install(ContentNegotiation) { json(LiberJson) }
@@ -486,7 +489,7 @@ fun Application.liber(
                 }
             }
             if (verwaltung != null && rechte != null) {
-                verwaltungRouten(abs, verwaltung, rechte, einst, anfragenDb, vorschlaege)
+                verwaltungRouten(abs, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister)
             } else {
                 route("/verwaltung/{...}") {
                     handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }

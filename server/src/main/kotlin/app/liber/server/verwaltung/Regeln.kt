@@ -7,6 +7,7 @@ import app.liber.server.abs.zuKurz
 import app.liber.server.anfrage.normalisiert
 import app.liber.shared.MetadatenAendern
 import app.liber.shared.MetadatenStand
+import app.liber.shared.TrefferFeld
 import app.liber.shared.VerwaltungsEintrag
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -195,27 +196,11 @@ internal fun mediaPatch(alt: AbsItem, neu: MetadatenAendern): JsonObject? {
 
         val reihe = neu.reihe?.trim().orEmpty()
         val nummer = neu.reihenNummer?.trim()?.takeIf { it.isNotEmpty() }
-        val erste = m.series.firstOrNull()
-        val uebrige = m.series.drop(1)
         val reihen: List<AbsReihe>? = when {
-            reihe.isEmpty() -> if (erste != null) uebrige else null
-            erste != null && erste.name == reihe && erste.sequence == nummer -> null
-            // ABS vergleicht Reihennamen ohne Gross-/Kleinschreibung: dieselbe Reihe nicht zweimal schicken.
-            else -> listOf(AbsReihe(reihe, nummer)) + uebrige.filterNot { it.name.equals(reihe, ignoreCase = true) }
+            reihe.isEmpty() -> if (m.series.isNotEmpty()) m.series.drop(1) else null
+            else -> mitErsterReihe(m.series, reihe, nummer)
         }
-        if (reihen != null) {
-            put(
-                "series",
-                buildJsonArray {
-                    reihen.forEach { r ->
-                        add(buildJsonObject {
-                            put("name", r.name)
-                            put("sequence", r.sequence?.let { JsonPrimitive(it) } ?: JsonNull)
-                        })
-                    }
-                },
-            )
-        }
+        if (reihen != null) put("series", reihenJson(reihen))
 
         // Verglichen wird, was Liber nach dem Speichern zeigen würde (Leerraum am Rand, \r\n, 3+ Umbrüche).
         val text = neu.beschreibung.orEmpty().replace("\r\n", "\n").trim()
@@ -228,6 +213,62 @@ internal fun mediaPatch(alt: AbsItem, neu: MetadatenAendern): JsonObject? {
     }
     if (metadaten.isEmpty()) return null
     return buildJsonObject { put("metadata", metadaten) }
+}
+
+/**
+ * Die Reihen eines Buchs mit [reihe]/[nummer] als erster; die übrigen bleiben unverändert dahinter
+ * (`series` ersetzt in ABS alle Reihen). null, wenn die erste schon genau so ist. ABS vergleicht
+ * Reihennamen ohne Gross-/Kleinschreibung: dieselbe Reihe geht darum nicht zweimal mit.
+ */
+private fun mitErsterReihe(bisher: List<AbsReihe>, reihe: String, nummer: String?): List<AbsReihe>? {
+    val erste = bisher.firstOrNull()
+    if (erste != null && erste.name == reihe && erste.sequence == nummer) return null
+    return listOf(AbsReihe(reihe, nummer)) + bisher.drop(1).filterNot { it.name.equals(reihe, ignoreCase = true) }
+}
+
+/** `series` für den Media-PATCH: `[{name, sequence}]`, fehlende Nummer als `null`. */
+private fun reihenJson(reihen: List<AbsReihe>) = buildJsonArray {
+    reihen.forEach { r ->
+        add(buildJsonObject {
+            put("name", r.name)
+            put("sequence", r.sequence?.let { JsonPrimitive(it) } ?: JsonNull)
+        })
+    }
+}
+
+/**
+ * Der Body für `PATCH /api/items/{id}/media` allein aus dem gespeicherten Treffer [t] (Ruling 6/7), nur mit
+ * den gewählten [felder]n; null, wenn keines davon etwas beiträgt. Ein Feld, das der Treffer nicht hat,
+ * bleibt in ABS unverändert (wird nie geleert).
+ *
+ * - `TITEL` → `title`; `AUTOREN` → `authors` aus `author.split(", ")` (so fügt ABS sie zusammen).
+ * - `REIHE` → erste Reihe wie beim Bearbeiten ([mitErsterReihe]), übrige bleiben.
+ * - `BESCHREIBUNG` → `description` unverändert; ABS säubert das HTML selbst (`htmlSanitizer`).
+ * - `COVER` → Top-Level `url`: ABS lädt das Bild selbst mit seinem SSRF-Filter. Die Rechte dafür
+ *   (`hochladen`, nicht `coverImBuchordner`) prüft die Route vorher.
+ */
+internal fun trefferPatch(alt: AbsItem, t: AbsTreffer, felder: Set<TrefferFeld>): JsonObject? {
+    val metadaten = buildJsonObject {
+        if (TrefferFeld.TITEL in felder) t.title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it) }
+        if (TrefferFeld.AUTOREN in felder) {
+            val autoren = t.author.orEmpty().split(", ").map { it.trim() }.filter { it.isNotEmpty() }
+            if (autoren.isNotEmpty()) {
+                put("authors", buildJsonArray { autoren.forEach { a -> add(buildJsonObject { put("name", a) }) } })
+            }
+        }
+        if (TrefferFeld.REIHE in felder) {
+            t.reiheVon()?.let { (name, nummer) ->
+                mitErsterReihe(alt.media.metadata.series, name, nummer)?.let { put("series", reihenJson(it)) }
+            }
+        }
+        if (TrefferFeld.BESCHREIBUNG in felder) t.description?.takeIf { it.isNotBlank() }?.let { put("description", it) }
+    }
+    val url = t.cover?.takeIf { TrefferFeld.COVER in felder && it.isNotBlank() }
+    if (metadaten.isEmpty() && url == null) return null
+    return buildJsonObject {
+        if (metadaten.isNotEmpty()) put("metadata", metadaten)
+        url?.let { put("url", it) }
+    }
 }
 
 /** Höchstgrösse eines hochgeladenen Covers (Ruling 8); ABS selbst hat kein Limit. */
