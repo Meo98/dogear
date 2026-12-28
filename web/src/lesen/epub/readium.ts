@@ -52,11 +52,16 @@ export function startLocator(json: string | null): Locator | undefined {
  * selben Kapitel gehört. Ein leeres `fragments` fällt weg (Kotlin schreibt es auch nicht); alle
  * anderen Felder bleiben, wie der Navigator sie liefert.
  */
+/** Höchstlänge von before + highlight + after (C16). */
+const TEXT_MAX = 300;
+
 export function mitTextstelle(locator: Locator, stelle: Textstelle | null): Record<string, unknown> {
   const o = locator.serialize() as Record<string, unknown>;
   const loc = o.locations as Record<string, unknown> | undefined;
   if (loc && Array.isArray(loc.fragments) && loc.fragments.length === 0) delete loc.fragments;
-  if (stelle && stelle.href === locator.href) {
+  // C16: mehr als 300 Zeichen Text gehen nicht mit (wie die App); dann zählt nur die progression.
+  const laenge = stelle ? stelle.before.length + stelle.highlight.length + stelle.after.length : 0;
+  if (stelle && stelle.href === locator.href && laenge <= TEXT_MAX) {
     o.text = { before: stelle.before, highlight: stelle.highlight, after: stelle.after };
   }
   return o;

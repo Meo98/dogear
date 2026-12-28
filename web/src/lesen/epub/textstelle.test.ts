@@ -89,4 +89,14 @@ describe('textstelle', () => {
       after: ' ',
     });
   });
+
+  it('langesWortHartAuf120Gekappt', () => {
+    // Ein «Wort» ohne Leerraum (URL, Formel) ist länger als die Grenze: trotzdem höchstens 120.
+    const wort = 'x'.repeat(500);
+    const doc = dokument(`<p>${wort} Rest.</p>`, { text: 'xxx', offset: 0 });
+    const s = textstelle(doc, HREF)!;
+    expect(s.highlight).toBe('x'.repeat(120));
+    expect(s.before.length + s.highlight.length + s.after.length).toBeLessThanOrEqual(300);
+  });
 });
+

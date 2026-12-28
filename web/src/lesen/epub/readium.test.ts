@@ -62,6 +62,26 @@ describe('readium', () => {
   });
 });
 
+describe('Textlänge (C16)', () => {
+  it('ueber300ZeichenOhneText', () => {
+    const o = mitTextstelle(vomNavigator(), {
+      href: KAPITEL,
+      before: 'v'.repeat(100),
+      highlight: 'h'.repeat(120),
+      after: 'n'.repeat(81),
+    });
+    expect(o.text).toBeUndefined();
+    expect(o.href).toBe(KAPITEL);
+    const genau = mitTextstelle(vomNavigator(), {
+      href: KAPITEL,
+      before: 'v'.repeat(100),
+      highlight: 'h'.repeat(120),
+      after: 'n'.repeat(80),
+    });
+    expect(genau.text).toBeDefined();
+  });
+});
+
 describe('Startsprung (C16)', () => {
   const positionen = Array.from({ length: 49 }, (_, i) =>
     Locator.deserialize({ href: KAPITEL, type: 'application/xhtml+xml', locations: { progression: i / 49 } })!,

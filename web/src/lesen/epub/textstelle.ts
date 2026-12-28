@@ -89,8 +89,8 @@ function blockText(blockEl: Element, t: Treffer, doc: Document): { text: string;
 
 /**
  * Stelle am Punkt `punkt` (Koordinaten im Dokument des Frames). `highlight` reicht vom Treffer (auf
- * den Wortanfang zurückgesetzt) bis zum nächsten Satzende, höchstens 120 Zeichen, mindestens bis zum
- * Ende des ersten Worts. `before`/`after` sind 40 bzw. 80 Zeichen im selben Blockelement.
+ * den Wortanfang zurückgesetzt) bis zum nächsten Satzende, mindestens bis zum Ende des ersten Worts,
+ * aber hart höchstens 120 Zeichen. `before`/`after` sind 40 bzw. 80 Zeichen im selben Blockelement.
  * Ohne Textknoten am Punkt: null.
  */
 export function textstelle(doc: Document, href: string, punkt = { x: 16, y: 16 }): Textstelle | null {
@@ -127,7 +127,8 @@ export function textstelle(doc: Document, href: string, punkt = { x: 16, y: 16 }
     while (k > start && !leer(text[k])) k--;
     ende = k > start ? k : start + HIGHLIGHT_MAX;
   }
-  ende = Math.max(ende, wortEnde);
+  // Mindestens das erste Wort, aber auch dann nie über die Grenze (ein Wort ohne Leerraum kann länger sein).
+  ende = Math.min(Math.max(ende, wortEnde), start + HIGHLIGHT_MAX);
 
   const highlight = text.slice(start, ende).trimEnd();
   return {

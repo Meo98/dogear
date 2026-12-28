@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import type { Locator } from '@readium/shared';
 import fixture from '../../../test/fixtures/locator-kotlin-verwandlung.json';
+import leserQuelle from './EpubLeser.svelte?raw';
+import { cssRegel } from '../../../test/cssRegel';
 import type { Fortschritt } from '../../lib/api/modelle';
 
 // Der Navigator wird ersetzt: er merkt sich Start-Locator und Zuhörer, `load` gibt `ladeErgebnis`.
@@ -225,4 +227,34 @@ describe('EpubLeser', () => {
     );
     expect(screen.queryByRole('button', { name: 'Nochmals' })).toBeNull();
   });
+
+  it('handleLocatorNurAussenlinks', async () => {
+    // C13: interne Links bleiben bei Readium; ein Ladefehler soll sich zeigen, nicht verschluckt werden.
+    const oeffnen = vi.fn();
+    vi.stubGlobal('open', oeffnen);
+    render(EpubLeser, { id: 'e1', titel: 'T' });
+    await geladen();
+    const handle = (nav.erzeugt[0].zuhoerer as unknown as { handleLocator: (l: Locator) => boolean }).handleLocator;
+    const aussen = L.deserialize({ href: 'https://example.org/a', type: 'text/html', locations: {} }) as Locator;
+    expect(handle(aussen)).toBe(true);
+    expect(oeffnen).toHaveBeenCalledWith('https://example.org/a', '_blank', 'noopener,noreferrer');
+    const innen = L.deserialize({ href: 'OEBPS/kapitel2.xhtml', type: 'application/xhtml+xml', locations: {} }) as Locator;
+    expect(handle(innen)).toBe(false);
+    const fremd = L.deserialize({ href: 'javascript:alert(1)', type: 'text/html', locations: {} }) as Locator;
+    expect(handle(fremd)).toBe(false);
+    expect(oeffnen).toHaveBeenCalledTimes(1);
+  });
+
+  it('blaetternLaesstPlatzFuerDieLeiste', async () => {
+    // Paginiert überdeckt die Leiste sonst die erste Zeile; die Bühne beginnt unter ihr.
+    render(EpubLeser, { id: 'e1', titel: 'T' });
+    await geladen();
+    expect(screen.getByTestId('buehne').classList.contains('blaettern')).toBe(true);
+    const buehne = cssRegel(leserQuelle, '.buehne.blaettern');
+    expect(buehne['top']).toBe('var(--oben)');
+    expect(buehne['bottom']).toBe('var(--unten)');
+    expect(cssRegel(leserQuelle, '.oben')['min-height']).toBe('var(--oben)');
+    expect(cssRegel(leserQuelle, '.unten')['min-height']).toBe('var(--unten)');
+  });
 });
+

@@ -191,8 +191,10 @@
       scroll: nichts,
       customEvent: nichts,
       handleLocator: (l: Locator) => {
-        // Nur Links nach aussen kommen hier an: in einem neuen Tab öffnen, ohne Zugriff auf Liber.
-        if (/^https?:\/\//.test(l.href)) window.open(l.href, '_blank', 'noopener,noreferrer');
+        // Links nach aussen: in einem neuen Tab öffnen, ohne Zugriff auf Liber. Alles andere bleibt bei
+        // Readium (false), damit ein Ladefehler sichtbar wird statt verschluckt (C13).
+        if (!/^https?:\/\//i.test(l.href)) return false;
+        window.open(l.href, '_blank', 'noopener,noreferrer');
         return true;
       },
       textSelected: nichts,
@@ -249,7 +251,9 @@
     <Laden fehler={zustand.text} nochmals={zustand.nochmals ? laden : undefined} />
   {/if}
   {#if zustand.art === 'fertig'}
-    <div class="buehne" data-testid="buehne" bind:this={buehne}></div>
+    <!-- Paginiert beginnt die Seite unter der Leiste (sonst verdeckt sie die erste Zeile); beim Scrollen
+         liegt die Leiste über dem Text. Der Platz bleibt fest, damit das Ein-/Ausblenden nicht neu umbricht. -->
+    <div class={['buehne', { blaettern: !einstellungen.scroll }]} data-testid="buehne" bind:this={buehne}></div>
     {#if leiste}
       <header class="leiste oben">
         <button type="button" class="symbolknopf" aria-label="Zurück" onclick={zurueck}>
@@ -328,6 +332,9 @@
 
 <style>
   .leser {
+    /* Höhe der Leisten samt Rand des Geräts; die Bühne lässt paginiert genau so viel Platz. */
+    --oben: calc(3.25rem + env(safe-area-inset-top, 0px));
+    --unten: calc(2.25rem + env(safe-area-inset-bottom, 0px));
     position: fixed;
     inset: 0;
     overflow: hidden;
@@ -335,6 +342,10 @@
   .buehne {
     position: absolute;
     inset: 0;
+  }
+  .buehne.blaettern {
+    top: var(--oben);
+    bottom: var(--unten);
   }
   /* C5: ohne diese Regel bleibt das Readium-iframe 300×150. */
   .buehne :global(.readium-navigator-iframe) {
@@ -353,13 +364,16 @@
     background: color-mix(in srgb, var(--surface) 92%, transparent);
     color: var(--on-surface);
     z-index: 1;
+    box-sizing: border-box;
   }
   .oben {
     top: 0;
+    min-height: var(--oben);
     padding-top: max(0.25rem, env(safe-area-inset-top));
   }
   .unten {
     bottom: 0;
+    min-height: var(--unten);
     justify-content: center;
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
   }
