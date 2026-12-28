@@ -27,7 +27,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Was ein ABS-Konto in der Verwaltung darf, abgeleitet aus `POST /api/authorize` (ABS 2.38.0, User.js):
@@ -174,24 +173,33 @@ class AbsVerwaltung(basisUrl: String, private val http: HttpClient) {
 /**
  * Rechte je Token, [dauerMs] lang gecacht (ein `authorize` statt eines pro Aufruf). ABS prüft bei jeder
  * Aktion selbst noch einmal; verweigert es (403), vergisst die Verwaltungsroute den Eintrag ([vergessen]).
+ * Höchstens [maxEintraege] Tokens; darüber fällt der am längsten nicht genutzte heraus (LRU), damit viele
+ * gültige Tokens den Speicher nicht füllen.
  */
 class RechteCache(
     private val abs: AbsVerwaltung,
     private val dauerMs: Long = 60_000,
     private val uhr: () -> Long = System::currentTimeMillis,
+    private val maxEintraege: Int = 500,
 ) {
-    private val eintraege = ConcurrentHashMap<String, Pair<AbsRechte, Long>>()
+    /** Zugriffsreihenfolge (`accessOrder`): der älteste Eintrag steht vorn. Nur unter `synchronized(eintraege)`. */
+    private val eintraege = object : LinkedHashMap<String, Pair<AbsRechte, Long>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<AbsRechte, Long>>): Boolean =
+            size > maxEintraege
+    }
+
+    internal fun groesse(): Int = synchronized(eintraege) { eintraege.size }
 
     suspend fun von(token: String): AbsRechte {
         val jetzt = uhr()
-        eintraege[token]?.let { (rechte, bis) -> if (bis > jetzt) return rechte }
+        synchronized(eintraege) { eintraege[token] }?.let { (rechte, bis) -> if (bis > jetzt) return rechte }
+        // ABS-Aufruf ausserhalb der Sperre.
         val rechte = abs.rechte(token)
-        if (eintraege.size > 1000) eintraege.entries.removeIf { it.value.second <= jetzt }
-        eintraege[token] = rechte to (jetzt + dauerMs)
+        synchronized(eintraege) { eintraege[token] = rechte to (jetzt + dauerMs) }
         return rechte
     }
 
     fun vergessen(token: String) {
-        eintraege.remove(token)
+        synchronized(eintraege) { eintraege.remove(token) }
     }
 }

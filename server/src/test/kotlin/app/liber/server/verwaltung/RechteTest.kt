@@ -34,6 +34,7 @@ import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -323,5 +324,37 @@ class RechteTest {
             assertEquals(HttpStatusCode.OK, r.status, r.bodyAsText())
             assertTrue(anfragen.all { it.headers[HttpHeaders.Authorization] == "Bearer TEST-TOKEN" })
         }
+    }
+    @Test
+    fun rechteCacheBehaeltNurDieZuletztGenutzten() {
+        val authorize = mutableListOf<String>()
+        val http = AbsClient.httpClient(
+            MockEngine { req ->
+                authorize += req.headers[HttpHeaders.Authorization]!!.removePrefix("Bearer ")
+                antwortJson(admin)
+            },
+        )
+        // Uhr steht: nur die Grösse, nicht die Dauer, wirft Einträge hinaus.
+        val cache = RechteCache(AbsVerwaltung("http://abs.test", http), uhr = { 1_000L }, maxEintraege = 3)
+        runBlocking {
+            for (t in listOf("t1", "t2", "t3", "t1")) cache.von(t)
+            assertEquals(listOf("t1", "t2", "t3"), authorize, "t1 kam beim zweiten Mal aus dem Cache")
+            // t4 verdrängt den am längsten ungenutzten (t2), nicht t1.
+            cache.von("t4")
+            cache.von("t1")
+            cache.von("t3")
+            assertEquals(listOf("t1", "t2", "t3", "t4"), authorize)
+            cache.von("t2")
+            assertEquals(listOf("t1", "t2", "t3", "t4", "t2"), authorize)
+        }
+        assertEquals(3, cache.groesse())
+    }
+
+    @Test
+    fun rechteCacheStandardHoechstens500() {
+        val http = AbsClient.httpClient(MockEngine { antwortJson(admin) })
+        val cache = RechteCache(AbsVerwaltung("http://abs.test", http), uhr = { 1_000L })
+        runBlocking { repeat(600) { cache.von("token$it") } }
+        assertEquals(500, cache.groesse())
     }
 }
