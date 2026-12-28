@@ -4,6 +4,7 @@ import { api, onAbgelaufen } from './api/api';
 import { gehe, route, zielAus } from './router';
 import { Speicherer } from '../lesen/speicherer';
 import { spieler } from '../hoeren/spieler.svelte';
+import { rechteLaden, rechteZuruecksetzen } from '../verwaltung/rechte.svelte';
 
 export const sitzung: { benutzer: string | null; geprueft: boolean } = $state({
   benutzer: null,
@@ -14,6 +15,13 @@ function angemeldet(benutzer: string) {
   sitzung.benutzer = benutzer;
   Speicherer.konto = benutzer;
   void Speicherer.nachreichen();
+  // Verwaltungsrechte des Kontos (für den Eintrag «Verwaltung» im Konto-Menü).
+  void rechteLaden();
+}
+
+function abgemeldet() {
+  sitzung.benutzer = null;
+  rechteZuruecksetzen();
 }
 
 /**
@@ -26,7 +34,7 @@ function zurAnmeldung() {
 }
 
 onAbgelaufen(() => {
-  sitzung.benutzer = null;
+  abgemeldet();
   zurAnmeldung();
 });
 
@@ -36,7 +44,7 @@ export async function pruefen(): Promise<void> {
     angemeldet((await api.ich()).benutzer);
   } catch {
     // 401 hat schon zur Anmeldung geführt; sonst (Server weg) zeigt die Anmeldung den Fehler.
-    sitzung.benutzer = null;
+    abgemeldet();
     zurAnmeldung();
   } finally {
     sitzung.geprueft = true;
@@ -66,7 +74,7 @@ export async function abmelden(): Promise<void> {
   } catch {
     // abgelaufen oder nicht erreichbar: lokal trotzdem abmelden.
   }
-  sitzung.benutzer = null;
+  abgemeldet();
   Speicherer.konto = null;
   gehe({ seite: 'anmelden' }, undefined, true);
 }

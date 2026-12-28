@@ -13,6 +13,7 @@
   import Verlauf from './seiten/Verlauf.svelte';
   import Lesen from './seiten/Lesen.svelte';
   import Hoeren from './seiten/Hoeren.svelte';
+  import Verwaltung from './seiten/Verwaltung.svelte';
   import MiniPlayer from './hoeren/MiniPlayer.svelte';
   import { spieler } from './hoeren/spieler.svelte';
   import AngeboteBlatt from './suche/AngeboteBlatt.svelte';
@@ -61,6 +62,8 @@
         {#key route.ziel.id}<Lesen id={route.ziel.id} />{/key}
       {:else if route.ziel.seite === 'hoeren'}
         {#key route.ziel.id}<Hoeren id={route.ziel.id} />{/key}
+      {:else if route.ziel.seite === 'verwaltung'}
+        <Verwaltung />
       {:else}
         <Leer ziel={route.ziel} />
       {/if}

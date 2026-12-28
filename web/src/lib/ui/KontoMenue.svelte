@@ -1,7 +1,8 @@
 <script lang="ts">
-  // Konto-Menü in der Leiste: Lieblingsgenres und Abmelden.
+  // Konto-Menü in der Leiste: Lieblingsgenres, Verwaltung (nur mit Recht) und Abmelden.
   import Verweis from '../Verweis.svelte';
   import { abmelden, sitzung } from '../sitzung.svelte';
+  import { irgendeinRecht } from '../../verwaltung/rechte.svelte';
 
   let offen = $state(false);
 
@@ -35,6 +36,11 @@
       <Verweis ziel={{ seite: 'genres' }} role="menuitem" class="eintrag" onclick={() => (offen = false)}>
         {#snippet kinder()}Lieblingsgenres{/snippet}
       </Verweis>
+      {#if irgendeinRecht()}
+        <Verweis ziel={{ seite: 'verwaltung' }} role="menuitem" class="eintrag" onclick={() => (offen = false)}>
+          {#snippet kinder()}Verwaltung{/snippet}
+        </Verweis>
+      {/if}
       <button
         type="button"
         role="menuitem"

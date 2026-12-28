@@ -3,6 +3,7 @@ import { abmelden, anmelden, sitzung } from './sitzung.svelte';
 import { api } from './api/api';
 import { gehe, route } from './router';
 import { spieler } from '../hoeren/spieler.svelte';
+import { verwaltung } from '../verwaltung/rechte.svelte';
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -18,6 +19,15 @@ beforeEach(() => {
       aufrufe.push(pfad);
       if (pfad === '/api/web/anmelden') return json(200, { benutzer: 'leser' });
       if (pfad === '/api/weiter') return json(401, {});
+      if (pfad === '/api/verwaltung/rechte')
+        return json(200, {
+          admin: true,
+          aendern: true,
+          loeschen: true,
+          hochladen: true,
+          coverImBuchordner: false,
+          absWebUrl: null,
+        });
       // Nur Mock-Antworten; nie ein echter Server.
       return new Response(null, { status: 204 });
     }),
@@ -65,5 +75,15 @@ describe('sitzung', () => {
     expect(location.pathname).toBe('/lesen/abc');
     expect(history.length).toBe(laenge);
     expect((history.state as { intern: boolean }).intern).toBe(false);
+  });
+
+  it('anmeldenLaedtRechteAbmeldenVergisst', async () => {
+    vi.spyOn(spieler, 'beenden').mockResolvedValue();
+    await anmelden('leser', 'geheim');
+    await vi.waitFor(() => expect(verwaltung.rechte.loeschen).toBe(true));
+    expect(aufrufe).toContain('/api/verwaltung/rechte');
+    await abmelden();
+    expect(verwaltung.rechte.admin).toBe(false);
+    expect(verwaltung.rechte.loeschen).toBe(false);
   });
 });

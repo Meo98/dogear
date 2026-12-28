@@ -15,6 +15,7 @@
     fund: 'Fund',
     lesen: 'Lesen',
     hoeren: 'Hören',
+    verwaltung: 'Verwaltung',
     unbekannt: 'Seite nicht gefunden',
   };
 </script>

@@ -5,6 +5,13 @@ import { ApiFehler } from './fehler';
 import type {
   Anfrage,
   AnfordernAnfrage,
+  EntfernGrund,
+  MetadatenAendern,
+  MetadatenStand,
+  Treffer,
+  TrefferUebernehmen,
+  VerwaltungsRechte,
+  VerwaltungUebersicht,
   Angebot,
   AnmeldeAnfrage,
   Art,
@@ -47,6 +54,8 @@ interface Optionen {
   keepalive?: boolean;
   /** Abbruch durch den Aufrufer (z. B. Angebote-Blatt geschlossen). */
   signal?: AbortSignal;
+  /** Roher Body (Cover-Upload): geht unverändert mit seinem eigenen Typ, statt `body` als JSON. */
+  datei?: Blob;
 }
 
 /**
@@ -63,7 +72,10 @@ const s = (wert: string | number) => {
 async function aufruf(pfad: string, o: Optionen = {}): Promise<Response> {
   const headers: Record<string, string> = { 'X-Liber-Web': '1', Accept: 'application/json' };
   const init: RequestInit = { method: o.methode ?? 'GET', credentials: 'same-origin', headers };
-  if (o.body !== undefined) {
+  if (o.datei !== undefined) {
+    headers['Content-Type'] = o.datei.type || 'application/octet-stream';
+    init.body = o.datei;
+  } else if (o.body !== undefined) {
     headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(o.body);
   }
@@ -107,7 +119,7 @@ async function pruefen(antwort: Response): Promise<Response> {
   const fehler = await fehlerAus(antwort);
   if (istGatewayFehler(antwort.status) && fehler === null) throw ApiFehler.nichtErreichbar();
   if (antwort.status === 409 && fehler?.buchId) throw ApiFehler.schonVorhanden(fehler.buchId);
-  throw ApiFehler.server(fehler?.meldung ?? `Fehler ${antwort.status}`);
+  throw ApiFehler.server(fehler?.meldung ?? `Fehler ${antwort.status}`, antwort.status);
 }
 
 /** Antwort-Body lesen; HTML oder kaputtes JSON wird zu einem Fehler statt zum Absturz. */
@@ -195,6 +207,43 @@ export const api = {
 
   nochmals: (id: number) => holen<Anfrage>(`/api/anfragen/${s(id)}/nochmals`, { methode: 'POST' }),
 
+  // Verwaltung (Teil 7): jede Aktion prüft der Server mit den ABS-Rechten des Kontos.
+
+  rechte: () => holen<VerwaltungsRechte>('/api/verwaltung/rechte'),
+
+  uebersicht: () => holen<VerwaltungUebersicht>('/api/verwaltung/uebersicht'),
+
+  /** Stösst den Scan aller Buch-Bibliotheken an (202); ABS scannt im Hintergrund. */
+  async scan(): Promise<void> {
+    await angemeldet('/api/verwaltung/scan', { methode: 'POST' });
+  },
+
+  /** Entfernt nur den Eintrag in ABS, nie Dateien; der Server prüft den Grund vorher frisch (409 sonst). */
+  async eintragEntfernen(id: string, grund: EntfernGrund): Promise<void> {
+    await angemeldet(`/api/verwaltung/eintrag/${s(id)}?grund=${grund === 'FEHLT' ? 'fehlt' : 'doppelt'}`, {
+      methode: 'DELETE',
+    });
+  },
+
+  metadaten: (id: string) => holen<MetadatenStand>(`/api/verwaltung/buch/${s(id)}/metadaten`),
+
+  metadatenSetzen: (id: string, m: MetadatenAendern) =>
+    holen<MetadatenStand>(`/api/verwaltung/buch/${s(id)}/metadaten`, { methode: 'PUT', body: m }),
+
+  /** Rohes Bild als Body (kein Multipart); Grösse und Typ prüft der Server. */
+  async coverHochladen(id: string, datei: Blob): Promise<void> {
+    await angemeldet(`/api/verwaltung/buch/${s(id)}/cover`, { methode: 'PUT', datei });
+  },
+
+  /** Treffer eines Metadaten-Anbieters; `signal` bricht eine überholte Suche ab. */
+  treffer: (id: string, anbieter: string, titel: string, autor: string, signal?: AbortSignal) =>
+    holen<Treffer[]>(`/api/verwaltung/buch/${s(id)}/treffer?${new URLSearchParams({ anbieter, titel, autor })}`, {
+      signal,
+    }),
+
+  abgleichen: (id: string, t: TrefferUebernehmen) =>
+    holen<MetadatenStand>(`/api/verwaltung/buch/${s(id)}/abgleich`, { methode: 'POST', body: t }),
+
   // URL-Helfer für <img>, <audio>, PDF.js und Readium; das Cookie reist von selbst mit.
   coverUrl: (id: string) => `/api/buch/${s(id)}/cover`,
   seitenUrl: (id: string, index: number, groesse = 'gross') =>
@@ -202,4 +251,6 @@ export const api = {
   spurUrl: (id: string, index: number) => `/api/buch/${s(id)}/spur/${s(index)}`,
   dateiUrl: (id: string) => `/api/buch/${s(id)}/datei`,
   pubManifestUrl: (id: string) => `/api/buch/${s(id)}/pub/manifest.json`,
+  /** Vorschau eines Treffer-Covers; der Server holt es nur von den Anbieter-Hosts. */
+  trefferCoverUrl: (trefferId: string) => `/api/verwaltung/treffer/${s(trefferId)}/cover`,
 };

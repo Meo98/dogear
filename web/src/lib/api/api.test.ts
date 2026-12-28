@@ -185,6 +185,15 @@ describe('api', () => {
       () => api.genresSetzen(['krimi']),
       () => api.anfragen(),
       () => api.nochmals(3),
+      () => api.rechte(),
+      () => api.uebersicht(),
+      () => api.scan(),
+      () => api.eintragEntfernen(id, 'FEHLT'),
+      () => api.metadaten(id),
+      () => api.metadatenSetzen(id, { titel: 't', autoren: [], reihe: null, reihenNummer: null, beschreibung: null, stand: 1 }),
+      () => api.coverHochladen(id, new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' })),
+      () => api.treffer(id, 'google', 't', 'a'),
+      () => api.abgleichen(id, { trefferId: 't', felder: ['TITEL'], stand: 1 }),
     ];
     for (const r of rufe) await r();
     const urls = [
@@ -194,6 +203,7 @@ describe('api', () => {
       api.spurUrl(id, 0),
       api.dateiUrl(id),
       api.pubManifestUrl(id),
+      api.trefferCoverUrl(id),
     ];
     expect(aufrufe).toHaveLength(rufe.length);
     for (const u of urls) {
@@ -230,6 +240,47 @@ describe('api', () => {
     }
     // Gewöhnliche IDs mit Punkt bleiben unverändert.
     expect(api.coverUrl('a.b')).toBe('/api/buch/a.b/cover');
+  });
+
+  it('coverHochladenSendetBlobMitTypUndWebHeader', async () => {
+    const datei = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' });
+    antworte(() => new Response(null, { status: 204 }));
+    await api.coverHochladen('li_1', datei);
+    expect(aufrufe).toHaveLength(1);
+    const [a] = aufrufe;
+    expect(a.url).toBe('/api/verwaltung/buch/li_1/cover');
+    expect(a.init.method).toBe('PUT');
+    expect(a.init.credentials).toBe('same-origin');
+    // Der rohe Blob geht als Body, nicht als JSON.
+    expect(a.init.body).toBe(datei);
+    const h = new Headers(a.init.headers);
+    expect(h.get('Content-Type')).toBe('image/png');
+    expect(h.get('X-Liber-Web')).toBe('1');
+    expect(h.get('Authorization')).toBeNull();
+  });
+
+  it('eintragEntfernenMitGrund', async () => {
+    antworte(() => new Response(null, { status: 204 }), () => new Response(null, { status: 204 }));
+    await api.eintragEntfernen('li_1', 'FEHLT');
+    await api.eintragEntfernen('li_2', 'DOPPELT');
+    expect(aufrufe.map((a) => [a.init.method, a.url])).toEqual([
+      ['DELETE', '/api/verwaltung/eintrag/li_1?grund=fehlt'],
+      ['DELETE', '/api/verwaltung/eintrag/li_2?grund=doppelt'],
+    ]);
+    // 403 trägt den Status mit (die Oberfläche lädt dann die Rechte neu).
+    antworte(() => json(403, { meldung: 'Keine Berechtigung' }));
+    const f = await fehlerVon(api.eintragEntfernen('li_1', 'FEHLT'));
+    expect(f.message).toBe('Keine Berechtigung');
+    expect(f.status).toBe(403);
+  });
+
+  it('trefferSucheKodiert', async () => {
+    antworte(() => json(200, []));
+    await api.treffer('li_1', 'audible.de', 'Der Process & Co', 'Kafka');
+    expect(aufrufe[0].url).toBe(
+      '/api/verwaltung/buch/li_1/treffer?anbieter=audible.de&titel=Der+Process+%26+Co&autor=Kafka',
+    );
+    expect(api.trefferCoverUrl('abc_-1')).toBe('/api/verwaltung/treffer/abc_-1/cover');
   });
 
   it('rueckrufFehlerStopptAndereNicht', async () => {

@@ -30,6 +30,13 @@ describe('router', () => {
     expect(zu('/bibliothek?typ=quatsch')).toEqual({ seite: 'bibliothek' });
   });
 
+  it('verwaltungHinUndZurueck', () => {
+    expect(zu('/verwaltung')).toEqual({ seite: 'verwaltung' });
+    expect(zu('/verwaltung/')).toEqual({ seite: 'verwaltung' });
+    expect(pfadVon({ seite: 'verwaltung' })).toBe('/verwaltung');
+    expect(zu('/verwaltung/x')).toEqual({ seite: 'unbekannt' });
+  });
+
   it('ungueltigeBuchIdUnbekannt', () => {
     expect(zu('/buch/../x')).toEqual({ seite: 'unbekannt' });
     expect(zu('/buch/a%2Fb')).toEqual({ seite: 'unbekannt' });

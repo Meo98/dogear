@@ -12,6 +12,7 @@ export type Ziel =
   | { seite: 'fund' } // der Fund selbst liegt in history.state
   | { seite: 'lesen'; id: string }
   | { seite: 'hoeren'; id: string }
+  | { seite: 'verwaltung' }
   | { seite: 'unbekannt' };
 
 // Buch-IDs nur aus diesen Zeichen, damit kein Pfad (../, %2F) in API-Aufrufe rutscht.
@@ -50,6 +51,8 @@ export function zielAus(url: URL): Ziel {
         return { seite: 'genres' };
       case 'fund':
         return { seite: 'fund' };
+      case 'verwaltung':
+        return { seite: 'verwaltung' };
     }
     return UNBEKANNT;
   }
@@ -80,6 +83,8 @@ export function pfadVon(z: Ziel): string {
       return '/genres';
     case 'fund':
       return '/fund';
+    case 'verwaltung':
+      return '/verwaltung';
     case 'buch':
     case 'lesen':
     case 'hoeren':
