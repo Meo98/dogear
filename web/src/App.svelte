@@ -25,13 +25,15 @@
   // Beim Start die Sitzung prüfen; ohne gültige Sitzung geht es zu /anmelden.
   void pruefen();
 
-  // Anderes Konto (oder abgemeldet): Anforder-Zustand der alten Sitzung vergessen; ohne Anmeldung
-  // läuft auch keine Wiedergabe weiter (ohne Speichern: die Sitzung ist weg).
+  // Anderes Konto (oder abgemeldet): Anforder-Zustand der alten Sitzung vergessen. Ohne Anmeldung oder
+  // nach einem Kontowechsel läuft auch keine Wiedergabe weiter (ohne Speichern: die alte Sitzung ist weg).
+  let letzterBenutzer: string | null = null;
   $effect(() => {
     const benutzer = sitzung.benutzer;
     untrack(() => {
       anforderer.zuruecksetzen();
-      if (benutzer === null) void spieler.verwerfen();
+      if (benutzer === null || (letzterBenutzer !== null && benutzer !== letzterBenutzer)) void spieler.verwerfen();
+      letzterBenutzer = benutzer;
     });
   });
 </script>

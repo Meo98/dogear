@@ -275,4 +275,31 @@ describe('spieler', () => {
     s.vor30();
     expect(medium.play).toHaveBeenCalledTimes(1);
   });
+
+  it('playNachEndeBleibtAmEnde', async () => {
+    const s = neuerSpieler();
+    await s.starten('b1');
+    medium.geladen(100);
+    jetzt += 10_000;
+    medium.zuEnde(); // Spur 1 → 2
+    medium.geladen(100);
+    medium.zuEnde(); // Buchende
+    await s.warten();
+    const vorher = gesetzt.length;
+    const plays = medium.play.mock.calls.length;
+    // C17: ▶ auf einem fertig gehörten Buch springt nicht auf 0 und speichert nichts (wie die App).
+    jetzt += 1_000;
+    await s.abspielen();
+    await s.warten();
+    expect(medium.src).toBe('/api/buch/b1/spur/2');
+    expect(medium.currentTime).toBe(100);
+    expect(s.sekunden).toBe(300);
+    expect(medium.play.mock.calls.length).toBe(plays);
+    expect(gesetzt.slice(vorher).filter((g) => (g.body as { sekunden: number }).sekunden === 0)).toEqual([]);
+    expect(gesetzt.length).toBe(vorher);
+    // Ein ausdrücklicher Sprung macht es wieder abspielbar.
+    s.suchen(10);
+    await s.abspielen();
+    expect(medium.play.mock.calls.length).toBe(plays + 1);
+  });
 });

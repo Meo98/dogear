@@ -197,8 +197,9 @@ export class Spieler {
       }
       this.pausiertSeit = null;
     }
-    // Ein fertig gehörtes Buch beginnt mit ▶ von vorn.
-    if (this.amEnde) this.positionieren(b, 0, false);
+    // C17: Ein fertig gehörtes Buch bleibt am Ende stehen wie in der App (ExoPlayer ENDED): kein
+    // Neustart, kein Save, der «fertig» überschriebe. Von vorn nur über «Von vorn» oder einen Sprung.
+    if (this.amEnde) return;
     this.abspielenRoh();
   }
 
