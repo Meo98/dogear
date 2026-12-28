@@ -16,6 +16,7 @@ import javax.imageio.ImageIO
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -108,7 +109,11 @@ class PdfLeserTest {
         val gross = TestMedien.pdf(ordner.resolve("gross.pdf"), seiten = 200)
         val temp = Files.createDirectories(ordner.resolve("temp"))
         val eigen = PdfLeser(zeitlimitMs = 1, arbeiter = arbeiter, tempOrdner = temp)
-        repeat(5) { assertFailsWith<UngueltigeDatei> { eigen.lesen(gross) } }
+        // Abgelaufene Aufträge halten ihren Platz, darum kommt ab dem dritten auch «ausgelastet» (E10).
+        repeat(5) {
+            val fehler = assertFails { eigen.lesen(gross) }
+            assertTrue(fehler is UngueltigeDatei || fehler is LeserAusgelastet, fehler.toString())
+        }
         warteBisFrei(arbeiter)
         assertEquals(0, arbeiter.offeneDokumente, "Dokument nach Zeitablauf nicht geschlossen")
         Files.list(temp).use { assertEquals(emptyList(), it.toList(), "Temp-Dateien übrig") }
@@ -128,7 +133,7 @@ class PdfLeserTest {
         assertEquals(2, arbeiter.belegt)
         val datei = TestMedien.pdf(ordner.resolve("e.pdf"))
         val start = System.nanoTime()
-        val fehler = assertFailsWith<UngueltigeDatei> { leser.lesen(datei) }
+        val fehler = assertFailsWith<LeserAusgelastet> { leser.lesen(datei) }
         assertTrue((System.nanoTime() - start) / 1_000_000 < 1_000, "nicht sofort abgelehnt")
         assertTrue("später erneut" in fehler.meldung, fehler.meldung)
         frei.countDown()

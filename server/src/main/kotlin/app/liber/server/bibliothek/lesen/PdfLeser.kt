@@ -182,11 +182,12 @@ class PdfArbeiter(private val threads: Int = 2) {
     /**
      * Führt [arbeit] auf dem Pool aus und wartet höchstens [zeitlimitMs]. Bei Ablauf wird
      * [beiAblauf] gerufen und [UngueltigeDatei] geworfen; jeder andere Fehler wird ebenfalls zu
-     * [UngueltigeDatei]. Sind alle Plätze belegt: sofort [UngueltigeDatei] («später erneut»).
+     * [UngueltigeDatei]. Sind alle Plätze belegt oder ist der Pool beendet: sofort [LeserAusgelastet]
+     * («später erneut», E10).
      */
     fun <T> ausfuehren(zeitlimitMs: Long, beiAblauf: () -> Unit = {}, arbeit: () -> T): T {
         if (!plaetze.tryAcquire()) {
-            throw UngueltigeDatei("PDF-Leser ausgelastet, später erneut versuchen")
+            throw LeserAusgelastet("PDF-Leser ausgelastet, später erneut versuchen")
         }
         val ergebnis = CompletableFuture<T>()
         try {
@@ -202,7 +203,7 @@ class PdfArbeiter(private val threads: Int = 2) {
             }
         } catch (e: RejectedExecutionException) {
             plaetze.release()
-            throw UngueltigeDatei("PDF-Leser beendet", e)
+            throw LeserAusgelastet("PDF-Leser beendet, später erneut versuchen", e)
         }
         return try {
             ergebnis.get(zeitlimitMs, TimeUnit.MILLISECONDS)

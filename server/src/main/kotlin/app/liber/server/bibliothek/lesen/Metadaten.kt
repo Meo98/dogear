@@ -7,6 +7,8 @@ import app.liber.server.bibliothek.Reihe
  * Jedes Feld ist optional; was fehlt, bleibt null bzw. leer.
  * `beschreibungHtml` ist ungefiltertes HTML aus der Quelle. Vor dem Speichern wird es mit
  * `htmlZuText` (verwaltung/Regeln.kt) in Klartext gewandelt; Clients bekommen nie HTML (E4).
+ * Das macht [zusammenfuehren]: Es füllt [beschreibung] mit dem bereinigten Klartext. Die Leser
+ * setzen [beschreibung] nie selbst.
  */
 data class Metadaten(
     val titel: String? = null,
@@ -22,6 +24,8 @@ data class Metadaten(
     val jahr: String? = null,
     val genres: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
+    /** Klartext der Beschreibung, nur nach [zusammenfuehren] gesetzt (E4, E8). */
+    val beschreibung: String? = null,
 )
 
 /** Ergebnis eines Lesers: Metadaten und, falls gefunden, die rohen Bytes des Covers. */
@@ -35,3 +39,9 @@ data class Gelesen(val meta: Metadaten, val cover: ByteArray?) {
 
 /** Die Datei ist kaputt oder nicht das, was sie vorgibt (z. B. kein ZIP, kein OPF). */
 class UngueltigeDatei(val meldung: String, ursache: Throwable? = null) : Exception(meldung, ursache)
+
+/**
+ * Der Leser hat gerade keinen freien Platz (begrenzter Pool, E7). Die Datei ist deswegen nicht
+ * kaputt: Der Scanner versucht es später erneut und markiert nichts als ungültig (E10).
+ */
+class LeserAusgelastet(val meldung: String, ursache: Throwable? = null) : Exception(meldung, ursache)
