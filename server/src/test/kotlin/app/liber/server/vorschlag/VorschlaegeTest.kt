@@ -331,6 +331,15 @@ class VorschlaegeTest {
     }
 
     @Test
+    fun gewaehlteGenresOhneTrefferEigenerHinweis() = runTest {
+        speicher.genresSetzen("usr_a", listOf("fantasy"))
+        // Die Quelle hat nichts (oder nur Bekanntes): nicht «Wähle Genres», die sind ja gewählt.
+        val v = dienst(listOf(FakeQuelle("shelfmark") { emptyList() })).fuer("usr_a", "T")
+        assertEquals(emptyList(), v.reihen)
+        assertEquals("Zu deinen Genres gibt es gerade keine neuen Vorschläge", v.hinweis)
+    }
+
+    @Test
     fun ohneProfilKeineReihen() = runTest {
         bibliothek += Buch("li_1", "Mort", "Terry Pratchett", gelesen = false)
         val v = dienst(listOf(FakeQuelle("shelfmark", fertige("S", 12)))).fuer("usr_a", "T")

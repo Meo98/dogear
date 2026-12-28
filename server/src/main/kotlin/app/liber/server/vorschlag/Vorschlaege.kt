@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 const val QUELLEN_NICHT_ERREICHBAR = "Quellen gerade nicht erreichbar"
 const val GENRES_WAEHLEN = "Wähle Genres, damit hier Vorschläge erscheinen"
+const val KEINE_NEUEN = "Zu deinen Genres gibt es gerade keine neuen Vorschläge"
 const val WIRD_BERECHNET = "Vorschläge werden berechnet"
 
 /** So lange gilt der Cache als frisch; älter wird er sofort geliefert und im Hintergrund neu berechnet. */
@@ -310,7 +311,14 @@ class VorschlagDienst(
         val reihen = v.reihen.map { r ->
             r.copy(funde = r.funde.filter { f -> !schonDa(f, buecher, anfragen) && gesehen.add(dublettenSchluessel(f)) })
         }.filter { it.funde.isNotEmpty() }
-        val hinweis = v.hinweis ?: if (reihen.isEmpty()) GENRES_WAEHLEN else null
+        // Leer trotz gewählter Genres: nicht zum Wählen auffordern, die Quellen haben gerade nichts Neues.
+        val hinweis = v.hinweis ?: if (reihen.isNotEmpty()) {
+            null
+        } else if (speicher != null && io { speicher.genres(benutzer) }.isNotEmpty()) {
+            KEINE_NEUEN
+        } else {
+            GENRES_WAEHLEN
+        }
         return v.copy(reihen = reihen, hinweis = hinweis)
     }
 
