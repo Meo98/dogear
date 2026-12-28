@@ -3,7 +3,7 @@ import { Speicherer, PAUSE_PRUEFEN_AB_MS } from './speicherer';
 import { comicSetzen, epubSetzen } from './fortschritt';
 import { anmelden, sitzung } from '../lib/sitzung.svelte';
 import { route } from '../lib/router';
-import type { Fortschritt } from '../lib/api/modelle';
+import type { Fortschritt, FortschrittSetzen } from '../lib/api/modelle';
 
 type Aufruf = { url: string; init: RequestInit };
 
@@ -20,8 +20,8 @@ function json(status: number, body: unknown): Response {
 /** Nur die PUTs auf den Fortschritt. */
 const puts = () => aufrufe.filter((a) => a.init.method === 'PUT');
 
-function neu(buchId = 'b1') {
-  const s = new Speicherer(buchId, { jetzt: () => uhr });
+function neu(buchId = 'b1', start?: Fortschritt | FortschrittSetzen) {
+  const s = new Speicherer(buchId, { jetzt: () => uhr, start });
   speicherer.push(s);
   return s;
 }
@@ -29,6 +29,13 @@ function neu(buchId = 'b1') {
 function sichtbarkeit(zustand: 'visible' | 'hidden') {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => zustand });
   document.dispatchEvent(new Event('visibilitychange'));
+}
+
+/** Tab länger als PAUSE_PRUEFEN_AB_MS verborgen, dann wieder sichtbar. */
+async function langePause() {
+  sichtbarkeit('hidden');
+  await warte(PAUSE_PRUEFEN_AB_MS + 1000);
+  sichtbarkeit('visible');
 }
 
 /** Zeit vorrücken (Fake-Timer und die eigene Uhr) und offene Promises abarbeiten. */
@@ -57,6 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const s of speicherer) s.beenden();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -158,9 +166,7 @@ describe('Speicherer', () => {
     const s = neu();
     s.melden(epubSetzen('{"href":"a"}', 0.3));
     await warte(2000);
-    sichtbarkeit('hidden');
-    await warte(PAUSE_PRUEFEN_AB_MS + 1000);
-    sichtbarkeit('visible');
+    await langePause();
     const fremd: Fortschritt = {
       buchId: 'b1',
       anteil: 0.6,
@@ -173,12 +179,83 @@ describe('Speicherer', () => {
     expect(await s.pruefeFremd(0.3)).toEqual(fremd);
     expect(aufrufe.at(-1)!.init.method).toBe('GET');
 
-    // Server-Stand älter als der eigene letzte Save: kein Angebot.
-    sichtbarkeit('hidden');
-    await warte(PAUSE_PRUEFEN_AB_MS + 1000);
-    sichtbarkeit('visible');
-    antworten.push(() => json(200, { ...fremd, aktualisiert: 1 }));
+    // Derselbe Server-Stand ist jetzt bekannt: kein zweites Angebot.
+    await langePause();
+    antworten.push(() => json(200, fremd));
     expect(await s.pruefeFremd(0.3)).toBeNull();
+
+    // Server steht dort, wo dieser Tab zuletzt gespeichert hat: kein Angebot.
+    await langePause();
+    antworten.push(() => json(200, { ...fremd, locator: '{"href":"a"}', anteil: 0.3 }));
+    expect(await s.pruefeFremd(0.3)).toBeNull();
+  });
+
+  it('uhrabweichungZaehltNicht', async () => {
+    // Browser-Uhr eine Stunde vor bzw. nach dem Server: entschieden wird nur nach Inhalt.
+    for (const versatz of [3_600_000, -3_600_000]) {
+      const s = neu('b1', { anteil: 0.3, locator: '{"href":"a"}' });
+      // Eigener Stand, Server-Zeit scheinbar «jünger»: kein falsches Angebot.
+      await langePause();
+      antworten.push(() =>
+        json(200, { buchId: 'b1', anteil: 0.3, locator: '{"href":"a"}', fertig: false, aktualisiert: uhr - versatz, sekunden: null }),
+      );
+      expect(await s.pruefeFremd(0.3)).toBeNull();
+      // Fremder Stand, Server-Zeit scheinbar «älter»: Angebot fehlt nicht.
+      await langePause();
+      const fremd = { buchId: 'b1', anteil: 0.7, locator: '{"href":"z"}', fertig: false, aktualisiert: uhr - versatz, sekunden: null };
+      antworten.push(() => json(200, fremd));
+      expect(await s.pruefeFremd(0.3)).toEqual(fremd);
+      s.beenden();
+    }
+  });
+
+  it('hoerbuchFremdErstAb5sUndNichtFertig', async () => {
+    const s = neu('h1', { buchId: 'h1', anteil: 0.1, locator: null, fertig: false, aktualisiert: 5, sekunden: 100 });
+    const stand = (sekunden: number, fertig = false): Fortschritt => ({
+      buchId: 'h1', anteil: sekunden / 1000, locator: null, fertig, aktualisiert: 1, sekunden,
+    });
+    await langePause();
+    antworten.push(() => json(200, stand(104)));
+    expect(await s.pruefeFremd(0.1)).toBeNull();
+    await langePause();
+    antworten.push(() => json(200, stand(900, true)));
+    expect(await s.pruefeFremd(0.1)).toBeNull();
+    await langePause();
+    antworten.push(() => json(200, stand(300)));
+    expect((await s.pruefeFremd(0.1))?.sekunden).toBe(300);
+  });
+
+  it('startStandWirdNichtNochmalsGespeichert', async () => {
+    // Leser meldet nach dem ersten Sprung die Startstelle: kein PUT.
+    const s = neu('c1', { buchId: 'c1', anteil: 0.1, locator: comicSetzen(0, 10).locator, fertig: false, aktualisiert: 5, sekunden: null });
+    s.melden(comicSetzen(0, 10));
+    await warte(2000);
+    await s.sofort();
+    expect(puts()).toHaveLength(0);
+    // Ohne Server-Stand: Anfang (Seite 0 eines EPUB, Anteil 0) wie «noch nichts».
+    const e = neu('e1', { anteil: 0, locator: '{"href":"start"}' });
+    e.melden(epubSetzen('{"href":"start"}', 0));
+    await warte(2000);
+    expect(puts()).toHaveLength(0);
+    s.melden(comicSetzen(1, 10));
+    await warte(2000);
+    expect(puts()).toHaveLength(1);
+  });
+
+  it('volleSessionStorageBlockiertNicht', async () => {
+    const s = neu();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('voll', 'QuotaExceededError');
+    });
+    antworten.push(() => json(500, { meldung: 'kaputt' }));
+    s.melden(comicSetzen(3, 10));
+    await warte(2000);
+    // Kette bleibt nicht hängen oder abgelehnt: der nächste Anlass speichert.
+    await expect(s.sofort()).resolves.toBeUndefined();
+    expect(puts()).toHaveLength(2);
+    s.melden(comicSetzen(4, 10));
+    await expect(s.sofort()).resolves.toBeUndefined();
+    expect(puts()).toHaveLength(3);
   });
 
   it('kurzePauseFragtNicht', async () => {

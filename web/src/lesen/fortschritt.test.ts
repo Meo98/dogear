@@ -62,5 +62,7 @@ describe('fortschritt', () => {
   it('vonVornHoerbuchSekundenNull', () => {
     expect(vonVornSetzen(true)).toEqual({ anteil: 0, locator: null, sekunden: 0, vonVorn: true });
     expect(vonVornSetzen(false)).toEqual({ anteil: 0, locator: null, sekunden: null, vonVorn: true });
+    // Mit bekannter Dauer geht sie mit (wie FortschrittSpeicher.ruecksetzen).
+    expect(vonVornSetzen(true, 3600.5)).toEqual({ anteil: 0, locator: null, sekunden: 0, dauer: 3600.5, vonVorn: true });
   });
 });

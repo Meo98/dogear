@@ -10,7 +10,7 @@ export const PAUSE_PRUEFEN_AB_MS = 60_000;
 /** Hörbuch: mehr als so viel muss der fremde Stand abweichen (wie FREMD_ABWEICHUNG_S der App). */
 const FREMD_ABWEICHUNG_S = 5;
 
-/** E-Book/Comic: so viel Anteil muss der fremde Stand abweichen (wie ANTEIL_SCHWELLE der App). */
+/** E-Book/Comic ohne bekannte Stelle: so viel Anteil muss der fremde Stand abweichen (wie ANTEIL_SCHWELLE der App). */
 const ANTEIL_SCHWELLE = 0.0001;
 
 const PRAEFIX = 'liber.offen.';
@@ -21,36 +21,74 @@ interface Offen {
   stand: FortschrittSetzen;
 }
 
-const gleich = (a: FortschrittSetzen | null, b: FortschrittSetzen) =>
-  a !== null &&
-  !b.vonVorn &&
-  a.locator === b.locator &&
-  (a.sekunden ?? null) === (b.sekunden ?? null) &&
-  a.anteil === b.anteil &&
-  (a.fertig ?? null) === (b.fertig ?? null);
+/** Vergleichbare Stelle eines Stands (Server- oder eigener); fertig: false zählt wie null. */
+interface Stelle {
+  anteil: number;
+  locator: string | null;
+  sekunden: number | null;
+  fertig: true | null;
+}
 
+const stelle = (f: Fortschritt | FortschrittSetzen): Stelle => ({
+  anteil: f.anteil,
+  locator: f.locator,
+  sekunden: f.sekunden ?? null,
+  fertig: f.fertig === true ? true : null,
+});
+
+const gleich = (a: Stelle | null, b: Stelle) =>
+  a !== null && a.locator === b.locator && a.sekunden === b.sekunden && a.anteil === b.anteil && a.fertig === b.fertig;
+
+/** sessionStorage kann voll oder gesperrt sein; dann bleibt der Stand nur im Speicher offen. */
+function ablegen(k: string, wert: string | null) {
+  try {
+    if (wert === null) sessionStorage.removeItem(k);
+    else sessionStorage.setItem(k, wert);
+  } catch {
+    // nichts zu tun
+  }
+}
+
+/**
+ * Speicherer für ein geöffnetes Buch.
+ *
+ * `opts.start` ist der Stand, mit dem das Buch geöffnet wurde (Server-Stand oder Anfang). Eine Meldung
+ * derselben Stelle schreibt nichts. Leser melden erst nach dem ersten Sprung an die Startstelle, sonst
+ * würde die Anfangsposition (Seite 0) den gespeicherten Stand überschreiben.
+ */
 export class Speicherer {
   /** Angemeldetes Konto; setzt die Sitzung. */
   static konto: string | null = null;
 
   /** Sendet alle offenen Stände des angemeldeten Kontos (nach dem Anmelden). */
   static async nachreichen(): Promise<void> {
-    const schluessel = Object.keys(sessionStorage).filter((k) => k.startsWith(PRAEFIX));
+    let schluessel: string[];
+    try {
+      schluessel = Object.keys(sessionStorage).filter((k) => k.startsWith(PRAEFIX));
+    } catch {
+      return;
+    }
     for (const k of schluessel) {
+      let roh: string | null;
       let offen: Offen;
       try {
-        offen = JSON.parse(sessionStorage.getItem(k) ?? '') as Offen;
+        roh = sessionStorage.getItem(k);
+        offen = JSON.parse(roh ?? '') as Offen;
       } catch {
-        sessionStorage.removeItem(k);
+        ablegen(k, null);
         continue;
       }
       if (offen.konto !== Speicherer.konto) continue;
       try {
         await api.fortschrittSetzen(k.slice(PRAEFIX.length), offen.stand);
-        // Nur entfernen, wenn inzwischen kein neuerer Stand hinterlegt wurde.
-        if (sessionStorage.getItem(k) === JSON.stringify(offen)) sessionStorage.removeItem(k);
       } catch {
-        // Bleibt offen; beim nächsten Anlass nochmals.
+        continue; // bleibt offen; beim nächsten Anlass nochmals
+      }
+      // Nur entfernen, wenn inzwischen kein neuerer Stand hinterlegt wurde.
+      try {
+        if (sessionStorage.getItem(k) === roh) sessionStorage.removeItem(k);
+      } catch {
+        // nichts zu tun
       }
     }
   }
@@ -60,10 +98,10 @@ export class Speicherer {
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** Neuester gemeldeter, noch nicht gespeicherter Stand. */
   private offen: FortschrittSetzen | null = null;
-  /** Zuletzt erfolgreich gespeicherter Stand. */
-  private gespeichert: FortschrittSetzen | null = null;
-  /** Zeit des letzten eigenen Saves (anfangs: Öffnen des Buchs). */
-  private gespeichertUm: number;
+  /** Zuletzt gespeicherte Stelle (anfangs: Startstand). */
+  private gespeichert: Stelle | null;
+  /** Zuletzt vom Server gesehene Stelle (Startstand oder letzte Prüfung). */
+  private serverGesehen: Stelle | null;
   private verborgenSeit: number | null = null;
   /** Speicherungen laufen nacheinander, nie zwei gleichzeitig. */
   private kette: Promise<void> = Promise.resolve();
@@ -78,11 +116,12 @@ export class Speicherer {
 
   constructor(
     private readonly buchId: string,
-    opts: { verzoegerungMs?: number; jetzt?: () => number } = {},
+    opts: { verzoegerungMs?: number; jetzt?: () => number; start?: Fortschritt | FortschrittSetzen } = {},
   ) {
     this.verzoegerungMs = opts.verzoegerungMs ?? 2000;
     this.jetzt = opts.jetzt ?? Date.now;
-    this.gespeichertUm = this.jetzt();
+    this.gespeichert = opts.start ? stelle(opts.start) : null;
+    this.serverGesehen = this.gespeichert;
     window.addEventListener('pagehide', this.beiPagehide);
     document.addEventListener('visibilitychange', this.beiSichtbarkeit);
   }
@@ -94,11 +133,11 @@ export class Speicherer {
     this.timer = setTimeout(() => void this.sofort(), this.verzoegerungMs);
   }
 
-  /** Speichert den offenen Stand jetzt. */
+  /** Speichert den offenen Stand jetzt. Wird nie abgelehnt. */
   sofort(o: { keepalive?: boolean } = {}): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.kette = this.kette.then(() => this.speichern(o.keepalive ?? false));
+    this.kette = this.kette.then(() => this.speichern(o.keepalive ?? false)).catch(() => {});
     return this.kette;
   }
 
@@ -110,8 +149,13 @@ export class Speicherer {
   }
 
   /**
-   * War der Tab länger als PAUSE_PRUEFEN_AB_MS verborgen, holt er den Server-Stand. Liefert ihn, wenn
-   * er jünger als der eigene letzte Save ist und an einer anderen Stelle steht; sonst null.
+   * War der Tab länger als PAUSE_PRUEFEN_AB_MS verborgen, holt er den Server-Stand und liefert ihn, wenn
+   * anderswo weitergelesen wurde; sonst null. Entschieden wird nur nach Inhalt, nie nach Zeitstempel
+   * (Browser- und Server-Uhr können abweichen), wie `fremdeSekunden` der App:
+   * - Hörbuch: mehr als 5 s weg von der eigenen und der zuletzt gespeicherten Stelle, nicht fertig.
+   * - E-Book/Comic: Locator anders als zuletzt vom Server gesehen und als zuletzt gesendet; ohne
+   *   beides zählt die Abweichung des Anteils von `lokalAnteil`.
+   * Ein einmal gesehener Server-Stand wird nicht nochmals angeboten.
    */
   async pruefeFremd(lokalAnteil: number): Promise<Fortschritt | null> {
     const seit = this.verborgenSeit;
@@ -123,15 +167,17 @@ export class Speicherer {
     } catch {
       return null;
     }
-    if (server === null || server.aktualisiert <= this.gespeichertUm) return null;
-    const eigen = this.offen ?? this.gespeichert;
+    if (server === null) return null;
+    const gesehen = this.serverGesehen;
+    this.serverGesehen = stelle(server);
     if (server.sekunden != null) {
-      // Wie die App: anderswo fertig gehört springt nicht, kleine Abweichungen auch nicht.
       if (server.fertig) return null;
-      const s = eigen?.sekunden;
-      return s == null || Math.abs(server.sekunden - s) > FREMD_ABWEICHUNG_S ? server : null;
+      const weit = (s: number | null | undefined) => s == null || Math.abs(server.sekunden! - s) > FREMD_ABWEICHUNG_S;
+      const lokal = this.offen?.sekunden ?? this.gespeichert?.sekunden;
+      return weit(lokal) && weit(this.gespeichert?.sekunden) && weit(gesehen?.sekunden) ? server : null;
     }
-    if (eigen) return server.locator !== eigen.locator ? server : null;
+    const bekannt = [gesehen, this.gespeichert].filter((x): x is Stelle => x !== null);
+    if (bekannt.length > 0) return bekannt.every((b) => b.locator !== server.locator) ? server : null;
     return Math.abs(server.anteil - lokalAnteil) > ANTEIL_SCHWELLE ? server : null;
   }
 
@@ -142,9 +188,10 @@ export class Speicherer {
   private async speichern(keepalive: boolean): Promise<void> {
     const f = this.offen;
     if (f === null) return;
-    if (gleich(this.gespeichert, f)) {
+    // «Von vorn» geht immer; sonst nichts senden, was schon so gespeichert ist.
+    if (!f.vonVorn && gleich(this.gespeichert, stelle(f))) {
       this.offen = null;
-      sessionStorage.removeItem(this.schluessel);
+      ablegen(this.schluessel, null);
       return;
     }
     try {
@@ -152,15 +199,14 @@ export class Speicherer {
     } catch {
       // Netz weg, Serverfehler oder abgelaufen: offen lassen, der nächste Anlass versucht es nochmals.
       const offen: Offen = { konto: Speicherer.konto, stand: f };
-      sessionStorage.setItem(this.schluessel, JSON.stringify(offen));
+      ablegen(this.schluessel, JSON.stringify(offen));
       return;
     }
-    this.gespeichert = f;
-    this.gespeichertUm = this.jetzt();
+    this.gespeichert = stelle(f);
     // Während des Aufrufs kann ein neuerer Stand gemeldet worden sein; der bleibt offen.
     if (this.offen === f) {
       this.offen = null;
-      sessionStorage.removeItem(this.schluessel);
+      ablegen(this.schluessel, null);
     }
   }
 }

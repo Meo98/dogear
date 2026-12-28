@@ -48,7 +48,12 @@ export function seiteAusLocator(json: string | null, anzahl: number): number {
   }
 }
 
-/** «Von vorn beginnen» wie `DetailViewModel.vonVorn`: Hörbücher mit sekunden = 0. */
-export function vonVornSetzen(istHoerbuch: boolean): FortschrittSetzen {
-  return { anteil: 0, locator: null, sekunden: istHoerbuch ? 0 : null, vonVorn: true };
+/**
+ * «Von vorn beginnen» wie `DetailViewModel.vonVorn`: Hörbücher mit sekunden = 0. Eine bekannte
+ * Dauer geht mit (wie `FortschrittSpeicher.ruecksetzen`); der Server reicht sie als ABS-duration weiter.
+ */
+export function vonVornSetzen(istHoerbuch: boolean, dauer?: number): FortschrittSetzen {
+  const f: FortschrittSetzen = { anteil: 0, locator: null, sekunden: istHoerbuch ? 0 : null, vonVorn: true };
+  if (dauer !== undefined) f.dauer = dauer;
+  return f;
 }
