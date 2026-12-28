@@ -10,7 +10,7 @@
   import Blatt from '../../lib/ui/Blatt.svelte';
   import { api } from '../../lib/api/api';
   import type { Fortschritt } from '../../lib/api/modelle';
-  import { gehe } from '../../lib/router';
+  import { zurueckOder } from '../../lib/router';
   import { epubSetzen } from '../fortschritt';
   import { Speicherer } from '../speicherer';
   import { PublikationFehler, mitTextstelle, nahAmStart, ohneText, publikationLaden, startLocator } from './readium';
@@ -218,12 +218,7 @@
   }
 
   /** C14: ohne vorherigen Eintrag der App (direkt geöffnete Adresse) zur Detailseite. */
-  function zurueck() {
-    const nav = (window as { navigation?: { currentEntry?: { index: number } | null } }).navigation;
-    const vorher = nav?.currentEntry ? nav.currentEntry.index > 0 : history.length > 1;
-    if (vorher) history.back();
-    else gehe({ seite: 'buch', id }, undefined, true);
-  }
+  const zurueck = () => zurueckOder({ seite: 'buch', id });
 
   const inhalt = $derived(zustand.art === 'fertig' ? (zustand.publikation.manifest.toc?.items ?? []) : []);
   const prozent = $derived(anteil === null ? null : Math.round(anteil * 100));

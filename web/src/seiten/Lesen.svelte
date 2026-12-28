@@ -7,7 +7,7 @@
   import ComicLeser from '../lesen/comic/ComicLeser.svelte';
   import { api } from '../lib/api/api';
   import type { BuchDetail } from '../lib/api/modelle';
-  import { zurueck } from '../lib/router';
+  import { zurueckOder } from '../lib/router';
 
   let { id }: { id: string } = $props();
 
@@ -55,7 +55,7 @@
 {:else}
   <div class="lesen">
     <header class="leiste">
-      <button type="button" class="symbolknopf" aria-label="Zurück" onclick={zurueck}>
+      <button type="button" class="symbolknopf" aria-label="Zurück" onclick={() => zurueckOder({ seite: 'buch', id })}>
         <Symbol name="arrow_back" />
       </button>
       {#if zustand.art === 'fertig'}<span class="titel">{zustand.buch.kurz.titel}</span>{/if}

@@ -122,7 +122,8 @@ describe('Start', () => {
     await fireEvent.click(within(fuerDich).getByRole('button', { name: /Das Schloss/ }));
     expect(route.ziel).toEqual({ seite: 'fund' });
     expect(route.zustand).toEqual(FUND);
-    expect(history.state).toEqual(FUND);
+    // Der Fund liegt im Umschlag des Routers in history.state (übersteht Neuladen).
+    expect((history.state as { daten: unknown }).daten).toEqual(FUND);
   });
 
   it('berechnungFragtNachUndGibtMitNochmalsAuf', async () => {

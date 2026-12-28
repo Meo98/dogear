@@ -87,11 +87,22 @@ export function pfadVon(z: Ziel): string {
   }
 }
 
+// In history.state liegt ein Umschlag: `intern` sagt, ob vor diesem Eintrag ein Eintrag der App liegt
+// (dann führt history.back() in der App zurück, C14), `daten` ist der Zustand der Seite (z. B. der Fund).
+type Umschlag = { liber: 1; intern: boolean; daten: unknown };
+
+function umschlag(state: unknown): Umschlag | null {
+  return typeof state === 'object' && state !== null && (state as Umschlag).liber === 1 ? (state as Umschlag) : null;
+}
+
+/** Der Seitenzustand aus history.state; ein fremder Zustand (ohne Umschlag) zählt als null. */
+const datenAus = (state: unknown): unknown => umschlag(state)?.daten ?? null;
+
 // Aktueller Stand; Svelte erfährt Änderungen über createSubscriber (Runen-Reaktivität
 // in einer normalen .ts-Datei).
 let aktuell: { ziel: Ziel; zustand: unknown } = {
   ziel: zielAus(new URL(location.href)),
-  zustand: history.state,
+  zustand: datenAus(history.state),
 };
 let melden: (() => void) | undefined;
 const abonnieren = createSubscriber((aktualisieren) => {
@@ -120,17 +131,24 @@ export const route: { readonly ziel: Ziel; readonly zustand: unknown } = {
 
 /** Navigiert zu `z`. `zustand` landet in history.state (z. B. der Fund). */
 export function gehe(z: Ziel, zustand?: unknown, ersetzen = false) {
-  const wert = zustand ?? null;
+  const daten = zustand ?? null;
+  // Ersetzen behält, ob ein App-Eintrag davor liegt; ein neuer Eintrag hat immer einen.
+  const intern = ersetzen ? (umschlag(history.state)?.intern ?? false) : true;
+  const wert: Umschlag = { liber: 1, intern, daten };
   if (ersetzen) history.replaceState(wert, '', pfadVon(z));
   else history.pushState(wert, '', pfadVon(z));
-  setze(z, wert);
+  setze(z, daten);
 }
 
-/** Einen Schritt zurück in der Browser-Geschichte. */
-export function zurueck() {
-  history.back();
+/**
+ * «Zurück» der Leser und des Players (C14): mit einem App-Eintrag davor einen Schritt zurück,
+ * sonst (direkt geöffnete Adresse) ersetzend zu `ziel`, damit «Zurück» nie aus der App führt.
+ */
+export function zurueckOder(ziel: Ziel) {
+  if (umschlag(history.state)?.intern) history.back();
+  else gehe(ziel, undefined, true);
 }
 
 window.addEventListener('popstate', (e) => {
-  setze(zielAus(new URL(location.href)), e.state);
+  setze(zielAus(new URL(location.href)), datenAus(e.state));
 });

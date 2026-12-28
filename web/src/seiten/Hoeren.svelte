@@ -9,7 +9,7 @@
   import { api } from '../lib/api/api';
   import type { HoerbuchInhalt } from '../lib/api/modelle';
   import { restText } from '../lib/format';
-  import { gehe } from '../lib/router';
+  import { zurueckOder } from '../lib/router';
   import { SCHLAFTIMER_MINUTEN } from '../hoeren/schlaftimer';
   import { TEMPI, spieler } from '../hoeren/spieler.svelte';
   import { zeitText } from '../hoeren/zeitachse';
@@ -43,12 +43,7 @@
   );
 
   /** C14: ohne vorherigen Eintrag der App (direkt geöffnete Adresse) zur Detailseite. */
-  function zurueck() {
-    const nav = (window as { navigation?: { currentEntry?: { index: number } | null } }).navigation;
-    const vorher = nav?.currentEntry ? nav.currentEntry.index > 0 : history.length > 1;
-    if (vorher) history.back();
-    else gehe({ seite: 'buch', id }, undefined, true);
-  }
+  const zurueck = () => zurueckOder({ seite: 'buch', id });
 
   function schlafWahl(w: number | 'kapitel' | null) {
     schlafOffen = false;

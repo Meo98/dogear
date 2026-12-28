@@ -10,7 +10,7 @@
   import Laden from '../../lib/ui/Laden.svelte';
   import Symbol from '../../lib/ui/Symbol.svelte';
   import { api } from '../../lib/api/api';
-  import { gehe } from '../../lib/router';
+  import { zurueckOder } from '../../lib/router';
   import { Speicherer } from '../speicherer';
   import { pdfSetzen, pdfStart } from './pdfLocator';
 
@@ -204,12 +204,7 @@
   }
 
   /** C14: ohne vorherigen Eintrag der App (direkt geöffnete Adresse) zur Detailseite. */
-  function zurueck() {
-    const nav = (window as { navigation?: { currentEntry?: { index: number } | null } }).navigation;
-    const vorher = nav?.currentEntry ? nav.currentEntry.index > 0 : history.length > 1;
-    if (vorher) history.back();
-    else gehe({ seite: 'buch', id }, undefined, true);
-  }
+  const zurueck = () => zurueckOder({ seite: 'buch', id });
 </script>
 
 <svelte:window onresize={groesseGeaendert} />

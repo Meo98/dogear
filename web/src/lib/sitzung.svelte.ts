@@ -3,6 +3,7 @@
 import { api, onAbgelaufen } from './api/api';
 import { gehe, route, zielAus } from './router';
 import { Speicherer } from '../lesen/speicherer';
+import { spieler } from '../hoeren/spieler.svelte';
 
 export const sitzung: { benutzer: string | null; geprueft: boolean } = $state({
   benutzer: null,
@@ -15,9 +16,13 @@ function angemeldet(benutzer: string) {
   void Speicherer.nachreichen();
 }
 
+/**
+ * Ersetzt den Eintrag (statt anzuhängen): nach der Anmeldung steht dort wieder die Seite, und ein
+ * direkt geöffneter Leser führt mit «Zurück» zur Detailseite statt noch einmal zu sich selbst (C14).
+ */
 function zurAnmeldung() {
   if (route.ziel.seite === 'anmelden') return;
-  gehe({ seite: 'anmelden' }, { zurueck: location.pathname + location.search });
+  gehe({ seite: 'anmelden' }, { zurueck: location.pathname + location.search }, true);
 }
 
 onAbgelaufen(() => {
@@ -50,6 +55,12 @@ export async function anmelden(benutzer: string, passwort: string): Promise<void
 
 /** Meldet ab; auch wenn der Server nicht antwortet, ist die Sitzung hier zu Ende. */
 export async function abmelden(): Promise<void> {
+  // Zuerst die Wiedergabe beenden: der Hörstand wird noch mit der Sitzung gespeichert.
+  try {
+    await spieler.beenden();
+  } catch {
+    // Speichern gescheitert: abgemeldet wird trotzdem.
+  }
   try {
     await api.abmelden();
   } catch {
