@@ -1,6 +1,7 @@
 package app.liber.server.verwaltung
 
 import app.liber.server.BuchIdPruefen
+import app.liber.server.DATEI_CSP
 import app.liber.server.Einstellungen
 import app.liber.server.abs.AbsClient
 import app.liber.server.abs.AbsFehler
@@ -18,6 +19,7 @@ import app.liber.shared.TrefferFeld
 import app.liber.shared.TrefferUebernehmen
 import app.liber.shared.VerwaltungUebersicht
 import app.liber.shared.VerwaltungsRechte
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -27,7 +29,9 @@ import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveChannel
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
@@ -132,6 +136,7 @@ fun Route.verwaltungRouten(
     anfragenDb: AnfrageDb?,
     vorschlaege: VorschlagDienst?,
     treffer: TrefferRegister,
+    coverVorschau: CoverVorschau?,
 ) {
     route("/verwaltung") {
         install(VerwaltungKontext) {
@@ -231,6 +236,22 @@ fun Route.verwaltungRouten(
                     .map { t -> t.zuTreffer(treffer.ablegen(ich.benutzerId, id, t), anbieter) }
                 call.respond(liste)
             }
+        }
+        // Cover-Vorschau eines gespeicherten Treffers: Liber holt sie nur von den Anbieter-Hosts (Ruling 7);
+        // die URL kommt allein aus dem Register, nie vom Client.
+        get("/treffer/{trefferId}/cover") {
+            val (_, ich) = call.mitRecht { it.aendern } ?: return@get
+            val t = treffer.holen(ich.benutzerId, null, call.parameters["trefferId"]!!)
+                ?: return@get call.respond(HttpStatusCode.NotFound, Fehler(TREFFER_ABGELAUFEN))
+            val url = t.cover?.takeIf { it.isNotBlank() }
+            val geliefert = url?.let { u ->
+                coverVorschau?.holen(u) { typ, bytes ->
+                    call.response.header(HttpHeaders.CacheControl, "private, max-age=1800")
+                    call.response.header("Content-Security-Policy", DATEI_CSP)
+                    call.respondBytes(bytes, typ)
+                }
+            }
+            if (geliefert == null) call.respond(HttpStatusCode.NotFound, Fehler(KEINE_VORSCHAU))
         }
         // Gewählte Felder eines gespeicherten Treffers übernehmen; der PATCH entsteht allein aus dem Treffer.
         route("/buch/{id}/abgleich") {
