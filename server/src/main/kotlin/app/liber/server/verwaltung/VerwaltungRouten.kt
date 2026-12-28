@@ -20,7 +20,9 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.hooks.CallFailed
 import io.ktor.server.plugins.BadRequestException
+import io.ktor.server.request.contentLength
 import io.ktor.server.request.receive
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
@@ -29,8 +31,11 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.util.AttributeKey
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 /** 403-Text, wenn Liber oder ABS eine Verwaltungsaktion verweigert. */
 internal const val KEINE_BERECHTIGUNG = "Keine Berechtigung"
@@ -48,6 +53,14 @@ internal const val UNGUELTIGE_ANFRAGE = "Ungültig: Anfrage"
 
 /** 409, wenn das Buch in ABS seit dem Laden des Formulars geändert wurde (`stand` ≠ `updatedAt`). */
 internal const val INZWISCHEN_GEAENDERT = "Inzwischen geändert – bitte neu laden"
+
+/** Cover-Upload: 413 über [MAX_COVER_BYTES], 415 ohne passende Magic Bytes, 411 ohne `Content-Length`. */
+internal const val COVER_ZU_GROSS = "Cover zu gross (höchstens 10 MB)"
+internal const val NUR_BILDER = "Nur JPEG, PNG oder WebP"
+internal const val LAENGE_FEHLT = "Content-Length fehlt"
+
+/** 409, wenn ABS Cover in den Buchordner schreibt (`storeCoverWithItem`, Ruling 9). */
+internal const val COVER_IM_BUCHORDNER = "Cover liegen in ABS im Buchordner – bitte in Audiobookshelf ändern"
 
 /** Warum ein Eintrag entfernt werden darf (`?grund=`); jeder Grund wird vor dem DELETE frisch bei ABS geprüft. */
 private enum class EntfernGrund(val wert: String) {
@@ -182,7 +195,45 @@ fun Route.verwaltungRouten(
                 call.respond(verwaltung.item(token, id).zuMetadatenStand())
             }
         }
+        // Roher Bildbody (kein Multipart vom Client): Grösse vor und beim Lesen begrenzt, Typ nach Magic Bytes.
+        route("/buch/{id}/cover") {
+            install(BuchIdPruefen)
+            // Prüfmodus (503) greift schon in VerwaltungKontext, vor dem Recht.
+            put {
+                val (token, rechte) = call.mitRecht { it.aendern && it.hochladen } ?: return@put
+                val id = call.parameters["id"]!!
+                if (rechte.coverImBuchordner) return@put call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
+                val laenge = call.request.contentLength()
+                    ?: return@put call.respond(HttpStatusCode.LengthRequired, Fehler(LAENGE_FEHLT))
+                if (laenge > MAX_COVER_BYTES) return@put call.respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))
+                // Der Header kann lügen: höchstens MAX_COVER_BYTES + 1 Bytes lesen, dann abbrechen.
+                val bytes = call.receiveChannel().hoechstens(MAX_COVER_BYTES)
+                    ?: return@put call.respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))
+                val endung = coverEndung(bytes)
+                    ?: return@put call.respond(HttpStatusCode.UnsupportedMediaType, Fehler(NUR_BILDER))
+                verwaltung.coverHochladen(token, id, bytes, endung)
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
     }
+}
+
+/**
+ * Liest [this] ganz, solange es höchstens [max] Bytes sind; sonst null, sobald das erste Byte darüber
+ * ankommt (der Rest wird nicht gepuffert).
+ */
+private suspend fun ByteReadChannel.hoechstens(max: Long): ByteArray? {
+    val aus = ByteArrayOutputStream()
+    val puffer = ByteArray(64 * 1024)
+    var gelesen = 0L
+    while (true) {
+        val n = readAvailable(puffer, 0, puffer.size)
+        if (n == -1) break
+        gelesen += n
+        if (gelesen > max) return null
+        aus.write(puffer, 0, n)
+    }
+    return aus.toByteArray()
 }
 
 /**

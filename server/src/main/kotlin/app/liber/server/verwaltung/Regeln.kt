@@ -229,3 +229,56 @@ internal fun mediaPatch(alt: AbsItem, neu: MetadatenAendern): JsonObject? {
     if (metadaten.isEmpty()) return null
     return buildJsonObject { put("metadata", metadaten) }
 }
+
+/** Höchstgrösse eines hochgeladenen Covers (Ruling 8); ABS selbst hat kein Limit. */
+const val MAX_COVER_BYTES = 10L * 1024 * 1024
+
+private fun ByteArray.beginntMit(vararg werte: Int, ab: Int = 0): Boolean =
+    size >= ab + werte.size && werte.indices.all { this[ab + it] == werte[it].toByte() }
+
+/**
+ * Bildtyp nach Magic Bytes (Ruling 8): `"jpg"` (`FF D8 FF`), `"png"` (`89 50 4E 47 0D 0A 1A 0A`),
+ * `"webp"` (`RIFF….WEBP`), sonst null. Nur was ABS kennt (`globals.SupportedImageTypes`); Content-Type
+ * und Dateiname des Clients zählen nie.
+ */
+internal fun bildEndung(kopf: ByteArray): String? = when {
+    kopf.beginntMit(0xFF, 0xD8, 0xFF) -> "jpg"
+    kopf.beginntMit(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) -> "png"
+    kopf.beginntMit(0x52, 0x49, 0x46, 0x46) && kopf.beginntMit(0x57, 0x45, 0x42, 0x50, ab = 8) -> "webp"
+    else -> null
+}
+
+/** MIME-Typ zu einer Endung aus [bildEndung]. */
+internal fun bildTyp(endung: String): String = when (endung) {
+    "jpg" -> "image/jpeg"
+    "png" -> "image/png"
+    "webp" -> "image/webp"
+    else -> throw IllegalArgumentException("Unbekannte Bildendung: $endung")
+}
+
+/**
+ * Markup, das in einem Bild nichts verloren hat. Ein Bild mit gültigem Kopf und solchem Inhalt ist ein
+ * Polyglot (z. B. JPEG-Kopf mit HTML dahinter) und wird abgelehnt. XMP-Metadaten (`<?xpacket`, `<x:xmpmeta`,
+ * `<rdf:`) treffen keines davon. Zufällig in komprimierten Daten: bei 6+ festen Bytes praktisch nie.
+ */
+private val VERDAECHTIGES_MARKUP = listOf("<html", "<body", "<head", "<script", "<svg", "<iframe", "<object", "<embed", "<!doctype")
+    .map { it.toByteArray(Charsets.US_ASCII) }
+
+private fun ByteArray.enthaeltOhneGrossKlein(muster: ByteArray): Boolean {
+    val erstes = muster[0]
+    outer@ for (i in 0..size - muster.size) {
+        if (this[i] != erstes) continue
+        for (j in 1 until muster.size) {
+            val b = this[i + j].toInt()
+            // Nur ASCII-Buchstaben falten; Muster ist klein geschrieben.
+            val klein = if (b in 'A'.code..'Z'.code) b + 32 else b
+            if (klein != muster[j].toInt()) continue@outer
+        }
+        return true
+    }
+    return false
+}
+
+/** Endung des Covers [bytes], wenn es ein JPEG/PNG/WebP ohne eingebettetes HTML/SVG/Skript ist; sonst null. */
+internal fun coverEndung(bytes: ByteArray): String? =
+    bildEndung(bytes)?.takeIf { VERDAECHTIGES_MARKUP.none { bytes.enthaeltOhneGrossKlein(it) } }

@@ -12,7 +12,11 @@ import io.ktor.client.request.get
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
 import io.ktor.http.ContentType
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.ConcurrentHashMap
@@ -68,6 +72,32 @@ class AbsVerwaltung(basisUrl: String, private val http: HttpClient) {
             bearerAuth(token)
             contentType(ContentType.Application.Json)
             setBody(patch)
+        }.geprueft()
+    }
+
+    /**
+     * `POST /api/items/{id}/cover` als Multipart-Feld `cover` mit dem festen Dateinamen `cover.<endung>`
+     * (ABS leitet daraus die Endung der Zieldatei ab, `CoverManager.uploadCover`). [endung] kommt allein
+     * aus [bildEndung], nie vom Client. ABS verlangt `canUpdate` und `canUpload`.
+     */
+    suspend fun coverHochladen(token: String, id: String, bytes: ByteArray, endung: String) {
+        val typ = bildTyp(endung)
+        http.post("$basis/api/items/$id/cover") {
+            bearerAuth(token)
+            setBody(
+                MultiPartFormDataContent(
+                    formData {
+                        append(
+                            "cover",
+                            bytes,
+                            Headers.build {
+                                append(HttpHeaders.ContentDisposition, "filename=\"cover.$endung\"")
+                                append(HttpHeaders.ContentType, typ)
+                            },
+                        )
+                    },
+                ),
+            )
         }.geprueft()
     }
 
