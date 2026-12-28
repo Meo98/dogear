@@ -42,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -71,9 +72,10 @@ fun main() {
     // Bibliothek, Fortschritt und Anmeldung der Routen: die eigene Bibliothek (Vorgabe) oder Audiobookshelf (`abs`).
     // Unter `nativ` als Hybrid (E19): ABS-Admins lesen aus der eigenen Bibliothek, Fortschritt über ABS (lokal
     // für Bücher ohne ABS-Gegenstück); alle anderen Konten bekommen je Anfrage den ABS-Weg.
+    // Ohne Admin-Token oder solange `buch` leer ist, auch Admins über ABS (Fix-Welle C, I3).
     val backend = hybridBauen(
         backendBauen(einst, abs, nativ) { dienst -> NativFortschritte(abs, dienst.db) },
-        abs, einst, istAdmin,
+        abs, einst, istAdmin, nativBereitFuer(absIds != null, nativ?.db),
     )
     // Unter `nativ` keine Verwaltung: `/api/verwaltung/…` antwortet 503 (Etappe 1: Verwaltung bleibt ABS).
     val mitVerwaltung = backend.art == BackendArt.ABS
@@ -187,6 +189,14 @@ internal fun backendBauen(
         val dienst = nativ ?: throw IllegalStateException("LIBER_BACKEND=nativ braucht liber.db")
         Backend(BackendArt.NATIV, AbsKonten(abs), dienst.bibliothek, fortschritte(dienst))
     }
+}
+
+/**
+ * Ob die eigene Bibliothek Admins bedienen kann (Hybrid-Weiche, I3): nur mit Admin-Token ([mitToken], sonst kein
+ * Scan und keine ID-Übernahme) und sobald `buch` mindestens ein Buch hat.
+ */
+internal fun nativBereitFuer(mitToken: Boolean, db: BibliothekDb?): suspend () -> Boolean = {
+    mitToken && db != null && !withContext(Dispatchers.IO) { db.leer() }
 }
 
 /**

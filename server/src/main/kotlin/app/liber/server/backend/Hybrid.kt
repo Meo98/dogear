@@ -11,17 +11,38 @@ import app.liber.shared.Fortschritt
 import app.liber.shared.FortschrittSetzen
 import app.liber.shared.HoerbuchInhalt
 import io.ktor.server.application.ApplicationCall
+import org.slf4j.LoggerFactory
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicBoolean
+
+private val log = LoggerFactory.getLogger("app.liber.server.backend.Hybrid")
 
 /**
  * Die Weiche je Aufrufer (E19, ersetzt das 403 aus E18 bis Etappe 2): Wer in ABS Admin ist ([istAdmin],
  * gecachte Rechte), bekommt die eigene Bibliothek; alle anderen Konten lesen unverändert über ABS weiter.
  * Zuerst wird das Token geprüft ([Aufrufer.ich], sonst 401), erst dann das Recht.
+ *
+ * Solange die eigene Bibliothek nicht bereit ist ([nativBereit] false: kein Admin-Token für die ID-Übernahme oder
+ * `buch` noch leer), bekommen auch Admins den ABS-Weg (Fix-Welle C, I3). Das steht einmal je Wechsel im Log
+ * (WARN beim Ausweichen, INFO zurück), nicht bei jeder Anfrage.
  */
-internal class Weiche(private val istAdmin: suspend (token: String) -> Boolean) {
+internal class Weiche(
+    private val istAdmin: suspend (token: String) -> Boolean,
+    private val nativBereit: suspend () -> Boolean = { true },
+) {
+    private val ausgewichen = AtomicBoolean(false)
+
     suspend fun nativ(a: Aufrufer): Boolean {
         a.ich()
-        return istAdmin(a.token)
+        if (!istAdmin(a.token)) return false
+        if (!nativBereit()) {
+            if (ausgewichen.compareAndSet(false, true)) {
+                log.warn("Eigene Bibliothek nicht bereit (kein ABS_ADMIN_TOKEN_FILE oder noch kein Buch): Admins lesen über ABS")
+            }
+            return false
+        }
+        if (ausgewichen.compareAndSet(true, false)) log.info("Eigene Bibliothek bereit: Admins lesen wieder aus ihr")
+        return true
     }
 }
 
@@ -30,8 +51,9 @@ class HybridBibliothek(
     private val nativ: Bibliothek,
     private val abs: Bibliothek,
     istAdmin: suspend (token: String) -> Boolean,
+    nativBereit: suspend () -> Boolean = { true },
 ) : Bibliothek {
-    private val weiche = Weiche(istAdmin)
+    private val weiche = Weiche(istAdmin, nativBereit)
 
     private suspend fun weg(a: Aufrufer): Bibliothek = if (weiche.nativ(a)) nativ else abs
 
@@ -62,8 +84,9 @@ class HybridFortschritte(
     private val nativ: Fortschritte,
     private val abs: Fortschritte,
     istAdmin: suspend (token: String) -> Boolean,
+    nativBereit: suspend () -> Boolean = { true },
 ) : Fortschritte {
-    private val weiche = Weiche(istAdmin)
+    private val weiche = Weiche(istAdmin, nativBereit)
 
     private suspend fun weg(a: Aufrufer): Fortschritte = if (weiche.nativ(a)) nativ else abs
 
@@ -81,13 +104,20 @@ class HybridFortschritte(
 /**
  * Das NATIV-Backend [nativ] als Hybrid (E19): Anmeldung bleibt bei [nativ], Bibliothek und Fortschritt gehen
  * je Aufrufer an die eigene Bibliothek (Admins) oder an Audiobookshelf. Ein ABS-Backend bleibt unverändert.
+ * [nativBereit] siehe [Weiche] (I3).
  */
-fun hybridBauen(nativ: Backend, abs: AbsClient, einst: Einstellungen, istAdmin: suspend (token: String) -> Boolean): Backend {
+fun hybridBauen(
+    nativ: Backend,
+    abs: AbsClient,
+    einst: Einstellungen,
+    istAdmin: suspend (token: String) -> Boolean,
+    nativBereit: suspend () -> Boolean = { true },
+): Backend {
     if (nativ.art != BackendArt.NATIV) return nativ
     return Backend(
         BackendArt.NATIV,
         nativ.konten,
-        HybridBibliothek(nativ.bibliothek, AbsBibliothek(abs, einst), istAdmin),
-        HybridFortschritte(nativ.fortschritte, AbsFortschritte(abs), istAdmin),
+        HybridBibliothek(nativ.bibliothek, AbsBibliothek(abs, einst), istAdmin, nativBereit),
+        HybridFortschritte(nativ.fortschritte, AbsFortschritte(abs), istAdmin, nativBereit),
     )
 }
