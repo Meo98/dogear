@@ -13,8 +13,17 @@ server behind it.
 
 *[Deutsch](README.de.md)*
 
-> **Status: Part 5: offline downloads and sync (built; the device test is
-> still pending).** Part 3 added search and requests via Shelfmark. Part 2 added audiobooks (player with chapters, speed, sleep timer). Part 1 (server + reading on the phone:
+> **Status: Part 5b: home screen with suggestions (built; the device test is
+> still pending).** Home shows "Continue" plus suggestion rows. Suggestions come
+> from Open Library (by topic, trending, German first); if that yields nothing,
+> Shelfmark/Hardcover is the fallback (word search, no real genre filter). Everything
+> is requested through Shelfmark. Also new: offers are checked against title and
+> author (translated titles, umlaut folding) and rated (German first, format,
+> plausible size), with an extra German search only when needed; delete a book or
+> mark it "Wrong book" (blocked per user; deleting uses your own Audiobookshelf
+> permission and applies to all accounts); covers survive restarts; underscore
+> titles are readable; other media controllers (widgets) can play, pause and seek;
+> new dog-ear icon. Part 5: offline downloads and sync. Part 3 added search and requests via Shelfmark. Part 2 added audiobooks (player with chapters, speed, sleep timer). Part 1 (server + reading on the phone:
 > EPUB, PDF, CBR/CBZ) is done. Sign-in, library, reading progress and the three
 > readers work. A web interface comes in
 > a later part. The debug build installs as "Dogear Debug" next to the release app.
@@ -22,7 +31,8 @@ server behind it.
 > [part 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md),
 > [part 2](docs/superpowers/plans/2026-12-27-dogear-teil2-hoerbuch.md),
 > [part 3](docs/superpowers/plans/2026-12-27-dogear-teil3-suche-anfordern.md),
-> [part 5](docs/superpowers/plans/2026-12-27-dogear-teil5-offline.md).
+> [part 5](docs/superpowers/plans/2026-12-27-dogear-teil5-offline.md),
+> [part 5b](docs/superpowers/plans/2026-12-27-dogear-teil5b-startseite.md).
 
 ## How it works
 

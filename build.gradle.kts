@@ -8,5 +8,5 @@ plugins {
 
 allprojects {
     group = "app.dogear"
-    version = "0.5.0"
+    version = "0.6.0"
 }

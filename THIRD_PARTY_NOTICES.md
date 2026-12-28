@@ -126,6 +126,7 @@ their licenses; see the link above for the full list.
 | Program | License | How Dogear uses it |
 | --- | --- | --- |
 | [Audiobookshelf](https://github.com/advplyr/audiobookshelf) | GPL-3.0 | Dogear talks to a separately running Audiobookshelf over its HTTP API. No Audiobookshelf code is copied into or linked with Dogear. |
+| [Open Library](https://openlibrary.org) | Data CC0 | The server queries the public Open Library API for book suggestions (title, author, subjects). The data is CC0. Covers do not come from Open Library; they still come through Shelfmark. |
 | [unrar](https://www.rarlab.com/) (RARLAB) | UnRAR license (freeware, not open source: extracting allowed, re-creating the RAR compression algorithm not) | The server calls the external `unrar` program to read CBR (RAR) comics. It is not part of this repository or the APK. The Nix package takes `unrar` from nixpkgs as a runtime dependency (the flake allows exactly this one unfree package); outside Nix you install it yourself or set `UNRAR` to its path. |
 
 ## Test-only, not shipped

@@ -13,8 +13,18 @@ und nur mit dem eigenen Server dahinter.
 
 *[English](README.md)*
 
-> **Stand: Teil 5: Offline-Downloads und Sync (gebaut; der Test am
-> echten Handy steht noch aus).** Teil 3 brachte Suchen und Anfordern über Shelfmark. Teil 2 brachte Hörbücher (Player mit Kapiteln, Tempo, Schlaftimer). Teil 1 (Server + Lesen am Handy: EPUB,
+> **Stand: Teil 5b: Startseite mit Vorschlägen (gebaut; der Test am
+> echten Handy steht noch aus).** Start zeigt «Weiterlesen» und Vorschlagsreihen. Die
+> Vorschläge kommen von Open Library (nach Thema, trending, Deutsch zuerst); liefert
+> das nichts, ist Shelfmark/Hardcover die Ausweichquelle (Wort-Suche, kein echter
+> Genre-Filter). Angefordert wird alles über Shelfmark. Neu ausserdem: Angebote
+> werden nach Titel und Autor geprüft (inkl. übersetzter Titel, Umlautfaltung) und
+> bewertet (deutsch zuerst, Format, plausible Grösse), eine deutsche Zusatzsuche läuft
+> nur bei Bedarf; Buch löschen und «Falsches Buch» (Sperre pro Benutzer; Löschen läuft
+> über die ABS-Berechtigung des eigenen Kontos und gilt für alle Konten); Cover
+> überstehen Neustarts; Unterstrich-Titel sind lesbar; fremde Medien-Controller
+> (Widgets) dürfen abspielen, pausieren und spulen; neues Eselsohr-Icon. Teil 5:
+> Offline-Downloads und Sync. Teil 3 brachte Suchen und Anfordern über Shelfmark. Teil 2 brachte Hörbücher (Player mit Kapiteln, Tempo, Schlaftimer). Teil 1 (Server + Lesen am Handy: EPUB,
 > PDF, CBR/CBZ) ist fertig. Anmeldung, Bibliothek, Lesefortschritt und die drei
 > Leseansichten laufen. Eine
 > Web-Oberfläche folgt in einem späteren Teil. Der Debug-Build läuft als
@@ -23,7 +33,8 @@ und nur mit dem eigenen Server dahinter.
 > [Teil 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md),
 > [Teil 2](docs/superpowers/plans/2026-12-27-dogear-teil2-hoerbuch.md),
 > [Teil 3](docs/superpowers/plans/2026-12-27-dogear-teil3-suche-anfordern.md),
-> [Teil 5](docs/superpowers/plans/2026-12-27-dogear-teil5-offline.md).
+> [Teil 5](docs/superpowers/plans/2026-12-27-dogear-teil5-offline.md),
+> [Teil 5b](docs/superpowers/plans/2026-12-27-dogear-teil5b-startseite.md).
 
 ## Aufbau
 
