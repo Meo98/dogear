@@ -121,6 +121,78 @@ class RegelnTest {
     }
 
     @Test
+    fun verschiedeneAutorenGleicherTitelNichtDoppelt() {
+        val items = listOf(item("a", "Die Verwandlung", autor = "Franz Kafka"), item("b", "Die Verwandlung", autor = "Ovid"))
+        assertEquals(emptyList(), doppelteGruppen(items))
+    }
+
+    @Test
+    fun bandEinsUndZweiNichtDoppelt() {
+        val items = listOf(
+            item("a", "Der Zauberer Band 1"),
+            item("b", "Der Zauberer Band 2"),
+            item("c", "Der Zauberer, Band 1"),
+        )
+        // Nur die Satzzeichen unterscheiden a und c; Band 2 bleibt allein.
+        assertEquals(listOf(listOf("a", "c")), ids(doppelteGruppen(items)))
+    }
+
+    @Test
+    fun umlautUndSzWerdenNichtUmgeschrieben() {
+        // Bewusst streng: «ß» ≠ «ss», «ü» ≠ «ue» ≠ «u» (lieber ein Doppelter zu wenig als ein falscher).
+        val items = listOf(
+            item("a", "Der Proceß"),
+            item("b", "Der Process"),
+            item("c", "Grün", autor = "Müller"),
+            item("d", "Gruen", autor = "Mueller"),
+            item("e", "Grun", autor = "Muller"),
+        )
+        assertEquals(emptyList(), doppelteGruppen(items))
+    }
+
+    @Test
+    fun umlautZusammengesetztUndZerlegtGleich() {
+        // NFC: «ü» als ein Zeichen und als «u» + Trema sind derselbe Titel.
+        val items = listOf(item("a", "Gr\u00fcn", addedAt = 1), item("b", "Gru\u0308n", addedAt = 2))
+        assertEquals(listOf(listOf("a", "b")), ids(doppelteGruppen(items)))
+    }
+
+    @Test
+    fun doppeltUeberZweiBuchBibliothekenGewollt() {
+        // Gewollt: dasselbe Buch in zwei Buch-Bibliotheken ist doppelt (Liber zeigt alle Buch-Bibliotheken als eine).
+        val items = listOf(
+            item("a", "Der Process", addedAt = 1).copy(libraryId = "lib_eins"),
+            item("b", "Der Process", addedAt = 2).copy(libraryId = "lib_zwei"),
+        )
+        assertEquals(listOf(listOf("a", "b")), ids(doppelteGruppen(items)))
+    }
+
+    /** [fehlen] fehlende und [da] vorhandene Einträge in `lib_eins`, dazu [anderswo] fehlende in `lib_zwei`. */
+    private fun bibliothek(fehlen: Int, da: Int, anderswo: Int = 0): List<AbsItem> =
+        (1..fehlen).map { item("f$it", "Fehlt $it", fehlt = true).copy(libraryId = "lib_eins") } +
+            (1..da).map { item("d$it", "Da $it").copy(libraryId = "lib_eins") } +
+            (1..anderswo).map { item("x$it", "Anderswo $it", fehlt = true).copy(libraryId = "lib_zwei") }
+
+    @Test
+    fun bibliothekWirktOfflineAbFuenfUndUeberZwanzigProzent() {
+        assertTrue(bibliothekWirktOffline(bibliothek(fehlen = 5, da = 0), "lib_eins"))
+        assertTrue(bibliothekWirktOffline(bibliothek(fehlen = 5, da = 19), "lib_eins"))
+        // Genau 20 %: noch nicht.
+        assertFalse(bibliothekWirktOffline(bibliothek(fehlen = 5, da = 20), "lib_eins"))
+        // Unter fünf fehlenden nie, auch bei 100 %.
+        assertFalse(bibliothekWirktOffline(bibliothek(fehlen = 4, da = 0), "lib_eins"))
+        // Nur dieselbe Bibliothek zählt.
+        assertFalse(bibliothekWirktOffline(bibliothek(fehlen = 1, da = 3, anderswo = 10), "lib_eins"))
+        assertTrue(bibliothekWirktOffline(bibliothek(fehlen = 1, da = 3, anderswo = 10), "lib_zwei"))
+    }
+
+    @Test
+    fun offlineZaehltNurFehlendeNichtUngueltige() {
+        val items = (1..6).map { item("u$it", "Leer $it", ungueltig = true).copy(libraryId = "lib_eins") }
+        assertFalse(bibliothekWirktOffline(items, "lib_eins"))
+    }
+
+    @Test
     fun kurzerTitelZaehltNicht() {
         val items = listOf(item("a", "X"), item("b", "X"), item("c", "?"), item("d", "?"))
         assertEquals(emptyList(), doppelteGruppen(items))

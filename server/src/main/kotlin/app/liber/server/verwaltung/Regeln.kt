@@ -25,6 +25,21 @@ private fun AbsItem.titelSchluessel(): String = normalisiert(anzeigeTitel(media.
 internal fun fehlend(items: List<AbsItem>): List<AbsItem> =
     items.filter { it.isMissing || it.isInvalid }.sortedBy { it.titelSchluessel() }
 
+/** Ab so vielen fehlenden Einträgen einer Bibliothek kann sie als nicht erreichbar gelten (Ruling V3b). */
+private const val OFFLINE_MIN_FEHLEND = 5
+
+/**
+ * Wirkt die Bibliothek [bibliothekId] nicht erreichbar (Medienordner nicht eingehängt)? Ja, wenn darin
+ * mindestens [OFFLINE_MIN_FEHLEND] Einträge fehlen (`isMissing`) und das mehr als 20 % ihrer Einträge sind.
+ * Ungültige Einträge (`isInvalid`, etwa leere Ordner) zählen nicht: Sie sprechen nicht für einen weggefallenen Ordner.
+ * Dann entfernt Liber keinen fehlenden Eintrag, sonst gingen bei einem kurz fehlenden Laufwerk alle verloren.
+ */
+internal fun bibliothekWirktOffline(items: List<AbsItem>, bibliothekId: String): Boolean {
+    val eintraege = items.filter { it.libraryId == bibliothekId }
+    val fehlen = eintraege.count { it.isMissing }
+    return fehlen >= OFFLINE_MIN_FEHLEND && fehlen * 5 > eintraege.size
+}
+
 /** ISBN nur aus Ziffern und X; null, wenn sie danach nicht 10 oder 13 Zeichen lang ist. */
 private fun isbnSchluessel(isbn: String?): String? =
     isbn?.filter { it.isDigit() || it == 'X' || it == 'x' }?.uppercase()?.takeIf { it.length == 10 || it.length == 13 }
@@ -35,6 +50,10 @@ private fun isbnSchluessel(isbn: String?): String? =
  * B = ISBN | Format. Buch und Hörbuch oder EPUB und PDF sind darum nie doppelt; ohne Autor
  * trifft ein Eintrag über A nur andere ohne Autor. In der Gruppe nach `addedAt`, die Gruppen nach
  * dem Titel ihres ersten Eintrags.
+ *
+ * Die Bibliothek gehört bewusst nicht zum Schlüssel: Dasselbe Buch in zwei Buch-Bibliotheken ist doppelt
+ * (Liber zeigt alle Buch-Bibliotheken als eine). Umlaute und «ß» werden nicht umgeschrieben («Proceß» ≠
+ * «Process»): lieber ein Doppelter zu wenig als ein falsch entfernter.
  */
 internal fun doppelteGruppen(items: List<AbsItem>): List<List<AbsItem>> {
     val eltern = IntArray(items.size) { it }

@@ -56,6 +56,12 @@ internal const val VERWALTUNG_WEG = "Verwaltung gerade nicht verfügbar"
 /** 409, wenn der Grund zum Entfernen bei der frischen Prüfung nicht mehr gilt. */
 internal const val EINTRAG_GEAENDERT = "Eintrag hat sich geändert – Liste neu laden"
 
+/** 409 beim Entfernen eines fehlenden Eintrags, der nicht in einer Buch-Bibliothek liegt (Ruling V3b). */
+internal const val NUR_BUCH_BIBLIOTHEKEN = "Nur Einträge in Buch-Bibliotheken"
+
+/** 409, wenn in der Bibliothek des Eintrags so viele fehlen, dass eher der Ordner weg ist ([bibliothekWirktOffline]). */
+internal const val BIBLIOTHEK_NICHT_ERREICHBAR = "Bibliothek wirkt nicht erreichbar – erst Ordner prüfen"
+
 /** 400, wenn der Body nicht als JSON der erwarteten Form lesbar ist. */
 internal const val UNGUELTIGE_ANFRAGE = "Ungültig: Anfrage"
 
@@ -169,7 +175,8 @@ fun Route.verwaltungRouten(
             abs.scan(token)
             call.respond(HttpStatusCode.Accepted)
         }
-        // Entfernt nur den ABS-Eintrag, nie Dateien; der Grund muss bei ABS frisch noch gelten.
+        // Entfernt nur den ABS-Eintrag, nie Dateien; der Grund muss bei ABS frisch noch gelten. «fehlt» nur in
+        // Buch-Bibliotheken und nicht, wenn die ganze Bibliothek offline wirkt (Ruling V3b).
         route("/eintrag/{id}") {
             install(BuchIdPruefen)
             delete {
@@ -177,11 +184,26 @@ fun Route.verwaltungRouten(
                 val id = call.parameters["id"]!!
                 val grund = EntfernGrund.aus(call.request.queryParameters["grund"])
                     ?: return@delete call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: grund"))
-                val giltNoch = when (grund) {
-                    EntfernGrund.FEHLT -> verwaltung.item(token, id).let { it.isMissing || it.isInvalid }
-                    EntfernGrund.DOPPELT -> doppelteGruppen(abs.itemsRoh(token)).any { g -> g.any { it.id == id } }
+                when (grund) {
+                    EntfernGrund.FEHLT -> {
+                        val item = verwaltung.item(token, id)
+                        if (!item.isMissing && !item.isInvalid) {
+                            return@delete call.respond(HttpStatusCode.Conflict, Fehler(EINTRAG_GEAENDERT))
+                        }
+                        // itemsRoh liest nur Buch-Bibliotheken: wer dort fehlt, liegt in einer anderen (Podcasts).
+                        val items = abs.itemsRoh(token)
+                        if (items.none { it.id == id }) {
+                            return@delete call.respond(HttpStatusCode.Conflict, Fehler(NUR_BUCH_BIBLIOTHEKEN))
+                        }
+                        if (bibliothekWirktOffline(items, item.libraryId)) {
+                            return@delete call.respond(HttpStatusCode.Conflict, Fehler(BIBLIOTHEK_NICHT_ERREICHBAR))
+                        }
+                    }
+                    EntfernGrund.DOPPELT ->
+                        if (doppelteGruppen(abs.itemsRoh(token)).none { g -> g.any { it.id == id } }) {
+                            return@delete call.respond(HttpStatusCode.Conflict, Fehler(EINTRAG_GEAENDERT))
+                        }
                 }
-                if (!giltNoch) return@delete call.respond(HttpStatusCode.Conflict, Fehler(EINTRAG_GEAENDERT))
                 verwaltung.eintragEntfernen(token, id)
                 nachAbsLoeschung("Eintrag entfernen") {
                     withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(ich.benutzerId, id, GELOESCHT_MELDUNG) }

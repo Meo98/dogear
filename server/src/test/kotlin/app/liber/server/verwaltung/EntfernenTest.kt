@@ -45,30 +45,42 @@ class EntfernenTest {
             .map { it.jsonObject }
             .filter { it["id"]!!.jsonPrimitive.content !in ohne }
 
-    private fun itemsAntwort(ohne: Set<String>): String =
-        JsonObject(mapOf("results" to JsonArray(items(ohne)), "total" to JsonPrimitive(items(ohne).size))).toString()
+    private fun itemsAntwort(liste: List<JsonObject>): String =
+        JsonObject(mapOf("results" to JsonArray(liste), "total" to JsonPrimitive(liste.size))).toString()
+
+    /** Kopie von `li_fehlt` (fehlt) bzw. `li_gut` (vorhanden) mit neuer [id], optional in einer anderen Bibliothek. */
+    private fun kopie(vorlage: String, id: String, bibliothek: String = "lib_buecher"): JsonObject =
+        JsonObject(
+            items().single { it["id"]!!.jsonPrimitive.content == vorlage } +
+                mapOf("id" to JsonPrimitive(id), "libraryId" to JsonPrimitive(bibliothek)),
+        )
 
     /**
      * ABS-Mock: `authorize` aus [authorize], `GET /api/items/{id}` liefert das Item aus der Fixture
-     * (mit [aenderung] angepasst), die Liste ohne [weg]; DELETE antwortet [loeschStatus]. Alles landet in [anfragen].
+     * (mit [aenderung] angepasst), die Liste ohne [weg] und mit [dazu]; [nurEinzeln] gibt es nur einzeln
+     * (etwa aus der Podcast-Bibliothek, die `itemsRoh` nie liest). DELETE antwortet [loeschStatus].
+     * Alles landet in [anfragen].
      */
     private fun abs(
         anfragen: MutableList<HttpRequestData>,
         authorize: String = admin,
         weg: Set<String> = emptySet(),
         loeschStatus: HttpStatusCode = HttpStatusCode.OK,
+        dazu: List<JsonObject> = emptyList(),
+        nurEinzeln: List<JsonObject> = emptyList(),
         aenderung: (JsonObject) -> JsonObject = { it },
     ): suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { req ->
         anfragen += req
         val pfad = req.url.encodedPath
+        val liste = items(weg) + dazu
         when {
             pfad == "/api/authorize" && req.method == HttpMethod.Post -> antwortJson(authorize)
             req.method == HttpMethod.Delete -> respond("", loeschStatus)
             pfad == "/api/libraries" -> antwort("libraries.json")
-            pfad == "/api/libraries/lib_buecher/items" -> antwortJson(itemsAntwort(weg))
+            pfad == "/api/libraries/lib_buecher/items" -> antwortJson(itemsAntwort(liste))
             pfad.startsWith("/api/items/") && req.method == HttpMethod.Get -> {
                 val id = pfad.removePrefix("/api/items/")
-                items(weg).firstOrNull { it["id"]!!.jsonPrimitive.content == id }
+                (liste + nurEinzeln).firstOrNull { it["id"]!!.jsonPrimitive.content == id }
                     ?.let { antwortJson(aenderung(it).toString()) }
                     ?: respond("", HttpStatusCode.NotFound)
             }
@@ -151,6 +163,59 @@ class EntfernenTest {
             assertEquals(HttpStatusCode.Conflict, r.status)
             assertEquals(Fehler(EINTRAG_GEAENDERT), fehler(r.bodyAsText()))
             assertEquals(emptyList(), anfragen.loeschungen())
+        }
+    }
+
+    @Test
+    fun fehltNurInBuchBibliothek() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        // Fehlt, liegt aber in der Podcast-Bibliothek: Liber entfernt dort nichts.
+        val podcast = kopie("li_fehlt", "li_podcast", bibliothek = "lib_podcasts")
+        mitAbs(abs(anfragen, nurEinzeln = listOf(podcast))) {
+            val r = entfernen("li_podcast", "fehlt")
+            assertEquals(HttpStatusCode.Conflict, r.status)
+            assertEquals(Fehler(NUR_BUCH_BIBLIOTHEKEN), fehler(r.bodyAsText()))
+            assertEquals(emptyList(), anfragen.loeschungen())
+        }
+    }
+
+    @Test
+    fun bibliothekWirktOffline409() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        // 6 Einträge + 4 fehlende Kopien: 5 von 10 fehlen (50 %, mindestens 5) – Medienordner wohl weg.
+        val fehlende = (1..4).map { kopie("li_fehlt", "li_weg$it") }
+        mitAbs(abs(anfragen, dazu = fehlende)) {
+            val r = entfernen("li_fehlt", "fehlt")
+            assertEquals(HttpStatusCode.Conflict, r.status)
+            assertEquals(Fehler(BIBLIOTHEK_NICHT_ERREICHBAR), fehler(r.bodyAsText()))
+            assertEquals(emptyList(), anfragen.loeschungen())
+        }
+    }
+
+    @Test
+    fun offlineSchutzZaehltNurDieseBibliothek() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        // 5 fehlende von 30 (≈ 17 %): unter 20 %, also darf entfernt werden.
+        val fehlende = (1..4).map { kopie("li_fehlt", "li_weg$it") }
+        val gute = (1..20).map { kopie("li_gut", "li_gut$it") }
+        mitAbs(abs(anfragen, dazu = fehlende + gute)) {
+            assertEquals(HttpStatusCode.NoContent, entfernen("li_fehlt", "fehlt").status)
+            assertEquals(1, anfragen.loeschungen().size)
+        }
+        // Fehlende in einer anderen Bibliothek zählen nicht mit (hier liefert die Liste sie trotzdem).
+        val anfragen2 = mutableListOf<HttpRequestData>()
+        val anderswo = (1..10).map { kopie("li_fehlt", "li_anderswo$it", bibliothek = "lib_andere") }
+        mitAbs(abs(anfragen2, dazu = anderswo)) {
+            assertEquals(HttpStatusCode.NoContent, entfernen("li_fehlt", "fehlt").status)
+        }
+    }
+
+    @Test
+    fun offlineSchutzGiltNichtFuerDoppelte() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        val fehlende = (1..4).map { kopie("li_fehlt", "li_weg$it") }
+        mitAbs(abs(anfragen, dazu = fehlende)) {
+            assertEquals(HttpStatusCode.NoContent, entfernen("li_verwandlung_neu", "doppelt").status)
         }
     }
 
