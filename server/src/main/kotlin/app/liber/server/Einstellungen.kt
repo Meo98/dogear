@@ -10,7 +10,7 @@ data class Einstellungen(
     val medienDir: Path,
     val cacheDir: Path,
     val shelfmarkUrl: String = "http://127.0.0.1:8084",
-    /** Hier liegt die Anfragen-DB `liber.db` (systemd StateDirectory). */
+    /** Hier liegt die Anfragen-DB `liber.db` (systemd StateDirectory); eine alte `dogear.db` wird beim Start übernommen. */
     val stateDir: Path = Paths.get("/var/lib/liber"),
     /** Datei mit dem ABS-Admin-Token für Bibliotheks-Scans; null = auf den ABS-Ordner-Watcher verlassen. */
     val absAdminTokenDatei: Path? = null,
@@ -22,7 +22,8 @@ data class Einstellungen(
 ) {
     companion object {
         fun ausUmgebung(env: Map<String, String>): Einstellungen = Einstellungen(
-            port = env["LIBER_PORT"]?.toIntOrNull() ?: 8095,
+            // DOGEAR_PORT: alter Name (bis 0.6.0), wird weiter gelesen, wenn LIBER_PORT fehlt.
+            port = (env["LIBER_PORT"] ?: env["DOGEAR_PORT"])?.toIntOrNull() ?: 8095,
             absUrl = env["ABS_URL"] ?: "http://127.0.0.1:13378",
             medienDir = Paths.get(env["MEDIEN_DIR"] ?: "/srv/medien"),
             cacheDir = Paths.get(env["CACHE_DIR"] ?: "/var/cache/liber"),

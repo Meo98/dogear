@@ -92,8 +92,9 @@ class OpenLibraryQuelleTest {
 
     @Test
     fun userAgentOhneKontakt() = runTest {
+        val version = checkNotNull(System.getProperty("liber.projektVersion")) { "Projektversion fehlt" }
         val q = quelle { req ->
-            assertEquals("Liber (self-hosted)", req.headers[HttpHeaders.UserAgent])
+            assertEquals("Liber/$version (self-hosted)", req.headers[HttpHeaders.UserAgent])
             respond(docs("A"), HttpStatusCode.OK, json)
         }
         q.beliebtIn(fantasy, "ger", 5)

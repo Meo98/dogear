@@ -1,5 +1,6 @@
 package app.liber.server.vorschlag
 
+import app.liber.server.SERVER_VERSION
 import app.liber.server.anfrage.normalisiert
 import app.liber.shared.LiberJson
 import io.ktor.client.HttpClient
@@ -45,7 +46,8 @@ class OpenLibraryQuelle(
     override val name = "openlibrary"
 
     companion object {
-        const val USER_AGENT = "Liber (self-hosted)"
+        /** Name und Version, ohne Kontaktangabe (selbst betrieben, keine zentrale Adresse). */
+        val USER_AGENT = "Liber/$SERVER_VERSION (self-hosted)"
         private const val ZEITLIMIT_MS = 15_000L
 
         fun httpClient(engine: HttpClientEngine = CIO.create { endpoint.connectTimeout = 5_000 }): HttpClient =

@@ -39,7 +39,10 @@ android {
         versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Vorgabe-Server der Anmeldemaske; kommt aus ~/.gradle/gradle.properties, nicht aus dem Repo.
-        buildConfigField("String", "STANDARD_SERVER", "\"${providers.gradleProperty("liber.server").getOrElse("")}\"")
+        // «dogear.server» ist der alte Name (bis 0.6.0) und gilt weiter, wenn «liber.server» fehlt.
+        val standardServer = providers.gradleProperty("liber.server")
+            .orElse(providers.gradleProperty("dogear.server")).getOrElse("")
+        buildConfigField("String", "STANDARD_SERVER", "\"$standardServer\"")
     }
 
     signingConfigs {

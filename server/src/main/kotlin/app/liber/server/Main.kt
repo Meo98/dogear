@@ -20,12 +20,13 @@ import io.ktor.server.netty.Netty
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 
 fun main() {
     val log = LoggerFactory.getLogger("app.liber.server.Main")
     val einst = Einstellungen.ausUmgebung(System.getenv())
     val abs = AbsClient(einst.absUrl, AbsClient.httpClient())
-    val anfragen = anfragenOeffnen(einst.stateDir.resolve("liber.db"))
+    val anfragen = anfragenDbPfad(einst.stateDir)?.let { anfragenOeffnen(it) }
     // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
     val cover = CoverRegister(coverSchluessel(einst.stateDir), anfragen?.let { CoverDb(it) })
     // Angebote ohne eigene Sprachangabe gelten als in der Vorschlagssprache gesucht (ger → de).
@@ -82,4 +83,32 @@ internal fun vorschlagQuellen(einst: Einstellungen, shelfmark: ShelfmarkClient):
             }
         }
     }.distinctBy { it.name }
+}
+
+/**
+ * Pfad der Anfragen-DB `liber.db` in [stateDir]. Gibt es sie noch nicht, aber eine `dogear.db` aus der
+ * Zeit vor der Umbenennung (bis 0.6.0), wird diese übernommen: erst `-wal` und `-shm`, zuletzt die
+ * Hauptdatei, jeweils atomar im selben Ordner. Bricht der Umzug ab, macht ihn der nächste Start fertig,
+ * denn solange `liber.db` fehlt, gilt die alte Datei weiter als Quelle. null = Umzug gescheitert.
+ */
+internal fun anfragenDbPfad(stateDir: Path): Path? {
+    val neu = stateDir.resolve("liber.db")
+    val alt = stateDir.resolve("dogear.db")
+    if (Files.exists(neu) || !Files.exists(alt)) return neu
+    try {
+        for (endung in listOf("-wal", "-shm")) {
+            val quelle = stateDir.resolve("dogear.db$endung")
+            if (Files.exists(quelle)) {
+                Files.move(quelle, stateDir.resolve("liber.db$endung"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+        Files.move(alt, neu, StandardCopyOption.ATOMIC_MOVE)
+        LoggerFactory.getLogger("app.liber.server.Main").info("Alte Datenbank {} als {} übernommen", alt, neu)
+    } catch (e: Exception) {
+        // Keine leere liber.db anlegen, sonst wäre die alte Datei für immer verdeckt: Anfragen fallen bis
+        // zum nächsten Start aus, Lesen und Hören laufen weiter.
+        LoggerFactory.getLogger("app.liber.server.Main").error("Alte Datenbank {} nicht übernommen: {}", alt, e.message)
+        return null
+    }
+    return neu
 }
