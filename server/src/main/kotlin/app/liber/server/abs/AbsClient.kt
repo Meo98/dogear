@@ -1,5 +1,6 @@
 package app.liber.server.abs
 
+import app.liber.server.bibliothek.anzeigeTitel
 import app.liber.shared.AnmeldeAntwort
 import app.liber.shared.BuchDetail
 import app.liber.shared.BuchFormat
@@ -303,15 +304,6 @@ internal suspend fun HttpResponse.geprueft(): HttpResponse {
 
 /** Regel: ebookProgress, wenn > 0, sonst progress. */
 internal fun AbsFortschritt.anteil(): Double = ebookProgress?.takeIf { it > 0 } ?: progress
-
-/**
- * Anzeige-Titel: Dateinamen-Titel ohne Leerzeichen, aber mit Unterstrichen («Die_Stadt_der_…»)
- * bekommen Leerzeichen; Titel mit Leerzeichen bleiben wie sie sind («Jede_ Frau» ist echt).
- */
-internal fun anzeigeTitel(titel: String): String {
-    if (titel.contains(' ') || !titel.contains('_')) return titel
-    return titel.replace('_', ' ').replace(Regex(" {2,}"), " ").trim().ifEmpty { titel }
-}
 
 internal fun AbsItem.zuKurz(fortschritt: Double?): BuchKurz {
     val m = media

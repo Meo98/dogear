@@ -35,7 +35,16 @@ data class AbsIch(val id: String, val benutzer: String)
 data class AbsBibliotheken(val libraries: List<AbsBibliothek>)
 
 @Serializable
-data class AbsBibliothek(val id: String, val name: String = "", val mediaType: String)
+data class AbsBibliothek(
+    val id: String,
+    val name: String = "",
+    val mediaType: String,
+    val folders: List<AbsOrdner> = emptyList(),
+)
+
+/** Ordner einer ABS-Bibliothek (absoluter Pfad, nur intern). */
+@Serializable
+data class AbsOrdner(val fullPath: String = "")
 
 @Serializable
 data class AbsItemListe(val results: List<AbsItem>)
@@ -52,6 +61,8 @@ data class AbsItem(
     val libraryId: String = "",
     /** Pfad relativ zum Bibliotheksordner; nur dieser geht nach aussen, nie `path`. */
     val relPath: String = "",
+    /** Absoluter Pfad; nur intern, geht nie nach aussen. */
+    val path: String = "",
     /** ABS findet die Dateien nicht mehr. */
     val isMissing: Boolean = false,
     /** ABS hält den Eintrag für ungültig (z. B. keine Mediendateien). */
@@ -69,6 +80,8 @@ data class AbsMedia(
     val size: Long? = null,
     val ebookFormat: String? = null,
     val ebookFile: AbsEbookDatei? = null,
+    /** Absoluter Pfad des Covers oder null. */
+    val coverPath: String? = null,
     val chapters: List<AbsKapitel> = emptyList(),
     val tracks: List<AbsSpur> = emptyList(),
 )

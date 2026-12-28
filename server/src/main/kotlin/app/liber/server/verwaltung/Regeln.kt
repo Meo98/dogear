@@ -2,9 +2,9 @@ package app.liber.server.verwaltung
 
 import app.liber.server.abs.AbsItem
 import app.liber.server.abs.AbsReihe
-import app.liber.server.abs.anzeigeTitel
 import app.liber.server.abs.zuKurz
 import app.liber.server.anfrage.normalisiert
+import app.liber.server.bibliothek.anzeigeTitel
 import app.liber.shared.MetadatenAendern
 import app.liber.shared.MetadatenStand
 import app.liber.shared.TrefferFeld
