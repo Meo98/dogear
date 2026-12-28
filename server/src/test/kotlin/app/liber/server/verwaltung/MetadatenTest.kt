@@ -24,6 +24,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -64,13 +65,22 @@ class MetadatenTest {
                 }
                 pfad == "/api/items/li_reihen/media" && req.method == HttpMethod.Patch -> {
                     val patch = LiberJson.parseToJsonElement(String(req.body.toByteArray())).jsonObject
-                    val neuerTitel = patch["metadata"]?.jsonObject?.get("title")
+                    val p = patch["metadata"]!!.jsonObject
                     val media = item["media"]!!.jsonObject
                     val meta = media["metadata"]!!.jsonObject
+                    // Wie ABS: description speichert das HTML, descriptionPlain verwirft alle Tags ohne Ersatz.
+                    val beschreibung = p["description"]?.let { d ->
+                        val html = (d as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        mapOf(
+                            "description" to (html?.let { JsonPrimitive(it) } ?: JsonNull),
+                            "descriptionPlain" to (html?.let { JsonPrimitive(absOhneTags(it)) } ?: JsonNull),
+                        )
+                    }.orEmpty()
+                    val neu = meta + listOfNotNull(p["title"]?.let { "title" to it }) + beschreibung
                     item = JsonObject(
                         item + mapOf(
                             "updatedAt" to JsonPrimitive(stand0 + 1000),
-                            "media" to JsonObject(media + ("metadata" to JsonObject(meta + listOfNotNull(neuerTitel?.let { "title" to it })))),
+                            "media" to JsonObject(media + ("metadata" to JsonObject(neu))),
                         ),
                     )
                     antwortJson("""{"updated":true,"libraryItem":$item}""")
@@ -79,6 +89,10 @@ class MetadatenTest {
             }
         }
     }
+
+    /** ABS' `stripAllTags` (htmlSanitizer.js): Tags weg ohne Ersatz, dann Entities dekodiert. */
+    private fun absOhneTags(html: String): String =
+        html.replace(Regex("<[^>]*>"), "").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
 
     private fun aendern(
         titel: String = "Die_Verwandlung",
@@ -222,6 +236,55 @@ class MetadatenTest {
         mitAbs(abs(anfragen)) {
             val r = client.get("/api/verwaltung/buch/li%2Freihen/metadaten") { bearerAuth("TEST-TOKEN") }
             assertEquals(HttpStatusCode.BadRequest, r.status)
+            assertEquals(emptyList(), anfragen.itemAufrufe())
+        }
+    }
+
+    @Test
+    fun zeilenumbruchUeberlebtSpeichernUndLesen() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen)) {
+            val r = speichern(aendern(beschreibung = "A\nB <c> & \"d\""))
+            assertEquals(HttpStatusCode.OK, r.status, r.bodyAsText())
+            assertEquals("A\nB <c> & \"d\"", stand(r.bodyAsText()).beschreibung)
+            val gelesen = client.get("/api/verwaltung/buch/li_reihen/metadaten") { bearerAuth("TEST-TOKEN") }
+            assertEquals("A\nB <c> & \"d\"", stand(gelesen.bodyAsText()).beschreibung)
+            // Nochmals unverändert gespeichert: kein zweiter PATCH, das HTML in ABS bleibt.
+            val nochmal = speichern(aendern(beschreibung = "A\nB <c> & \"d\"", stand = stand0 + 1000))
+            assertEquals(HttpStatusCode.OK, nochmal.status, nochmal.bodyAsText())
+            assertEquals(1, anfragen.patches().size)
+        }
+    }
+
+    @Test
+    fun beschreibungMitSkriptNurText() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        val boese = "<p>Gut</p><script>alert(1)</script><img src=x onerror=\"alert(2)\"><b>fett</b>"
+        mitAbs(abs(anfragen, vorDemLesen = { item ->
+            val media = item["media"]!!.jsonObject
+            val meta = media["metadata"]!!.jsonObject + ("description" to JsonPrimitive(boese))
+            JsonObject(item + ("media" to JsonObject(media + ("metadata" to JsonObject(meta)))))
+        })) {
+            val r = client.get("/api/verwaltung/buch/li_reihen/metadaten") { bearerAuth("TEST-TOKEN") }
+            val text = stand(r.bodyAsText()).beschreibung!!
+            assertEquals("Gut\nfett", text)
+            assertTrue('<' !in text && "onerror" !in text && "alert" !in text, text)
+        }
+    }
+
+    @Test
+    fun kaputtesJson400() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(abs(anfragen)) {
+            for (body in listOf("{kaputt", """{"titel":"T"}""", "[]")) {
+                val r = client.put("/api/verwaltung/buch/li_reihen/metadaten") {
+                    bearerAuth("TEST-TOKEN")
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+                assertEquals(HttpStatusCode.BadRequest, r.status, body)
+                assertEquals(Fehler("Ungültig: Anfrage"), fehler(r.bodyAsText()))
+            }
             assertEquals(emptyList(), anfragen.itemAufrufe())
         }
     }

@@ -120,10 +120,44 @@ internal fun beschreibungAlsHtml(text: String): String =
     text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
         .replace(Regex("\r?\n"), "<br>")
 
-/** Beschreibung so, wie Liber sie zeigt: der Text ohne HTML, sonst das rohe Feld. */
-private fun AbsItem.beschreibungText(): String? = media.metadata.descriptionPlain ?: media.metadata.description
+private val SKRIPT_ODER_STIL = Regex("<(script|style)\\b[^>]*>.*?</\\1\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val UMBRUCH_TAG = Regex("<br\\b[^>]*>|</(p|div|li)\\s*>", RegexOption.IGNORE_CASE)
+private val TAG = Regex("<[^>]*>")
+private val ENTITY = Regex("&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]+);")
+private val VIELE_UMBRUECHE = Regex("\\n{3,}")
+private val BENANNTE_ENTITIES = mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to "\u00a0")
 
-/** Bearbeitbarer Stand eines erweiterten Items (`?expanded=1`); `stand` ist ABS-`updatedAt`. */
+/** Eine HTML-Entity als Text; unbekannte und ungültige bleiben, wie sie sind. */
+private fun entityText(m: MatchResult): String {
+    val name = m.groupValues[1]
+    val zahl = when {
+        name.startsWith("#x") || name.startsWith("#X") -> name.drop(2).toIntOrNull(16)
+        name.startsWith("#") -> name.drop(1).toIntOrNull()
+        else -> return BENANNTE_ENTITIES[name] ?: m.value
+    }
+    return zahl?.takeIf { Character.isValidCodePoint(it) && it != 0 }?.let { String(Character.toChars(it)) } ?: m.value
+}
+
+/**
+ * ABS-Beschreibung (HTML) als reiner Text für die Clients, nie HTML. `<br>`, `</p>`, `</div>` und `</li>`
+ * werden zu Zeilenumbrüchen (höchstens zwei hintereinander), `<script>`/`<style>` fallen samt Inhalt weg,
+ * alle anderen Tags ohne Ersatz. Erst danach werden Entities dekodiert (in einem Durchgang), damit
+ * maskierte Spitzklammern Text bleiben. ABS' eigenes `descriptionPlain` taugt nicht: Es verwirft `<br>`
+ * ohne Ersatz, ein «A\nB» aus [beschreibungAlsHtml] käme als «AB» zurück.
+ */
+internal fun htmlZuText(html: String): String =
+    html.replace("\r\n", "\n")
+        .replace(SKRIPT_ODER_STIL, "")
+        .replace(UMBRUCH_TAG, "\n")
+        .replace(TAG, "")
+        .replace(ENTITY, ::entityText)
+        .replace(VIELE_UMBRUECHE, "\n\n")
+        .trim()
+
+/** Beschreibung so, wie Liber sie zeigt und vergleicht: Text aus dem ABS-HTML ([htmlZuText]). */
+private fun AbsItem.beschreibungText(): String? = media.metadata.description?.let(::htmlZuText)
+
+/** Bearbeitbarer Stand eines erweiterten Items (`?expanded=1`); `stand` ist ABS-`updatedAt`, `beschreibung` reiner Text. */
 internal fun AbsItem.zuMetadatenStand(): MetadatenStand {
     val m = media.metadata
     val erste = m.series.firstOrNull()
@@ -183,10 +217,11 @@ internal fun mediaPatch(alt: AbsItem, neu: MetadatenAendern): JsonObject? {
             )
         }
 
-        val text = neu.beschreibung.orEmpty().replace("\r\n", "\n")
+        // Verglichen wird, was Liber nach dem Speichern zeigen würde (Leerraum am Rand, \r\n, 3+ Umbrüche).
+        val text = neu.beschreibung.orEmpty().replace("\r\n", "\n").trim()
         val bisher = alt.beschreibungText().orEmpty()
         when {
-            text == bisher -> Unit
+            htmlZuText(beschreibungAlsHtml(text)) == bisher -> Unit
             text.isBlank() -> if (bisher.isNotBlank()) put("description", JsonNull)
             else -> put("description", beschreibungAlsHtml(text))
         }

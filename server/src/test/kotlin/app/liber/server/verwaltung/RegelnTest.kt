@@ -289,8 +289,9 @@ class RegelnTest {
         assertEquals("2", stand.reihenNummer)
         assertEquals("Ein Roman.", stand.beschreibung)
         assertEquals(42, stand.stand)
-        // Ohne descriptionPlain zählt das rohe Feld.
-        assertEquals("<p>x</p>", erweitert(html = "<p>x</p>", plain = null).zuMetadatenStand().beschreibung)
+        // Der Text kommt aus dem HTML (description), nicht aus descriptionPlain (das verliert Umbrüche).
+        assertEquals("x\ny", erweitert(html = "<p>x</p><p>y</p>", plain = "xy").zuMetadatenStand().beschreibung)
+        assertNull(erweitert(html = null, plain = null).zuMetadatenStand().beschreibung)
     }
 
     @Test
@@ -320,6 +321,7 @@ class RegelnTest {
         val alt = erweitert()
         // Gleich descriptionPlain: nicht schicken, das ABS-HTML bleibt.
         assertNull(mediaPatch(alt, unveraendert(alt).copy(beschreibung = "Ein Roman.")))
+        assertNull(mediaPatch(alt, unveraendert(alt).copy(beschreibung = "  Ein Roman.\r\n")))
         // Geändert: maskierter Text mit <br>.
         val m = mediaPatch(alt, unveraendert(alt).copy(beschreibung = "Ein <Roman>\nNeu"))!!["metadata"]!!.jsonObject
         assertEquals(setOf("description"), m.keys)
@@ -384,6 +386,40 @@ class RegelnTest {
         assertEquals(listOf(AbsReihe("Erzählungen", "2")), meta("""{"id":"s","name":"Erzählungen","sequence":"2"}""").series)
         assertEquals(listOf(AbsReihe("A", null), AbsReihe("B", "1")), meta("""[{"name":"A","sequence":null},{"name":"B","sequence":"1"}]""").series)
         assertEquals(emptyList(), meta("null").series)
+    }
+
+    @Test
+    fun htmlZuTextUmbrueche() {
+        assertEquals("A\nB", htmlZuText("A<br>B"))
+        assertEquals("A\nB\nC", htmlZuText("A<BR/>B<br />C"))
+        assertEquals("A\nB", htmlZuText("A<br class=\"x\">B"))
+        // Eine einzelne Spitzklammer ohne Ende ist kein Tag und frisst keinen Text.
+        assertEquals("a < b, c", htmlZuText("a < b, c"))
+        assertEquals("Eins\nZwei", htmlZuText("<p>Eins</p><p>Zwei</p>"))
+        assertEquals("Eins\n\nZwei", htmlZuText("<p>Eins</p>\n\n\n<p>Zwei</p>"))
+        assertEquals("a\nb", htmlZuText("<div>a</div>b"))
+        assertEquals("a\nb", htmlZuText("<ul><li>a</li><li>b</li></ul>"))
+        assertEquals("Ein Roman.", htmlZuText("  <p>Ein <b>Roman</b>.</p>  "))
+    }
+
+    @Test
+    fun htmlZuTextEntities() {
+        assertEquals("<b>x</b> & \"y\" 'z' \u00a0é€", htmlZuText("&lt;b&gt;x&lt;/b&gt; &amp; &quot;y&quot; &#39;z&apos; &nbsp;&#233;&#x20AC;"))
+        // Erst Tags weg, dann dekodieren: maskierte Spitzklammern bleiben Text.
+        assertEquals("&lt;", htmlZuText("&amp;lt;"))
+        assertEquals("&unbekannt;", htmlZuText("&unbekannt;"))
+    }
+
+    @Test
+    fun htmlZuTextOhneSkript() {
+        assertEquals("Gut", htmlZuText("Gut<script>alert(1)</script><style>p{}</style><img src=x onerror=alert(2)>"))
+    }
+
+    @Test
+    fun beschreibungHinUndZurueck() {
+        for (t in listOf("A\nB", "<b>x</b>\nZeile", "Tom & \"Jerry\"", "Eins\n\nZwei")) {
+            assertEquals(t, htmlZuText(beschreibungAlsHtml(t)))
+        }
     }
 }
 

@@ -19,6 +19,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.hooks.CallFailed
+import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
@@ -41,6 +42,9 @@ internal const val VERWALTUNG_WEG = "Verwaltung gerade nicht verfügbar"
 
 /** 409, wenn der Grund zum Entfernen bei der frischen Prüfung nicht mehr gilt. */
 internal const val EINTRAG_GEAENDERT = "Eintrag hat sich geändert – Liste neu laden"
+
+/** 400, wenn der Body nicht als JSON der erwarteten Form lesbar ist. */
+internal const val UNGUELTIGE_ANFRAGE = "Ungültig: Anfrage"
 
 /** 409, wenn das Buch in ABS seit dem Laden des Formulars geändert wurde (`stand` ≠ `updatedAt`). */
 internal const val INZWISCHEN_GEAENDERT = "Inzwischen geändert – bitte neu laden"
@@ -162,7 +166,12 @@ fun Route.verwaltungRouten(
             put {
                 val (token, _) = call.mitRecht { it.aendern } ?: return@put
                 val id = call.parameters["id"]!!
-                val neu = call.receive<MetadatenAendern>()
+                // Kaputtes oder unvollständiges JSON: eigene Meldung statt der Ktor-Vorgabe.
+                val neu = try {
+                    call.receive<MetadatenAendern>()
+                } catch (_: BadRequestException) {
+                    return@put call.respond(HttpStatusCode.BadRequest, Fehler(UNGUELTIGE_ANFRAGE))
+                }
                 metadatenPruefen(neu)?.let { feld ->
                     return@put call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: $feld"))
                 }
