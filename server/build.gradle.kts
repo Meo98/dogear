@@ -58,4 +58,8 @@ tasks.test {
     systemProperty("liber.vertragSchreiben", vertragSchreiben.toString())
     inputs.property("vertragSchreiben", vertragSchreiben)
     inputs.files(fileTree(vertragOrdner)).withPropertyName("vertrag")
+    // Echtes `readium` für die Live-Tests im ReadiumDienstTest; ohne READIUM werden sie übersprungen.
+    val readium = System.getenv("READIUM")?.takeIf { it.isNotBlank() }
+    if (readium != null) systemProperty("liber.readium", readium)
+    inputs.property("readium", readium ?: "")
 }

@@ -38,6 +38,8 @@ import app.liber.shared.LiberJson
 import app.liber.server.comic.ComicDienst
 import app.liber.server.comic.Groesse
 import app.liber.server.comic.SeiteNichtGefunden
+import app.liber.server.lesen.PfadVerboten
+import app.liber.server.lesen.buchPfad
 import app.liber.server.comic.UngueltigesArchiv
 import app.liber.shared.FalscheVersion
 import app.liber.shared.Fehler
@@ -74,9 +76,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
-import java.nio.file.NoSuchFileException
-import java.nio.file.Path
-import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
 
 /** Erlaubte Buch-IDs (ABS vergibt UUIDs bzw. li_…); alles andere geht nicht an ABS weiter. */
@@ -412,7 +411,7 @@ fun Application.liber(
                 get("/comic") {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
                     val id = call.parameters["id"]!!
-                    call.respond(comics.inhalt(id, comicPfad(abs, einst, token, id)))
+                    call.respond(comics.inhalt(id, buchPfad(abs, einst, token, id)))
                 }
                 get("/comic/seite/{n}") {
                     val token = call.token() ?: return@get call.nichtAngemeldet()
@@ -423,7 +422,7 @@ fun Application.liber(
                         else -> return@get call.respond(HttpStatusCode.BadRequest, Fehler("Unbekannte Grösse"))
                     }
                     val n = call.parameters["n"]!!.toIntOrNull() ?: throw SeiteNichtGefunden(-1)
-                    val datei = comics.seite(id, comicPfad(abs, einst, token, id), n, groesse)
+                    val datei = comics.seite(id, buchPfad(abs, einst, token, id), n, groesse)
                     val bytes = withContext(Dispatchers.IO) { Files.readAllBytes(datei) }
                     call.response.header(HttpHeaders.CacheControl, "max-age=31536000, immutable")
                     call.respondBytes(bytes, ContentType.Image.JPEG)
@@ -498,23 +497,6 @@ private suspend fun ausAnfrage(ichCache: IchCache, anfragenDb: AnfrageDb?, token
         throw e
     } catch (e: Exception) {
         false
-    }
-}
-
-/** Pfad ausserhalb von `medienDir` (nach Auflösen von `..` und Symlinks). */
-private class PfadVerboten : Exception("Pfad ausserhalb von medienDir")
-
-/** Archivpfad aus ABS; muss real unter `medienDir` liegen. */
-private suspend fun comicPfad(abs: AbsClient, einst: Einstellungen, token: String, id: String): Path {
-    val roh = Paths.get(abs.dateipfad(token, id))
-    return withContext(Dispatchers.IO) {
-        try {
-            val real = roh.toRealPath()
-            if (!real.startsWith(einst.medienDir.toRealPath())) throw PfadVerboten()
-            real
-        } catch (e: NoSuchFileException) {
-            throw AbsFehler(404, "Datei fehlt: $roh")
-        }
     }
 }
 

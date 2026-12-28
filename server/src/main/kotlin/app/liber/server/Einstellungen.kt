@@ -21,6 +21,8 @@ data class Einstellungen(
     val vorschlagSprache: String? = "ger",
     /** Ordner mit dem Web-Build (`index.html`, `assets/`, `pdfjs/`); null = keine Web-Oberfläche. */
     val webDir: Path? = null,
+    /** Pfad zum `readium`-Programm (EPUB/PDF fürs Web); null = kein Lesen im Browser. */
+    val readium: String? = null,
 ) {
     companion object {
         fun ausUmgebung(env: Map<String, String>): Einstellungen = Einstellungen(
@@ -37,6 +39,7 @@ data class Einstellungen(
             openLibraryUrl = env["OPENLIBRARY_URL"] ?: "https://openlibrary.org",
             vorschlagSprache = (env["VORSCHLAG_SPRACHE"] ?: "ger").trim().takeIf { it.isNotEmpty() },
             webDir = env["LIBER_WEB_DIR"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it) },
+            readium = env["READIUM"]?.takeIf { it.isNotBlank() },
         )
     }
 }
