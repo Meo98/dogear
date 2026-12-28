@@ -12,6 +12,7 @@ import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -25,6 +26,11 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import java.util.Collections
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -43,16 +49,24 @@ class CoverTest {
     private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + ByteArray(60) { (it * 3).toByte() }
     private val webp = "RIFF".toByteArray() + byteArrayOf(0x24, 0, 0, 0) + "WEBPVP8 ".toByteArray() + ByteArray(40) { 7 }
 
-    /** ABS-Mock: authorize mit [authorize], `POST /api/items/li_reihen/cover` antwortet 200. */
+    /**
+     * ABS-Mock: authorize mit [authorize] (bei jedem Aufruf neu gelesen), `POST /api/items/li_reihen/cover`
+     * wartet auf [coverFrei] und antwortet dann 200.
+     */
     private fun abs(
         anfragen: MutableList<HttpRequestData>,
         authorize: String = admin,
+        aktuell: () -> String = { authorize },
+        coverFrei: CompletableDeferred<Unit>? = null,
     ): suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { req ->
         anfragen += req
         val pfad = req.url.encodedPath
         when {
-            pfad == "/api/authorize" && req.method == HttpMethod.Post -> antwortJson(authorize)
-            pfad == "/api/items/li_reihen/cover" && req.method == HttpMethod.Post -> antwortJson("""{"success":true,"cover":"/metadata/items/li_reihen/cover.png"}""")
+            pfad == "/api/authorize" && req.method == HttpMethod.Post -> antwortJson(aktuell())
+            pfad == "/api/items/li_reihen/cover" && req.method == HttpMethod.Post -> {
+                coverFrei?.await()
+                antwortJson("""{"success":true,"cover":"/metadata/items/li_reihen/cover.png"}""")
+            }
             else -> respond("", HttpStatusCode.NotFound)
         }
     }
@@ -242,6 +256,80 @@ class CoverTest {
             }
             assertEquals(HttpStatusCode.BadRequest, r.status)
             assertEquals(emptyList(), anfragen.coverAufrufe())
+        }
+    }
+    @Test
+    fun coverImBuchordnerFrischGeprueft() {
+        val anfragen = Collections.synchronizedList(mutableListOf<HttpRequestData>())
+        var konto = admin
+        // Uhr steht: der Rechte-Cache hielte «storeCoverWithItem: false» ewig.
+        mitAbs(abs(anfragen, aktuell = { konto }), uhr = { 1_000L }) {
+            assertEquals(HttpStatusCode.OK, client.get("/api/verwaltung/rechte") { bearerAuth("TEST-TOKEN") }.status)
+            konto = coverImOrdner
+            val r = hochladen(png)
+            assertEquals(HttpStatusCode.Conflict, r.status)
+            assertEquals(Fehler(COVER_IM_BUCHORDNER), fehler(r.bodyAsText()))
+            assertEquals(emptyList(), anfragen.coverAufrufe())
+        }
+    }
+
+    @Test
+    fun uploadrechtFrischEntzogen403() {
+        val anfragen = Collections.synchronizedList(mutableListOf<HttpRequestData>())
+        var konto = admin
+        mitAbs(abs(anfragen, aktuell = { konto }), uhr = { 1_000L }) {
+            assertEquals(HttpStatusCode.OK, client.get("/api/verwaltung/rechte") { bearerAuth("TEST-TOKEN") }.status)
+            konto = ohneUpload
+            val r = hochladen(png)
+            assertEquals(HttpStatusCode.Forbidden, r.status)
+            assertEquals(emptyList(), anfragen.coverAufrufe())
+        }
+    }
+
+    @Test
+    fun hoechstensZweiUploadsGleichzeitig() {
+        val anfragen = Collections.synchronizedList(mutableListOf<HttpRequestData>())
+        val frei = CompletableDeferred<Unit>()
+        mitAbs(abs(anfragen, coverFrei = frei)) {
+            coroutineScope {
+                val erste = (1..2).map { async { hochladen(png) } }
+                // Warten, bis beide bei ABS hängen.
+                withTimeout(10_000) { while (anfragen.coverAufrufe().size < 2) delay(10) }
+                val dritte = hochladen(png)
+                assertEquals(HttpStatusCode.TooManyRequests, dritte.status)
+                assertEquals(Fehler(COVER_UPLOADS_BELEGT), fehler(dritte.bodyAsText()))
+                frei.complete(Unit)
+                erste.forEach { assertEquals(HttpStatusCode.NoContent, it.await().status) }
+            }
+            // Danach ist wieder Platz.
+            assertEquals(HttpStatusCode.NoContent, hochladen(png).status)
+            assertEquals(3, anfragen.coverAufrufe().size)
+        }
+    }
+
+    /** Schreibt erst [kopf], dann lange nichts: ein Client, der den Upload hängen lässt. */
+    private class Haengt(private val kopf: ByteArray, override val contentLength: Long) : OutgoingContent.WriteChannelContent() {
+        override val contentType = ContentType.Image.PNG
+        override suspend fun writeTo(channel: ByteWriteChannel) {
+            channel.writeFully(kopf)
+            channel.flush()
+            delay(5_000)
+        }
+    }
+
+    @Test
+    fun langsamerUpload408() {
+        val anfragen = Collections.synchronizedList(mutableListOf<HttpRequestData>())
+        mitAbs(abs(anfragen), coverUploads = CoverUploads(leseZeitMs = 200)) {
+            val r = client.put("/api/verwaltung/buch/li_reihen/cover") {
+                bearerAuth("TEST-TOKEN")
+                setBody(Haengt(png, contentLength = png.size + 1_000L))
+            }
+            assertEquals(HttpStatusCode.RequestTimeout, r.status)
+            assertEquals(Fehler(UPLOAD_ZU_LANGSAM), fehler(r.bodyAsText()))
+            assertEquals(emptyList(), anfragen.coverAufrufe())
+            // Der Platz ist wieder frei.
+            assertEquals(HttpStatusCode.NoContent, hochladen(png).status)
         }
     }
 }

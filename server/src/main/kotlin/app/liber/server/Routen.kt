@@ -19,6 +19,7 @@ import app.liber.server.vorschlag.GENRES
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.server.vorschlag.verlauf
 import app.liber.server.verwaltung.AbsVerwaltung
+import app.liber.server.verwaltung.CoverUploads
 import app.liber.server.verwaltung.CoverVorschau
 import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
 import app.liber.server.verwaltung.RechteCache
@@ -146,6 +147,8 @@ fun Application.liber(
     rechte: RechteCache? = null,
     /** null = keine Cover-Vorschau der Treffer: `/api/verwaltung/treffer/{id}/cover` antwortet 404. */
     coverVorschau: CoverVorschau? = null,
+    /** Grenzen der Cover-Uploads (gleichzeitig, Lesezeit); nur Tests ändern sie. */
+    coverUploads: CoverUploads = CoverUploads(),
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val ichCache = IchCache(abs)
@@ -492,7 +495,7 @@ fun Application.liber(
                 }
             }
             if (verwaltung != null && rechte != null) {
-                verwaltungRouten(abs, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau)
+                verwaltungRouten(abs, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads)
             } else {
                 route("/verwaltung/{...}") {
                     handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }

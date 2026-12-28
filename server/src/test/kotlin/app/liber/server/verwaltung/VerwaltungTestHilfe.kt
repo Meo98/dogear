@@ -56,6 +56,7 @@ internal object VerwaltungTestHilfe {
         uhr: () -> Long = System::currentTimeMillis,
         adminToken: String? = null,
         coverVorschau: CoverVorschau? = null,
+        coverUploads: CoverUploads = CoverUploads(),
         test: suspend ApplicationTestBuilder.() -> Unit,
     ) = testApplication {
         val http = AbsClient.httpClient(MockEngine(handler))
@@ -70,7 +71,7 @@ internal object VerwaltungTestHilfe {
         application {
             liber(
                 abs, einst, sm, db, db?.let { Abgleich(it, sm, abs, adminToken = adminToken) }, vorschlaege,
-                verwaltung = verwaltung, rechte = rechte, coverVorschau = coverVorschau,
+                verwaltung = verwaltung, rechte = rechte, coverVorschau = coverVorschau, coverUploads = coverUploads,
             )
         }
         test()

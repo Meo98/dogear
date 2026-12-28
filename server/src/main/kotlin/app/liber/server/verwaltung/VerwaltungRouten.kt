@@ -43,7 +43,9 @@ import io.ktor.util.AttributeKey
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import java.io.ByteArrayOutputStream
@@ -81,6 +83,20 @@ internal const val INZWISCHEN_GEAENDERT = "Inzwischen geändert – bitte neu la
 internal const val COVER_ZU_GROSS = "Cover zu gross (höchstens 10 MB)"
 internal const val NUR_BILDER = "Nur JPEG, PNG oder WebP"
 internal const val LAENGE_FEHLT = "Content-Length fehlt"
+
+/** 429, wenn schon [CoverUploads.max] Cover-Uploads laufen. */
+internal const val COVER_UPLOADS_BELEGT = "Gerade laufen schon andere Cover-Uploads – bitte gleich noch einmal"
+
+/** 408, wenn der Body eines Cover-Uploads nicht innerhalb von [CoverUploads.leseZeitMs] ankommt. */
+internal const val UPLOAD_ZU_LANGSAM = "Upload zu langsam – bitte noch einmal"
+
+/**
+ * Grenzen der Cover-Uploads: höchstens [max] gleichzeitig (jeder hält bis zu [MAX_COVER_BYTES] im Speicher),
+ * der Body muss innerhalb von [leseZeitMs] ganz ankommen. Einmal je Server.
+ */
+class CoverUploads(val max: Int = 2, val leseZeitMs: Long = 60_000) {
+    internal val plaetze = Semaphore(max)
+}
 
 /** 409, wenn ABS Cover in den Buchordner schreibt (`storeCoverWithItem`, Ruling 9). */
 internal const val COVER_IM_BUCHORDNER = "Cover liegen in ABS im Buchordner – bitte in Audiobookshelf ändern"
@@ -155,6 +171,7 @@ fun Route.verwaltungRouten(
     vorschlaege: VorschlagDienst?,
     treffer: TrefferRegister,
     coverVorschau: CoverVorschau?,
+    coverUploads: CoverUploads = CoverUploads(),
 ) {
     route("/verwaltung") {
         install(VerwaltungKontext) {
@@ -324,18 +341,37 @@ fun Route.verwaltungRouten(
             install(BuchIdPruefen)
             // Prüfmodus (503) greift schon in VerwaltungKontext, vor dem Recht.
             put {
-                val (token, rechte) = call.mitRecht { it.aendern && it.hochladen } ?: return@put
+                val (token, gecacht) = call.mitRecht { it.aendern && it.hochladen } ?: return@put
                 val id = call.parameters["id"]!!
-                if (rechte.coverImBuchordner) return@put call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
+                if (gecacht.coverImBuchordner) return@put call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
                 val laenge = call.request.contentLength()
                     ?: return@put call.respond(HttpStatusCode.LengthRequired, Fehler(LAENGE_FEHLT))
                 if (laenge > MAX_COVER_BYTES) return@put call.respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))
-                // Der Header kann lügen: höchstens MAX_COVER_BYTES + 1 Bytes lesen, dann abbrechen.
-                val bytes = call.receiveChannel().hoechstens(MAX_COVER_BYTES)
-                    ?: return@put call.respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))
-                val endung = coverEndung(bytes)
-                    ?: return@put call.respond(HttpStatusCode.UnsupportedMediaType, Fehler(NUR_BILDER))
-                verwaltung.coverHochladen(token, id, bytes, endung)
+                // `storeCoverWithItem` frisch, nicht aus dem 60-s-Cache: der Admin kann es gerade umgestellt haben,
+                // dann schriebe ABS das Cover in den Buchordner.
+                val frisch = verwaltung.rechte(token)
+                if (!frisch.aendern || !frisch.hochladen) {
+                    rechte.vergessen(token)
+                    return@put call.respond(HttpStatusCode.Forbidden, Fehler(KEINE_BERECHTIGUNG))
+                }
+                if (frisch.coverImBuchordner) return@put call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
+                // Jeder Upload hält bis zu 10 MB im Speicher: höchstens CoverUploads.max gleichzeitig, sonst 429.
+                if (!coverUploads.plaetze.tryAcquire()) {
+                    return@put call.respond(HttpStatusCode.TooManyRequests, Fehler(COVER_UPLOADS_BELEGT))
+                }
+                try {
+                    // Der Header kann lügen: höchstens MAX_COVER_BYTES + 1 Bytes lesen, dann abbrechen. Ein Client,
+                    // der den Body hängen lässt, hält den Platz höchstens leseZeitMs.
+                    val gelesen = withTimeoutOrNull(coverUploads.leseZeitMs) { Gelesen(call.receiveChannel().hoechstens(MAX_COVER_BYTES)) }
+                        ?: return@put call.respond(HttpStatusCode.RequestTimeout, Fehler(UPLOAD_ZU_LANGSAM))
+                    val bytes = gelesen.bytes
+                        ?: return@put call.respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))
+                    val endung = coverEndung(bytes)
+                        ?: return@put call.respond(HttpStatusCode.UnsupportedMediaType, Fehler(NUR_BILDER))
+                    verwaltung.coverHochladen(token, id, bytes, endung)
+                } finally {
+                    coverUploads.plaetze.release()
+                }
                 call.respond(HttpStatusCode.NoContent)
             }
         }
@@ -358,6 +394,9 @@ private fun AbsTreffer.zuTreffer(trefferId: String, anbieter: String): Treffer {
         hatCover = !cover.isNullOrBlank(),
     )
 }
+
+/** Ergebnis von [hoechstens] innerhalb eines Zeitlimits: [bytes] null = zu gross. */
+private class Gelesen(val bytes: ByteArray?)
 
 /**
  * Liest [this] ganz, solange es höchstens [max] Bytes sind; sonst null, sobald das erste Byte darüber
