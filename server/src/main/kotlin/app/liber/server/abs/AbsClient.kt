@@ -85,10 +85,10 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
     }
 
     /** Stösst in allen Buch-Bibliotheken einen Scan an (`POST /api/libraries/{id}/scan`, nur Admin). */
-    suspend fun scan(adminToken: String) {
-        val bibliotheken = api(adminToken, "/api/libraries").body<AbsBibliotheken>().libraries
+    suspend fun scan(token: String) {
+        val bibliotheken = api(token, "/api/libraries").body<AbsBibliotheken>().libraries
         for (bib in bibliotheken.filter { it.mediaType == "book" }) {
-            http.post("$basis/api/libraries/${bib.id}/scan") { bearerAuth(adminToken) }.geprueft()
+            http.post("$basis/api/libraries/${bib.id}/scan") { bearerAuth(token) }.geprueft()
         }
     }
 
@@ -293,11 +293,12 @@ class AbsClient(private val basisUrl: String, private val http: HttpClient) {
             bearerAuth(token)
             extra()
         }.geprueft()
+}
 
-    private suspend fun HttpResponse.geprueft(): HttpResponse {
-        if (!status.isSuccess()) throw AbsFehler(status.value, "ABS antwortete ${status.value}: ${bodyAsText().take(200)}")
-        return this
-    }
+/** Wirft [AbsFehler] mit dem ABS-Status, wenn die Antwort kein Erfolg ist. */
+internal suspend fun HttpResponse.geprueft(): HttpResponse {
+    if (!status.isSuccess()) throw AbsFehler(status.value, "ABS antwortete ${status.value}: ${bodyAsText().take(200)}")
+    return this
 }
 
 /** Regel: ebookProgress, wenn > 0, sonst progress. */

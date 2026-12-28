@@ -1,5 +1,7 @@
 package app.liber.server
 
+import org.slf4j.LoggerFactory
+import java.net.URI
 import java.nio.file.Path
 import java.nio.file.Paths
 
@@ -28,6 +30,13 @@ data class Einstellungen(
      * `https://liber.example:8924`), für Proxys, die den `Host`-Header umschreiben. Leer = nur Host-Vergleich.
      */
     val webOrigins: Set<String> = emptySet(),
+    /**
+     * Adresse der ABS-Weboberfläche (ABS_WEB_URL, z. B. `https://<host>:8922/audiobookshelf`) für den Knopf
+     * «In Audiobookshelf öffnen»; null = kein Knopf. Siehe [absWebUrlPruefen].
+     */
+    val absWebUrl: String? = null,
+    /** Prüfmodus (VERWALTUNG_NUR_LESEN=1): ändernde Verwaltungsrouten antworten 503, ohne ABS aufzurufen. */
+    val verwaltungNurLesen: Boolean = false,
 ) {
     companion object {
         fun ausUmgebung(env: Map<String, String>): Einstellungen = Einstellungen(
@@ -47,6 +56,33 @@ data class Einstellungen(
             readium = env["READIUM"]?.takeIf { it.isNotBlank() },
             webOrigins = env["LIBER_ORIGIN"].orEmpty().split(',')
                 .map { it.trim().removeSuffix("/") }.filter { it.isNotEmpty() }.toSet(),
+            absWebUrl = absWebUrlPruefen(env["ABS_WEB_URL"]),
+            verwaltungNurLesen = env["VERWALTUNG_NUR_LESEN"] == "1",
         )
+
+        /**
+         * Nur absolute `https://`-URLs, `http://` nur für `localhost`/`127.0.0.1`; ohne Zugangsdaten, Query und
+         * Fragment. Abschliessende `/` fallen weg. Ungültig = null mit Warnung (der Wert selbst kommt nicht ins Log).
+         */
+        internal fun absWebUrlPruefen(wert: String?): String? {
+            val text = wert?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val uri = try {
+                URI(text)
+            } catch (e: Exception) {
+                null
+            }
+            val schema = uri?.scheme?.lowercase()
+            val host = uri?.host?.lowercase()
+            val gueltig = uri != null && uri.isAbsolute && !uri.isOpaque && !host.isNullOrEmpty() &&
+                uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
+                (schema == "https" || (schema == "http" && host in setOf("localhost", "127.0.0.1")))
+            if (!gueltig) {
+                LoggerFactory.getLogger("app.liber.server.Einstellungen").warn(
+                    "ABS_WEB_URL ungültig (nur https, http nur für localhost; ohne Query und Fragment): kein Knopf «In Audiobookshelf öffnen»",
+                )
+                return null
+            }
+            return text.trimEnd('/')
+        }
     }
 }

@@ -17,6 +17,8 @@ import app.liber.server.vorschlag.ShelfmarkQuelle
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.server.vorschlag.VorschlagQuelle
 import app.liber.server.vorschlag.VorschlagSpeicher
+import app.liber.server.verwaltung.AbsVerwaltung
+import app.liber.server.verwaltung.RechteCache
 import app.liber.server.web.WebSitzungen
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
@@ -30,7 +32,12 @@ import kotlin.concurrent.thread
 fun main() {
     val log = LoggerFactory.getLogger("app.liber.server.Main")
     val einst = Einstellungen.ausUmgebung(System.getenv())
-    val abs = AbsClient(einst.absUrl, AbsClient.httpClient())
+    val absHttp = AbsClient.httpClient()
+    val abs = AbsClient(einst.absUrl, absHttp)
+    // Verwaltung: Rechte je Aufrufer aus ABS, nie mit dem Admin-Schlüssel.
+    val verwaltung = AbsVerwaltung(einst.absUrl, absHttp)
+    val rechte = RechteCache(verwaltung)
+    if (einst.verwaltungNurLesen) log.info("VERWALTUNG_NUR_LESEN=1: Verwaltung nur lesend (Prüfmodus)")
     val anfragen = anfragenDbPfad(einst.stateDir)?.let { anfragenOeffnen(it) }
     // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
     val cover = CoverRegister(coverSchluessel(einst.stateDir), anfragen?.let { CoverDb(it) })
@@ -79,7 +86,10 @@ fun main() {
     }
     // Nur lokal erreichbar; Tailscale Serve macht den Rest.
     embeddedServer(Netty, port = einst.port, host = "127.0.0.1") {
-        liber(abs, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen, readium?.let { PubProxy(it) })
+        liber(
+            abs, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen, readium?.let { PubProxy(it) },
+            verwaltung = verwaltung, rechte = rechte,
+        )
     }.start(wait = true)
 }
 

@@ -18,6 +18,11 @@ import app.liber.server.quelle.gueltigeQuelleId
 import app.liber.server.vorschlag.GENRES
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.server.vorschlag.verlauf
+import app.liber.server.verwaltung.AbsVerwaltung
+import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
+import app.liber.server.verwaltung.RechteCache
+import app.liber.server.verwaltung.VERWALTUNG_WEG
+import app.liber.server.verwaltung.verwaltungRouten
 import app.liber.server.web.CsrfAbgelehnt
 import app.liber.server.web.CsrfSchutz
 import app.liber.server.web.WEB_SITZUNGEN
@@ -90,7 +95,7 @@ private val BUCH_ID = Regex("[A-Za-z0-9_-]+")
 private class UngueltigeBuchId : Exception("Ungültige Buch-ID")
 
 /** Prüft `{id}` am Eingang jeder Buch-Route, noch vor der Anmeldung und vor ABS. */
-private val BuchIdPruefen = createRouteScopedPlugin("BuchIdPruefen") {
+internal val BuchIdPruefen = createRouteScopedPlugin("BuchIdPruefen") {
     onCall { call ->
         val id = call.parameters["id"]
         if (id == null || !BUCH_ID.matches(id)) throw UngueltigeBuchId()
@@ -134,6 +139,9 @@ fun Application.liber(
     webSitzungen: WebSitzungen? = null,
     /** null = kein `readium` (READIUM nicht gesetzt): `/api/buch/{id}/pub/…` antwortet 503. */
     pubProxy: PubProxy? = null,
+    /** null (eines von beiden) = keine Verwaltung: `/api/verwaltung/…` antwortet 503. */
+    verwaltung: AbsVerwaltung? = null,
+    rechte: RechteCache? = null,
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val ichCache = IchCache(abs)
@@ -144,6 +152,8 @@ fun Application.liber(
         exception<AbsFehler> { call, e ->
             when (e.status) {
                 401 -> call.respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung abgelaufen"))
+                // ABS verweigert dem Konto die Aktion (Recht entzogen, Bibliothek nicht freigegeben): kein Ausfall.
+                403 -> call.respond(HttpStatusCode.Forbidden, Fehler(KEINE_BERECHTIGUNG))
                 404 -> call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
                 else -> call.respond(HttpStatusCode.BadGateway, Fehler("Audiobookshelf antwortet nicht"))
             }
@@ -475,6 +485,13 @@ fun Application.liber(
                     call.respond(HttpStatusCode.NoContent)
                 }
             }
+            if (verwaltung != null && rechte != null) {
+                verwaltungRouten(abs, verwaltung, rechte, einst, anfragenDb, vorschlaege)
+            } else {
+                route("/verwaltung/{...}") {
+                    handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }
+                }
+            }
             // Letzte Route: Unbekanntes unter /api bleibt JSON-404 und fällt nie auf die Web-Oberfläche (index.html).
             route("{...}") {
                 handle { call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden")) }
@@ -490,7 +507,7 @@ private val log = LoggerFactory.getLogger("app.liber.server.Routen")
  * Liber-Teil nach einer schon erfolgten ABS-Löschung: Das Buch ist dann weg, also darf ein Fehler hier
  * (z. B. SQLite) die Antwort nicht kippen – sonst hielte die App das Löschen für gescheitert. Nur loggen.
  */
-private suspend fun nachAbsLoeschung(was: String, block: suspend () -> Unit) {
+internal suspend fun nachAbsLoeschung(was: String, block: suspend () -> Unit) {
     try {
         block()
     } catch (e: CancellationException) {
@@ -526,7 +543,7 @@ private suspend fun ausAnfrage(ichCache: IchCache, anfragenDb: AnfrageDb?, token
 private fun artAus(text: String?): Art? = Art.entries.firstOrNull { it.name.equals(text, ignoreCase = true) }
 
 /** ABS-Token: zuerst `Authorization: Bearer` (App), sonst die Web-Sitzung im Cookie. */
-private suspend fun ApplicationCall.token(): String? =
+internal suspend fun ApplicationCall.token(): String? =
     request.bearerToken() ?: webToken()
 
 private const val NICHT_UEBER_LIBER = "Nicht über Liber angefordert"
@@ -544,7 +561,7 @@ private suspend fun ApplicationCall.keinLoeschrecht() =
 private suspend fun ApplicationCall.genresWeg() =
     respond(HttpStatusCode.ServiceUnavailable, Fehler(GENRES_WEG))
 
-private suspend fun ApplicationCall.nichtAngemeldet() =
+internal suspend fun ApplicationCall.nichtAngemeldet() =
     respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))
 
 /**

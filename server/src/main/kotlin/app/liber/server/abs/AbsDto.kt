@@ -101,3 +101,33 @@ data class AbsFortschritt(
     val startedAt: Long = 0,
     val finishedAt: Long? = null,
 )
+
+/**
+ * `POST /api/authorize` (MiscController.authorize → Auth.getUserLoginResponsePayload): Benutzer samt Rechten
+ * und die Server-Einstellungen. Fehlt ein Feld, gilt es als nicht erlaubt.
+ */
+@Serializable
+data class AbsAuthorize(
+    val user: AbsAuthorizeBenutzer,
+    val serverSettings: AbsServerEinstellungen = AbsServerEinstellungen(),
+)
+
+/** User.toOldJSONForBrowser: `type` ist `root`, `admin`, `user` oder `guest`. */
+@Serializable
+data class AbsAuthorizeBenutzer(
+    val id: String = "",
+    val type: String = "",
+    val isActive: Boolean = false,
+    val permissions: AbsBerechtigungen = AbsBerechtigungen(),
+)
+
+@Serializable
+data class AbsBerechtigungen(
+    val update: Boolean = false,
+    val delete: Boolean = false,
+    val upload: Boolean = false,
+)
+
+/** ServerSettings.toJSONForBrowser; `storeCoverWithItem` = Cover liegen im Buchordner. */
+@Serializable
+data class AbsServerEinstellungen(val storeCoverWithItem: Boolean = false)
