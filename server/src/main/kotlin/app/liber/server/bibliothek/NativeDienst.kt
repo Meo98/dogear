@@ -1,0 +1,103 @@
+package app.liber.server.bibliothek
+
+import app.liber.server.Einstellungen
+import app.liber.server.bibliothek.lesen.AudioLeser
+import app.liber.server.bibliothek.lesen.Extraktion
+import app.liber.server.bibliothek.scan.Scanner
+import app.liber.server.bibliothek.scan.Watcher
+import app.liber.server.bibliothek.scan.Zeitplan
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import org.slf4j.LoggerFactory
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.ZoneId
+
+/**
+ * Die eigene Bibliothek, zusammengebaut aus den [Einstellungen]: Wurzeln (`buecherDir`, `hoerbuecherDir`),
+ * Extraktion, Cover, Scanner, Watcher, nächtlicher Vollscan um `scanZeit` und die [NativeBibliothek].
+ * Scanner, Watcher und Zeitplan arbeiten auf derselben Liste [wurzeln].
+ *
+ * Wurzeln, die fehlen, werden mit Warnung ausgelassen. Eine Wurzel ausserhalb von `MEDIEN_DIR` (real
+ * aufgelöst) oder zwei ineinander verschachtelte Wurzeln brechen mit [IllegalStateException] ab: Das Lesen
+ * im Web (`pubPfad`) liefert nur Dateien unter `MEDIEN_DIR` aus.
+ *
+ * [istAdmin] entscheidet, wer die eigene Bibliothek im Probebetrieb sehen darf (E18). [ffprobe] nur für Tests.
+ */
+class NativeDienst(
+    db: BibliothekDb,
+    private val einst: Einstellungen,
+    scope: CoroutineScope,
+    istAdmin: suspend (token: String) -> Boolean,
+    ffprobe: String = Werkzeuge.ffprobe,
+) {
+    private val log = LoggerFactory.getLogger(NativeDienst::class.java)
+
+    val wurzeln: List<Wurzel> = wurzelnPruefen(einst).map { (pfad, art) -> db.wurzel(pfad, art) }
+
+    /** Ohne ffprobe kein Audio: Hörbücher werden dann ungültig, E-Books gehen weiter. */
+    internal val extraktion: Extraktion = Extraktion(
+        audio = AudioLeser(ffprobe = ffprobe).takeIf { Werkzeuge.vorhanden(ffprobe) }.also {
+            if (it == null) log.warn("ffprobe ({}) nicht gefunden: Hörbücher gelten als ungültig", ffprobe)
+        },
+    )
+
+    val cover: CoverAblage = CoverAblage(einst.stateDir, einst.cacheDir)
+
+    val scanner: Scanner = Scanner(db, wurzeln, extraktion, cover)
+
+    val bibliothek: NativeBibliothek = NativeBibliothek(db, wurzeln, cover, scanner, istAdmin)
+
+    /** Im Probebetrieb kein Fortschritt (Etappe 2 ersetzt das). */
+    val fortschritte: KeineFortschritte = KeineFortschritte(istAdmin)
+
+    private val watcher = Watcher(wurzeln, scanner, scope)
+    private val zeitplan = Zeitplan(scanner, einst.scanZeit, ZoneId.systemDefault(), scope)
+    private var plan: Job? = null
+
+    /** Startet Watcher und Zeitplan (der Zeitplan scannt kurz nach dem Start einmal ganz). */
+    @Synchronized
+    fun starten() {
+        watcher.starten()
+        plan = zeitplan.starten()
+        log.info("Eigene Bibliothek: {} Wurzel(n), Vollscan täglich um {}", wurzeln.size, einst.scanZeit)
+    }
+
+    /** Beendet Watcher und Zeitplan; blockiert bis je 10 s, darum nicht aus einer Coroutine aufrufen. Idempotent. */
+    @Synchronized
+    fun stoppen() {
+        watcher.stoppen()
+        plan?.cancel()
+        plan = null
+    }
+
+    /** Die vorhandenen Wurzeln (Pfad, Art); fehlende werden geloggt, unzulässige brechen ab. */
+    private fun wurzelnPruefen(einst: Einstellungen): List<Pair<Path, WurzelArt>> {
+        val medien = try {
+            einst.medienDir.toRealPath()
+        } catch (e: IOException) {
+            throw IllegalStateException("MEDIEN_DIR ${einst.medienDir} ist nicht lesbar: ${e.message}", e)
+        }
+        val vorhanden = listOf(einst.buecherDir to WurzelArt.BUECHER, einst.hoerbuecherDir to WurzelArt.HOERBUECHER)
+            .mapNotNull { (pfad, art) ->
+                if (!Files.isDirectory(pfad)) {
+                    log.warn("Wurzel {} ({}) fehlt: ausgelassen", pfad, art.name.lowercase())
+                    return@mapNotNull null
+                }
+                val real = pfad.toRealPath()
+                check(real.startsWith(medien)) {
+                    "Wurzel $pfad liegt nicht unter MEDIEN_DIR ${einst.medienDir}: BUECHER_DIR/HOERBUECHER_DIR anpassen"
+                }
+                Triple(pfad, art, real)
+            }
+        for (a in vorhanden) {
+            for (b in vorhanden) {
+                check(a === b || !a.third.startsWith(b.third)) {
+                    "Wurzeln ${a.first} und ${b.first} sind verschachtelt: BUECHER_DIR und HOERBUECHER_DIR trennen"
+                }
+            }
+        }
+        return vorhanden.map { (pfad, art, _) -> pfad to art }
+    }
+}

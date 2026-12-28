@@ -90,7 +90,7 @@ server behind it.
 
 ```bash
 nix build github:Meo98/liber#server
-LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
+LIBER_BACKEND=abs LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
   CACHE_DIR=$HOME/.cache/liber ./result/bin/liber-server
 curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 ```
@@ -108,6 +108,11 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `ABS_WEB_URL` | empty | Address of the Audiobookshelf web interface (e.g. `https://<server>:8922/audiobookshelf`, https only, http only for localhost); unset = no "Open in Audiobookshelf" button |
 | `VERWALTUNG_NUR_LESEN` | unset | `1` = test mode: every management action that changes something, plus deleting a book and "Wrong book", answers 503 before Audiobookshelf is called. Reading progress is still saved |
 | `LIBER_ORIGIN` | empty | Extra allowed `Origin` values for the web interface (comma-separated, e.g. `https://<server>:8924`), only needed if a proxy rewrites the `Host` header |
+| `LIBER_BACKEND` | `nativ` | Where library and progress come from: `nativ` = Liber's own library (scanned from `BUECHER_DIR`/`HOERBUECHER_DIR`; needs `liber.db`; for now a trial mode: login via Audiobookshelf, admins only, no progress, no management), `abs` = everything via Audiobookshelf as up to 0.8.0. Empty or unknown values mean `nativ` (logged). Set `abs` explicitly to keep the old behaviour |
+| `LIBER_SCHATTEN` | unset | `1` = with `LIBER_BACKEND=abs`, the own library still scans in the background (fills `liber.db`) without serving requests |
+| `BUECHER_DIR` | `$MEDIEN_DIR/buecher` | E-book folder of the own library; must lie inside `MEDIEN_DIR` |
+| `HOERBUECHER_DIR` | `$MEDIEN_DIR/hoerbuecher` | Audiobook folder of the own library; must lie inside `MEDIEN_DIR` and not inside `BUECHER_DIR` |
+| `LIBER_SCAN_ZEIT` | `03:30` | Local time (`HH:mm`) of the nightly full scan of the own library; invalid values fall back to `03:30` (logged) |
 
 The Nix package (`nix build .#server`) presets `LIBER_WEB_DIR` and `READIUM`; values
 you set yourself win.
@@ -144,6 +149,7 @@ in {
     wantedBy = [ "multi-user.target" ];
     after = [ "network.target" "audiobookshelf.service" ];
     environment = {
+      LIBER_BACKEND = "abs"; # own library: "nativ" (trial mode)
       LIBER_PORT = "8095";
       ABS_URL = "http://127.0.0.1:${toString config.services.audiobookshelf.port}";
       MEDIEN_DIR = books;
@@ -175,7 +181,7 @@ Then make it reachable over HTTPS, for example with
 
 ```bash
 ./gradlew :server:installDist
-LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
+LIBER_BACKEND=abs LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
   CACHE_DIR=$HOME/.cache/liber server/build/install/liber-server/bin/liber-server
 ```
 

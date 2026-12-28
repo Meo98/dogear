@@ -104,7 +104,11 @@ data class AbsSpur(
 @Serializable
 data class AbsMetadaten(
     val title: String,
+    /** Für den Schattenvergleich (E1); die Abbildung auf [app.liber.server.bibliothek.Buch] nutzt ihn nicht. */
+    val subtitle: String? = null,
     val authorName: String? = null,
+    /** Für den Schattenvergleich (E1): Sprecher, mit «, » verbunden. */
+    val narratorName: String? = null,
     val seriesName: String? = null,
     val genres: List<String> = emptyList(),
     val description: String? = null,

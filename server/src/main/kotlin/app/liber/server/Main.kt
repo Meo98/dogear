@@ -3,8 +3,13 @@ package app.liber.server
 import app.liber.server.abs.AbsClient
 import app.liber.server.anfrage.Abgleich
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.abs.AbsKonten
 import app.liber.server.backend.Backend
+import app.liber.server.backend.BackendArt
+import app.liber.server.backend.Fortschritte
 import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.bibliothek.BibliothekDb
+import app.liber.server.bibliothek.NativeDienst
 import app.liber.server.lesen.PubProxy
 import app.liber.server.lesen.ReadiumDienst
 import app.liber.server.quelle.CoverDb
@@ -23,8 +28,12 @@ import app.liber.server.verwaltung.AbsVerwaltung
 import app.liber.server.verwaltung.CoverVorschau
 import app.liber.server.verwaltung.RechteCache
 import app.liber.server.web.WebSitzungen
+import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
@@ -37,8 +46,6 @@ fun main() {
     val einst = Einstellungen.ausUmgebung(System.getenv())
     val absHttp = AbsClient.httpClient()
     val abs = AbsClient(einst.absUrl, absHttp)
-    // Bibliothek, Fortschritt und Anmeldung der Routen: vorerst über Audiobookshelf.
-    val backend = Backend.abs(abs, einst)
     // Verwaltung: Rechte je Aufrufer aus ABS, nie mit dem Admin-Schlüssel.
     val verwaltung = AbsVerwaltung(einst.absUrl, absHttp)
     val rechte = RechteCache(verwaltung)
@@ -46,6 +53,17 @@ fun main() {
     val coverVorschau = CoverVorschau(CoverVorschau.httpClient())
     if (einst.verwaltungNurLesen) log.info("VERWALTUNG_NUR_LESEN=1: Verwaltung nur lesend (Prüfmodus)")
     val anfragen = anfragenDbPfad(einst.stateDir)?.let { anfragenOeffnen(it) }
+    // Eigene Bibliothek nur unter `nativ` oder im Schatten (LIBER_SCHATTEN=1), und nur mit liber.db.
+    // Im Probebetrieb sieht sie nur, wer in ABS Admin ist (E18).
+    val nativ = nativOeffnen(einst, anfragen) { token -> rechte.von(token).admin }
+    // Bibliothek, Fortschritt und Anmeldung der Routen: die eigene Bibliothek (Vorgabe) oder Audiobookshelf (`abs`).
+    val backend = backendBauen(einst, abs, nativ)
+    // Unter `nativ` keine Verwaltung: `/api/verwaltung/…` antwortet 503 (Etappe 1: Verwaltung bleibt ABS).
+    val mitVerwaltung = backend.art == BackendArt.ABS
+    if (!mitVerwaltung) {
+        log.warn("LIBER_BACKEND=nativ: Probebetrieb (Anmeldung über ABS, kein Fortschritt, keine Verwaltung) – nicht für den Live-Betrieb")
+    }
+    nativ?.starten()
     // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
     val cover = CoverRegister(coverSchluessel(einst.stateDir), anfragen?.let { CoverDb(it) })
     // Angebote ohne eigene Sprachangabe gelten als in der Vorschlagssprache gesucht (ger → de).
@@ -96,11 +114,55 @@ fun main() {
     }
     // Nur lokal erreichbar; Tailscale Serve macht den Rest.
     embeddedServer(Netty, port = einst.port, host = "127.0.0.1") {
+        // Der Shutdown-Hook von Ktor stoppt den Server und meldet ApplicationStopping (kein Coroutine-Kontext):
+        // Watcher und Zeitplan enden dort, bevor die Datenbank zugeht.
+        if (nativ != null) monitor.subscribe(ApplicationStopping) { nativ.stoppen() }
         liber(
             backend, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen, readium?.let { PubProxy(it) },
-            verwaltung = verwaltung, rechte = rechte, coverVorschau = coverVorschau, abs = abs,
+            verwaltung = verwaltung.takeIf { mitVerwaltung }, rechte = rechte.takeIf { mitVerwaltung },
+            coverVorschau = coverVorschau, abs = abs,
         )
     }.start(wait = true)
+}
+
+/**
+ * Die eigene Bibliothek, wenn sie gebraucht wird (`LIBER_BACKEND=nativ` oder `LIBER_SCHATTEN=1`) und `liber.db`
+ * offen ist; sonst null. Unter `nativ` bricht eine unzulässige Wurzel den Start ab, im Schatten wird sie nur
+ * geloggt, damit der Betrieb über ABS weiterläuft.
+ */
+internal fun nativOeffnen(einst: Einstellungen, anfragen: AnfrageDb?, istAdmin: suspend (String) -> Boolean): NativeDienst? {
+    if (einst.backend != BackendArt.NATIV && !einst.schatten) return null
+    val log = LoggerFactory.getLogger("app.liber.server.Main")
+    if (anfragen == null) {
+        log.error("Eigene Bibliothek braucht liber.db, die nicht offen ist")
+        return null
+    }
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    return try {
+        NativeDienst(BibliothekDb(anfragen), einst, scope, istAdmin)
+    } catch (e: IllegalStateException) {
+        log.error("Eigene Bibliothek nicht nutzbar: {}", e.message)
+        if (einst.backend == BackendArt.NATIV) throw e
+        null
+    }
+}
+
+/**
+ * Bibliothek, Fortschritt und Anmeldung nach `LIBER_BACKEND`: unter `abs` alles über Audiobookshelf wie bis 0.8.0;
+ * unter `nativ` Anmeldung über ABS, Bibliothek aus [nativ] und Fortschritt aus [fortschritte] (Vorgabe: der
+ * Platzhalter [NativeDienst.fortschritte] ohne Fortschritt; Task 19b setzt hier den Fortschritt über ABS ein).
+ */
+internal fun backendBauen(
+    einst: Einstellungen,
+    abs: AbsClient,
+    nativ: NativeDienst?,
+    fortschritte: (NativeDienst) -> Fortschritte = { it.fortschritte },
+): Backend = when (einst.backend) {
+    BackendArt.ABS -> Backend.abs(abs, einst)
+    BackendArt.NATIV -> {
+        val dienst = nativ ?: throw IllegalStateException("LIBER_BACKEND=nativ braucht liber.db")
+        Backend(BackendArt.NATIV, AbsKonten(abs), dienst.bibliothek, fortschritte(dienst))
+    }
 }
 
 /** Öffnet die Anfrage-Datenbank; null (mit Log) statt Absturz, damit Lesen und Hören weiterlaufen. */

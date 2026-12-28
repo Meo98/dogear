@@ -1,9 +1,13 @@
 package app.liber.server
 
+import app.liber.server.backend.BackendArt
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 
 /** Laufzeit-Einstellungen des Servers, aus Umgebungsvariablen gelesen. */
 data class Einstellungen(
@@ -37,28 +41,76 @@ data class Einstellungen(
     val absWebUrl: String? = null,
     /** Prüfmodus (VERWALTUNG_NUR_LESEN=1): ändernde Verwaltungsrouten sowie Löschen und «Falsches Buch» antworten 503, ohne ABS aufzurufen. */
     val verwaltungNurLesen: Boolean = false,
+    /**
+     * Woher Bibliothek und Fortschritt kommen (LIBER_BACKEND=nativ|abs). Vorgabe ist die eigene Bibliothek;
+     * `abs` (alles über Audiobookshelf wie bis 0.8.0) bleibt der ausdrückliche Rückfall.
+     */
+    val backend: BackendArt = BackendArt.NATIV,
+    /** LIBER_SCHATTEN=1: Die eigene Bibliothek scannt unter `abs` mit (füllt `liber.db`), bedient aber keine Anfrage. */
+    val schatten: Boolean = false,
+    /** Wurzel der E-Books der eigenen Bibliothek (BUECHER_DIR); muss unter [medienDir] liegen. */
+    val buecherDir: Path = medienDir.resolve("buecher"),
+    /** Wurzel der Hörbücher der eigenen Bibliothek (HOERBUECHER_DIR); muss unter [medienDir] liegen. */
+    val hoerbuecherDir: Path = medienDir.resolve("hoerbuecher"),
+    /** Uhrzeit des nächtlichen Vollscans (LIBER_SCAN_ZEIT, `HH:mm`, Ortszeit). */
+    val scanZeit: LocalTime = SCAN_ZEIT_VORGABE,
 ) {
     companion object {
-        fun ausUmgebung(env: Map<String, String>): Einstellungen = Einstellungen(
-            // DOGEAR_PORT: alter Name (bis 0.6.0), wird weiter gelesen, wenn LIBER_PORT fehlt.
-            port = (env["LIBER_PORT"] ?: env["DOGEAR_PORT"])?.toIntOrNull() ?: 8095,
-            absUrl = env["ABS_URL"] ?: "http://127.0.0.1:13378",
-            medienDir = Paths.get(env["MEDIEN_DIR"] ?: "/srv/medien"),
-            cacheDir = Paths.get(env["CACHE_DIR"] ?: "/var/cache/liber"),
-            shelfmarkUrl = env["SHELFMARK_URL"] ?: "http://127.0.0.1:8084",
-            stateDir = Paths.get(env["STATE_DIR"] ?: "/var/lib/liber"),
-            absAdminTokenDatei = env["ABS_ADMIN_TOKEN_FILE"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it) },
-            vorschlagQuellen = env["VORSCHLAG_QUELLEN"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
-                ?: listOf("openlibrary", "shelfmark"),
-            openLibraryUrl = env["OPENLIBRARY_URL"] ?: "https://openlibrary.org",
-            vorschlagSprache = (env["VORSCHLAG_SPRACHE"] ?: "ger").trim().takeIf { it.isNotEmpty() },
-            webDir = env["LIBER_WEB_DIR"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it) },
-            readium = env["READIUM"]?.takeIf { it.isNotBlank() },
-            webOrigins = env["LIBER_ORIGIN"].orEmpty().split(',')
-                .map { it.trim().removeSuffix("/") }.filter { it.isNotEmpty() }.toSet(),
-            absWebUrl = absWebUrlPruefen(env["ABS_WEB_URL"]),
-            verwaltungNurLesen = env["VERWALTUNG_NUR_LESEN"] == "1",
-        )
+        /** Vorgabe für [scanZeit]. */
+        val SCAN_ZEIT_VORGABE: LocalTime = LocalTime.of(3, 30)
+
+        fun ausUmgebung(env: Map<String, String>): Einstellungen {
+            val medienDir = Paths.get(env["MEDIEN_DIR"] ?: "/srv/medien")
+            return Einstellungen(
+                // DOGEAR_PORT: alter Name (bis 0.6.0), wird weiter gelesen, wenn LIBER_PORT fehlt.
+                port = (env["LIBER_PORT"] ?: env["DOGEAR_PORT"])?.toIntOrNull() ?: 8095,
+                absUrl = env["ABS_URL"] ?: "http://127.0.0.1:13378",
+                medienDir = medienDir,
+                cacheDir = Paths.get(env["CACHE_DIR"] ?: "/var/cache/liber"),
+                shelfmarkUrl = env["SHELFMARK_URL"] ?: "http://127.0.0.1:8084",
+                stateDir = Paths.get(env["STATE_DIR"] ?: "/var/lib/liber"),
+                absAdminTokenDatei = env["ABS_ADMIN_TOKEN_FILE"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it) },
+                vorschlagQuellen = env["VORSCHLAG_QUELLEN"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+                    ?: listOf("openlibrary", "shelfmark"),
+                openLibraryUrl = env["OPENLIBRARY_URL"] ?: "https://openlibrary.org",
+                vorschlagSprache = (env["VORSCHLAG_SPRACHE"] ?: "ger").trim().takeIf { it.isNotEmpty() },
+                webDir = env["LIBER_WEB_DIR"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it) },
+                readium = env["READIUM"]?.takeIf { it.isNotBlank() },
+                webOrigins = env["LIBER_ORIGIN"].orEmpty().split(',')
+                    .map { it.trim().removeSuffix("/") }.filter { it.isNotEmpty() }.toSet(),
+                absWebUrl = absWebUrlPruefen(env["ABS_WEB_URL"]),
+                verwaltungNurLesen = env["VERWALTUNG_NUR_LESEN"] == "1",
+                backend = backendArt(env["LIBER_BACKEND"]),
+                schatten = env["LIBER_SCHATTEN"] == "1",
+                buecherDir = env["BUECHER_DIR"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it.trim()) } ?: medienDir.resolve("buecher"),
+                hoerbuecherDir = env["HOERBUECHER_DIR"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it.trim()) }
+                    ?: medienDir.resolve("hoerbuecher"),
+                scanZeit = scanZeit(env["LIBER_SCAN_ZEIT"]),
+            )
+        }
+
+        private val log get() = LoggerFactory.getLogger("app.liber.server.Einstellungen")
+
+        /** `nativ` oder `abs` (Gross/Klein egal); fehlt der Wert: nativ; leer oder unbekannt: nativ mit Warnung. */
+        internal fun backendArt(wert: String?): BackendArt = when (wert?.trim()?.lowercase()) {
+            null, "nativ" -> BackendArt.NATIV
+            "abs" -> BackendArt.ABS
+            else -> {
+                log.warn("LIBER_BACKEND «{}» leer oder unbekannt (nativ oder abs): nativ", wert)
+                BackendArt.NATIV
+            }
+        }
+
+        /** `HH:mm` (24 h); fehlt der Wert: [SCAN_ZEIT_VORGABE]; Ungültiges: Vorgabe mit Warnung. */
+        internal fun scanZeit(wert: String?): LocalTime {
+            if (wert == null) return SCAN_ZEIT_VORGABE
+            return try {
+                LocalTime.parse(wert.trim(), DateTimeFormatter.ofPattern("HH:mm"))
+            } catch (e: DateTimeParseException) {
+                log.warn("LIBER_SCAN_ZEIT «{}» ungültig (HH:mm): Vollscan um {}", wert, SCAN_ZEIT_VORGABE)
+                SCAN_ZEIT_VORGABE
+            }
+        }
 
         /**
          * Nur absolute `https://`-URLs, `http://` nur für `localhost`/`127.0.0.1`; ohne Zugangsdaten, Query und

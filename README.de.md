@@ -90,7 +90,7 @@ und nur mit dem eigenen Server dahinter.
 
 ```bash
 nix build github:Meo98/liber#server
-LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
+LIBER_BACKEND=abs LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
   CACHE_DIR=$HOME/.cache/liber ./result/bin/liber-server
 curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 ```
@@ -108,6 +108,11 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `ABS_WEB_URL` | leer | Adresse der Audiobookshelf-Weboberfläche (z. B. `https://<server>:8922/audiobookshelf`, nur https, http nur für localhost); leer = kein Knopf «In Audiobookshelf öffnen» |
 | `VERWALTUNG_NUR_LESEN` | nicht gesetzt | `1` = Prüfmodus: jede ändernde Verwaltungsaktion, dazu Löschen eines Buchs und «Falsches Buch», antwortet 503, bevor Audiobookshelf aufgerufen wird. Der Lesestand wird weiter gespeichert |
 | `LIBER_ORIGIN` | leer | Zusätzlich erlaubte `Origin`-Werte für die Web-Oberfläche (Komma-Liste, z. B. `https://<server>:8924`), nur nötig, wenn ein Proxy den `Host`-Header umschreibt |
+| `LIBER_BACKEND` | `nativ` | Woher Bibliothek und Lesestand kommen: `nativ` = Libers eigene Bibliothek (gescannt aus `BUECHER_DIR`/`HOERBUECHER_DIR`; braucht `liber.db`; vorerst Probebetrieb: Anmeldung über Audiobookshelf, nur Admins, kein Lesestand, keine Verwaltung), `abs` = alles über Audiobookshelf wie bis 0.8.0. Leere oder unbekannte Werte heissen `nativ` (mit Log). Für das alte Verhalten `abs` ausdrücklich setzen |
+| `LIBER_SCHATTEN` | nicht gesetzt | `1` = bei `LIBER_BACKEND=abs` scannt die eigene Bibliothek im Hintergrund mit (füllt `liber.db`), bedient aber keine Anfrage |
+| `BUECHER_DIR` | `$MEDIEN_DIR/buecher` | E-Book-Ordner der eigenen Bibliothek; muss in `MEDIEN_DIR` liegen |
+| `HOERBUECHER_DIR` | `$MEDIEN_DIR/hoerbuecher` | Hörbuch-Ordner der eigenen Bibliothek; muss in `MEDIEN_DIR` und nicht in `BUECHER_DIR` liegen |
+| `LIBER_SCAN_ZEIT` | `03:30` | Ortszeit (`HH:mm`) des nächtlichen Vollscans der eigenen Bibliothek; Ungültiges fällt auf `03:30` zurück (mit Log) |
 
 Das Nix-Paket (`nix build .#server`) belegt `LIBER_WEB_DIR` und `READIUM` vor; selbst
 gesetzte Werte gewinnen.
@@ -144,6 +149,7 @@ in {
     wantedBy = [ "multi-user.target" ];
     after = [ "network.target" "audiobookshelf.service" ];
     environment = {
+      LIBER_BACKEND = "abs"; # eigene Bibliothek: "nativ" (Probebetrieb)
       LIBER_PORT = "8095";
       ABS_URL = "http://127.0.0.1:${toString config.services.audiobookshelf.port}";
       MEDIEN_DIR = books;
@@ -175,7 +181,7 @@ dann unter `https://<server>:8924/`.
 
 ```bash
 ./gradlew :server:installDist
-LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
+LIBER_BACKEND=abs LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
   CACHE_DIR=$HOME/.cache/liber server/build/install/liber-server/bin/liber-server
 ```
 
