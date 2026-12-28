@@ -1,0 +1,14 @@
+{
+    "buch": {
+        "id": "li_vertrag-2",
+        "titel": "Der Prozess",
+        "autor": null,
+        "reihe": "Kafka-Werke",
+        "format": "HOERBUCH",
+        "hinzugefuegt": 1766000100000,
+        "fortschritt": null,
+        "dauerSekunden": 3600.5
+    },
+    "zuletzt": 1766000200000,
+    "fertigAm": null
+}

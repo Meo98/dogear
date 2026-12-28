@@ -1,0 +1,15 @@
+{
+    "id": 7,
+    "quelleId": "hardcover:12345",
+    "titel": "Das Schloss",
+    "autoren": [
+        "Franz Kafka"
+    ],
+    "art": "HOERBUCH",
+    "stand": "FEHLGESCHLAGEN",
+    "fortschritt": null,
+    "meldung": "Download fehlgeschlagen",
+    "buchId": null,
+    "erstellt": 1766000400000,
+    "nochmalsMoeglich": true
+}

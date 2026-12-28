@@ -1,0 +1,13 @@
+{
+    "buchId": "li_vertrag-3",
+    "seiten": [
+        {
+            "index": 0,
+            "name": "001.jpg"
+        },
+        {
+            "index": 1,
+            "name": "002.jpg"
+        }
+    ]
+}

@@ -1,0 +1,26 @@
+{
+    "buchId": "li_vertrag-2",
+    "dauer": 3600.5,
+    "kapitel": [
+        {
+            "index": 0,
+            "titel": "Kapitel 1",
+            "start": 0.0,
+            "ende": 1800.0
+        },
+        {
+            "index": 1,
+            "titel": "Kapitel 2",
+            "start": 1800.0,
+            "ende": 3600.5
+        }
+    ],
+    "spuren": [
+        {
+            "index": 0,
+            "start": 0.0,
+            "dauer": 3600.5,
+            "mime": "audio/mpeg"
+        }
+    ]
+}

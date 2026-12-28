@@ -1,0 +1,185 @@
+// Dünner Client für die Liber-API, Gegenstück zu ServerApi.kt der App (ohne Ladefunktionen).
+// Das Web meldet sich mit dem HttpOnly-Sitzungscookie an (same-origin), nie mit einem Token.
+// Jeder Aufruf sendet `X-Liber-Web: 1` (CSRF-Schutz des Servers) und bleibt unter /api/.
+import { ApiFehler } from './fehler';
+import type {
+  Anfrage,
+  AnfordernAnfrage,
+  Angebot,
+  AnmeldeAnfrage,
+  Art,
+  BuchDetail,
+  BuchKurz,
+  ComicInhalt,
+  FalscheVersion,
+  Fehler,
+  Fortschritt,
+  FortschrittSetzen,
+  GenreAuswahl,
+  GenreWahl,
+  HoerbuchInhalt,
+  Suchergebnis,
+  VerlaufEintrag,
+  Vorschlaege,
+  WebIch,
+} from './modelle';
+
+/** Zeitlimit für Release-Suchen über Indexer (wie LANGE_SUCHE in der App). */
+const LANGE_SUCHE = 150_000;
+
+/** 502, 503, 504: der Liber-Server hinter dem Proxy ist nicht erreichbar. */
+const istGatewayFehler = (status: number) => status >= 502 && status <= 504;
+
+const rueckrufe = new Set<() => void>();
+
+/** Rückruf bei jedem 401 einer angemeldeten Anfrage; liefert eine Funktion zum Abmelden des Rückrufs. */
+export function onAbgelaufen(cb: () => void): () => void {
+  rueckrufe.add(cb);
+  return () => rueckrufe.delete(cb);
+}
+
+interface Optionen {
+  methode?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  body?: unknown;
+  /** Langes Zeitlimit für Release-Suchen. */
+  lange?: boolean;
+  /** Anfrage überlebt das Schliessen der Seite (Fortschritt beim Verlassen). */
+  keepalive?: boolean;
+}
+
+/** Ein Pfadsegment kodieren, damit eine ID nie aus ihrem Segment ausbricht. */
+const s = (wert: string | number) => encodeURIComponent(String(wert));
+
+async function aufruf(pfad: string, o: Optionen = {}): Promise<Response> {
+  const headers: Record<string, string> = { 'X-Liber-Web': '1', Accept: 'application/json' };
+  const init: RequestInit = { method: o.methode ?? 'GET', credentials: 'same-origin', headers };
+  if (o.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(o.body);
+  }
+  if (o.lange) init.signal = AbortSignal.timeout(LANGE_SUCHE);
+  if (o.keepalive) init.keepalive = true;
+  try {
+    return await fetch(pfad, init);
+  } catch {
+    // Netzfehler, Zeitlimit: wie offline behandeln.
+    throw ApiFehler.nichtErreichbar();
+  }
+}
+
+/** Liber-`Fehler` aus einer Fehlerantwort, sonst null (HTML vom Proxy, leer, kaputt). */
+async function fehlerAus(antwort: Response): Promise<Fehler | null> {
+  try {
+    const f: unknown = await antwort.json();
+    if (typeof f === 'object' && f !== null && typeof (f as Fehler).meldung === 'string') return f as Fehler;
+  } catch {
+    // kein JSON
+  }
+  return null;
+}
+
+/** Regeln wie `ServerApi.pruefen`; 401 meldet die abgelaufene Sitzung. */
+async function pruefen(antwort: Response): Promise<Response> {
+  if (antwort.status === 401) {
+    for (const cb of [...rueckrufe]) cb();
+    throw ApiFehler.abgelaufen();
+  }
+  if (antwort.ok) return antwort;
+  const fehler = await fehlerAus(antwort);
+  if (istGatewayFehler(antwort.status) && fehler === null) throw ApiFehler.nichtErreichbar();
+  if (antwort.status === 409 && fehler?.buchId) throw ApiFehler.schonVorhanden(fehler.buchId);
+  throw ApiFehler.server(fehler?.meldung ?? `Fehler ${antwort.status}`);
+}
+
+/** Antwort-Body lesen; HTML oder kaputtes JSON wird zu einem Fehler statt zum Absturz. */
+async function lesen<T>(antwort: Response): Promise<T> {
+  try {
+    return (await antwort.json()) as T;
+  } catch {
+    throw ApiFehler.server('Unerwartete Antwort vom Server');
+  }
+}
+
+const angemeldet = async (pfad: string, o?: Optionen) => pruefen(await aufruf(pfad, o));
+const holen = async <T>(pfad: string, o?: Optionen) => lesen<T>(await angemeldet(pfad, o));
+
+export const api = {
+  /** Web-Anmeldung: der Server setzt das Sitzungscookie. 401 heisst hier falsche Zugangsdaten. */
+  async anmelden(benutzer: string, passwort: string): Promise<WebIch> {
+    const body: AnmeldeAnfrage = { benutzer, passwort };
+    const antwort = await aufruf('/api/web/anmelden', { methode: 'POST', body });
+    if (antwort.status === 401) {
+      throw ApiFehler.server((await fehlerAus(antwort))?.meldung ?? 'Benutzername oder Passwort falsch');
+    }
+    return lesen<WebIch>(await pruefen(antwort));
+  },
+
+  async abmelden(): Promise<void> {
+    await angemeldet('/api/web/abmelden', { methode: 'POST' });
+  },
+
+  /** Wer ist angemeldet? 401 (`abgelaufen`) = keine gültige Sitzung. */
+  ich: () => holen<WebIch>('/api/web/ich'),
+
+  bibliothek: (typ?: string) => holen<BuchKurz[]>('/api/bibliothek' + (typ != null ? `?typ=${s(typ)}` : '')),
+
+  weiter: () => holen<BuchKurz[]>('/api/weiter'),
+
+  buch: (id: string) => holen<BuchDetail>(`/api/buch/${s(id)}`),
+
+  /** Löscht das Buch samt Dateien aus der Bibliothek (der Server prüft das Löschrecht in ABS). */
+  async buchLoeschen(id: string): Promise<void> {
+    await angemeldet(`/api/buch/${s(id)}`, { methode: 'DELETE' });
+  },
+
+  /** «Falsches Buch»: sperrt das Release, löscht das Buch; liefert, wo eine andere Version zu wählen ist. */
+  falschesBuch: (id: string) => holen<FalscheVersion>(`/api/buch/${s(id)}/falsch`, { methode: 'POST' }),
+
+  /** Gespeicherter Stand; null, wenn es noch keinen gibt (204). */
+  async fortschritt(id: string): Promise<Fortschritt | null> {
+    const antwort = await angemeldet(`/api/buch/${s(id)}/fortschritt`);
+    return antwort.status === 204 ? null : lesen<Fortschritt>(antwort);
+  },
+
+  /** `keepalive` für das Speichern beim Verlassen der Seite. */
+  async fortschrittSetzen(id: string, f: FortschrittSetzen, o: { keepalive?: boolean } = {}): Promise<void> {
+    await angemeldet(`/api/buch/${s(id)}/fortschritt`, { methode: 'PUT', body: f, keepalive: o.keepalive });
+  },
+
+  comicInhalt: (id: string) => holen<ComicInhalt>(`/api/buch/${s(id)}/comic`),
+
+  hoerbuch: (id: string) => holen<HoerbuchInhalt>(`/api/buch/${s(id)}/hoerbuch`),
+
+  suche: (text: string) => holen<Suchergebnis>(`/api/suche?q=${s(text)}`),
+
+  /** Release-Suche über Indexer: dauert teils über eine Minute, daher das lange Zeitlimit. */
+  angebote: (quelleId: string, art: Art) =>
+    holen<Angebot[]>(`/api/quelle/angebote?quelleId=${s(quelleId)}&art=${s(art)}`, { lange: true }),
+
+  /** Ohne `angebotId` sucht der Server die Releases ggf. neu, daher ebenfalls das lange Zeitlimit. */
+  anfordern: (a: AnfordernAnfrage) => holen<Anfrage>('/api/anfragen', { methode: 'POST', body: a, lange: true }),
+
+  vorschlaege: () => holen<Vorschlaege>('/api/vorschlaege'),
+
+  verlauf: () => holen<VerlaufEintrag[]>('/api/verlauf'),
+
+  genres: () => holen<GenreWahl[]>('/api/genres'),
+
+  /** Lieblingsgenres ersetzen: Katalog-Schlüssel in Rangfolge, höchstens 8. */
+  async genresSetzen(schluessel: string[]): Promise<void> {
+    const body: GenreAuswahl = { schluessel };
+    await angemeldet('/api/genres', { methode: 'PUT', body });
+  },
+
+  anfragen: () => holen<Anfrage[]>('/api/anfragen'),
+
+  nochmals: (id: number) => holen<Anfrage>(`/api/anfragen/${s(id)}/nochmals`, { methode: 'POST' }),
+
+  // URL-Helfer für <img>, <audio>, PDF.js und Readium; das Cookie reist von selbst mit.
+  coverUrl: (id: string) => `/api/buch/${s(id)}/cover`,
+  seitenUrl: (id: string, index: number, groesse = 'gross') =>
+    `/api/buch/${s(id)}/comic/seite/${s(index)}?groesse=${s(groesse)}`,
+  spurUrl: (id: string, index: number) => `/api/buch/${s(id)}/spur/${s(index)}`,
+  dateiUrl: (id: string) => `/api/buch/${s(id)}/datei`,
+  pubManifestUrl: (id: string) => `/api/buch/${s(id)}/pub/manifest.json`,
+};

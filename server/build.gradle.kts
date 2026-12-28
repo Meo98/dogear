@@ -50,4 +50,12 @@ sourceSets.main { resources.srcDir(versionsRessource) }
 
 tasks.test {
     systemProperty("liber.projektVersion", projektVersion)
+    // Vertrag mit dem Web: VertragTest vergleicht die DTO-Beispiele mit web/test/vertrag/*.json.
+    // `-Pvertrag.schreiben` schreibt die Dateien neu.
+    val vertragOrdner = rootProject.layout.projectDirectory.dir("web/test/vertrag")
+    systemProperty("liber.vertragOrdner", vertragOrdner.asFile.absolutePath)
+    val vertragSchreiben = project.hasProperty("vertrag.schreiben")
+    systemProperty("liber.vertragSchreiben", vertragSchreiben.toString())
+    inputs.property("vertragSchreiben", vertragSchreiben)
+    inputs.files(fileTree(vertragOrdner)).withPropertyName("vertrag")
 }

@@ -1,0 +1,12 @@
+{
+    "quelleId": "hardcover:12345",
+    "titel": "Das Schloss",
+    "autoren": [
+        "Franz Kafka"
+    ],
+    "coverUrl": "/api/quelle/cover?url=x",
+    "jahr": 1926,
+    "beschreibung": "Ein Landvermesser.",
+    "reihe": null,
+    "reihenNummer": 2.0
+}
