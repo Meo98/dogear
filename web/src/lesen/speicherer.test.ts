@@ -156,6 +156,68 @@ describe('Speicherer', () => {
     expect(sessionStorage.getItem('liber.offen.b1')).toBeNull();
   });
 
+  describe('nachreichen prüft zuerst den Server-Stand', () => {
+    const serverStand = (locator: string, anteil: number): Fortschritt => ({
+      buchId: 'b1', anteil, locator, fertig: false, aktualisiert: 5, sekunden: 0,
+    });
+
+    /** Öffnet b1 am Server-Stand `start`, speichert erfolgreich `gut` und lässt `offen` scheitern. */
+    async function offenLassen(start: Fortschritt, gut: FortschrittSetzen | null, offen: FortschrittSetzen) {
+      const s = neu('b1', start);
+      if (gut) {
+        s.melden(gut);
+        await s.sofort();
+      }
+      antworten.push(() => json(500, { meldung: 'kaputt' }));
+      s.melden(offen);
+      await s.sofort();
+      expect(sessionStorage.getItem('liber.offen.b1')).not.toBeNull();
+      return puts().length;
+    }
+
+    it('unveraendertGehtMitPut', async () => {
+      const start = serverStand(comicSetzen(1, 10).locator!, 0.2);
+      const vorher = await offenLassen(start, comicSetzen(2, 10), comicSetzen(3, 10));
+      // Server steht noch dort, wo dieser Tab zuletzt erfolgreich gespeichert hat.
+      antworten.push(() => json(200, serverStand(comicSetzen(2, 10).locator!, 0.3)));
+      await Speicherer.nachreichen();
+      expect(aufrufe.at(-2)!.init.method ?? 'GET').toBe('GET');
+      expect(puts()).toHaveLength(vorher + 1);
+      expect(JSON.parse(puts().at(-1)!.init.body as string)).toEqual(comicSetzen(3, 10));
+      expect(sessionStorage.getItem('liber.offen.b1')).toBeNull();
+    });
+
+    it('ohneServerStandGehtMitPut', async () => {
+      const s = neu('b1');
+      antworten.push(() => json(500, { meldung: 'kaputt' }));
+      s.melden(comicSetzen(3, 10));
+      await s.sofort();
+      antworten.push(leer); // weiterhin kein Stand (204)
+      await Speicherer.nachreichen();
+      expect(puts()).toHaveLength(2);
+      expect(sessionStorage.getItem('liber.offen.b1')).toBeNull();
+    });
+
+    it('anderesGeraetHatWeitergelesenKeinPut', async () => {
+      const start = serverStand(comicSetzen(1, 10).locator!, 0.2);
+      const vorher = await offenLassen(start, null, comicSetzen(3, 10));
+      // Die App hat inzwischen bis Seite 8 gelesen: der alte Web-Stand darf das nicht überschreiben.
+      antworten.push(() => json(200, serverStand(comicSetzen(8, 10).locator!, 0.9)));
+      await Speicherer.nachreichen();
+      expect(puts()).toHaveLength(vorher);
+      expect(sessionStorage.getItem('liber.offen.b1')).toBeNull();
+    });
+
+    it('ladenScheitertEintragBleibt', async () => {
+      const start = serverStand(comicSetzen(1, 10).locator!, 0.2);
+      const vorher = await offenLassen(start, null, comicSetzen(3, 10));
+      antworten.push(() => json(500, { meldung: 'kaputt' }));
+      await Speicherer.nachreichen();
+      expect(puts()).toHaveLength(vorher);
+      expect(JSON.parse(sessionStorage.getItem('liber.offen.b1')!).stand).toEqual(comicSetzen(3, 10));
+    });
+  });
+
   it('offenerStandEinesAnderenKontosGehtNichtMit', async () => {
     sessionStorage.setItem('liber.offen.b2', JSON.stringify({ konto: 'jemand', stand: comicSetzen(1, 10) }));
     await Speicherer.nachreichen();
