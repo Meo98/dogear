@@ -8,7 +8,9 @@ import app.liber.server.nichtAngemeldet
 import app.liber.server.token
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.shared.Fehler
+import app.liber.shared.VerwaltungUebersicht
 import app.liber.shared.VerwaltungsRechte
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createRouteScopedPlugin
@@ -31,16 +33,32 @@ private val RECHTE_CACHE = AttributeKey<RechteCache>("RechteCache")
 
 class VerwaltungKontextKonfiguration {
     lateinit var rechte: RechteCache
+
+    /** Prüfmodus (`VERWALTUNG_NUR_LESEN=1`): nur GET und HEAD kommen durch. */
+    var nurLesen: Boolean = false
 }
+
+/** Methoden, die im Prüfmodus erlaubt bleiben; alles andere kann ändern. */
+private val LESENDE_METHODEN = setOf(HttpMethod.Get, HttpMethod.Head)
 
 /**
  * Für alle Verwaltungsrouten: legt den [RechteCache] in den Call (für [mitRecht]) und vergisst die
  * gecachten Rechte des Aufrufers, sobald ABS einen Aufruf mit 403 verweigert. Die Antwort (403
  * [KEINE_BERECHTIGUNG]) macht danach StatusPages.
+ *
+ * Im Prüfmodus antwortet es auf jede nicht lesende Methode sofort 503 [NUR_LESEN], vor jedem
+ * ABS-Aufruf (auch vor `authorize`). So kann keine ändernde Route den Prüfmodus vergessen.
  */
 internal val VerwaltungKontext = createRouteScopedPlugin("VerwaltungKontext", ::VerwaltungKontextKonfiguration) {
     val rechte = pluginConfig.rechte
-    onCall { call -> call.attributes.put(RECHTE_CACHE, rechte) }
+    val nurLesen = pluginConfig.nurLesen
+    onCall { call ->
+        if (nurLesen && call.request.local.method !in LESENDE_METHODEN) {
+            call.respond(HttpStatusCode.ServiceUnavailable, Fehler(NUR_LESEN))
+            return@onCall
+        }
+        call.attributes.put(RECHTE_CACHE, rechte)
+    }
     on(CallFailed) { call, ursache ->
         if (ursache is AbsFehler && ursache.status == 403) call.token()?.let { rechte.vergessen(it) }
     }
@@ -48,7 +66,7 @@ internal val VerwaltungKontext = createRouteScopedPlugin("VerwaltungKontext", ::
 
 /**
  * Hängt `/verwaltung/…` an (innerhalb von `route("/api")`). Jede Aktion läuft mit dem Token des Aufrufers.
- * [abs], [verwaltung], [anfragenDb] und [vorschlaege] brauchen erst die Routen der folgenden Tasks.
+ * [verwaltung], [anfragenDb] und [vorschlaege] brauchen erst die Routen der folgenden Tasks.
  */
 @Suppress("UNUSED_PARAMETER")
 fun Route.verwaltungRouten(
@@ -60,11 +78,26 @@ fun Route.verwaltungRouten(
     vorschlaege: VorschlagDienst?,
 ) {
     route("/verwaltung") {
-        install(VerwaltungKontext) { this.rechte = rechte }
+        install(VerwaltungKontext) {
+            this.rechte = rechte
+            nurLesen = einst.verwaltungNurLesen
+        }
         get("/rechte") {
             val token = call.token() ?: return@get call.nichtAngemeldet()
             val r = rechte.von(token)
             call.respond(VerwaltungsRechte(r.admin, r.aendern, r.loeschen, r.hochladen, r.coverImBuchordner, einst.absWebUrl))
+        }
+        // Lesend, auch im Prüfmodus: fehlende, doppelte und Einträge mit Dateinamen als Titel.
+        get("/uebersicht") {
+            val (token, _) = call.mitRecht { it.admin || it.aendern || it.loeschen } ?: return@get
+            val items = abs.itemsRoh(token)
+            call.respond(
+                VerwaltungUebersicht(
+                    fehlend = fehlend(items).map { it.zuEintrag() },
+                    doppelt = doppelteGruppen(items).map { g -> g.map { it.zuEintrag() } },
+                    dateinamenTitel = dateinamenTitel(items).map { it.zuEintrag() },
+                ),
+            )
         }
     }
 }
@@ -85,11 +118,4 @@ suspend fun ApplicationCall.mitRecht(pruefen: (AbsRechte) -> Boolean): Pair<Stri
         return null
     }
     return token to rechte
-}
-
-/** Prüfmodus (`VERWALTUNG_NUR_LESEN=1`): antwortet 503 [NUR_LESEN] und gibt true; ABS wird nicht gefragt. */
-suspend fun ApplicationCall.nurLesenGesperrt(einst: Einstellungen): Boolean {
-    if (!einst.verwaltungNurLesen) return false
-    respond(HttpStatusCode.ServiceUnavailable, Fehler(NUR_LESEN))
-    return true
 }

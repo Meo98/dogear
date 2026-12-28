@@ -44,6 +44,15 @@ data class AbsItem(
     val addedAt: Long = 0,
     val size: Long? = null,
     val media: AbsMedia,
+    val libraryId: String = "",
+    /** Pfad relativ zum Bibliotheksordner; nur dieser geht nach aussen, nie `path`. */
+    val relPath: String = "",
+    /** ABS findet die Dateien nicht mehr. */
+    val isMissing: Boolean = false,
+    /** ABS hält den Eintrag für ungültig (z. B. keine Mediendateien). */
+    val isInvalid: Boolean = false,
+    /** Letzte Änderung in ABS (ms). */
+    val updatedAt: Long = 0,
 )
 
 @Serializable
@@ -81,6 +90,7 @@ data class AbsMetadaten(
     val genres: List<String> = emptyList(),
     val description: String? = null,
     val descriptionPlain: String? = null,
+    val isbn: String? = null,
 )
 
 @Serializable

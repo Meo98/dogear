@@ -18,13 +18,18 @@ import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.request.request
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.response.respond
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
+import io.ktor.server.routing.patch
+import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
@@ -205,6 +210,10 @@ class RechteTest {
         val verwaltung = AbsVerwaltung("http://abs.test", http)
         val rechte = RechteCache(verwaltung)
         val einst: Einstellungen = VerwaltungTestHilfe.einst.copy(verwaltungNurLesen = nurLesen)
+        suspend fun io.ktor.server.application.ApplicationCall.probe() {
+            val (token, _) = mitRecht { it.aendern } ?: return
+            respond(abs.buch(token, parameters["id"]!!).kurz.titel)
+        }
         val sm = ShelfmarkClient(
             "http://shelfmark.test",
             ShelfmarkClient.httpClient(MockEngine(VerwaltungTestHilfe.shelfmarkWeg)),
@@ -213,12 +222,15 @@ class RechteTest {
             liber(abs, einst, sm, null, null, verwaltung = verwaltung, rechte = rechte)
             routing {
                 route("/probe/{id}") {
-                    install(VerwaltungKontext) { this.rechte = rechte }
-                    get {
-                        if (call.nurLesenGesperrt(einst)) return@get
-                        val (token, _) = call.mitRecht { it.aendern } ?: return@get
-                        call.respond(abs.buch(token, call.parameters["id"]!!).kurz.titel)
+                    install(VerwaltungKontext) {
+                        this.rechte = rechte
+                        this.nurLesen = einst.verwaltungNurLesen
                     }
+                    get { call.probe() }
+                    post { call.probe() }
+                    patch { call.probe() }
+                    put { call.probe() }
+                    delete { call.probe() }
                 }
             }
         }
@@ -258,10 +270,45 @@ class RechteTest {
     fun nurLesenAntwortet503OhneAbs() {
         val anfragen = mutableListOf<HttpRequestData>()
         mitPruefroute(absMit(admin, anfragen), nurLesen = true) {
-            val r = client.get("/probe/li_x") { bearerAuth("TEST-TOKEN") }
-            assertEquals(HttpStatusCode.ServiceUnavailable, r.status)
-            assertEquals(Fehler("Prüfmodus: nur lesen"), LiberJson.decodeFromString(Fehler.serializer(), r.bodyAsText()))
+            // Jede nicht lesende Methode: 503, bevor ABS gefragt wird (auch kein authorize).
+            for (methode in listOf(HttpMethod.Post, HttpMethod.Patch, HttpMethod.Put, HttpMethod.Delete)) {
+                val r = client.request("/probe/li_x") {
+                    method = methode
+                    bearerAuth("TEST-TOKEN")
+                }
+                assertEquals(HttpStatusCode.ServiceUnavailable, r.status, methode.value)
+                assertEquals(Fehler("Prüfmodus: nur lesen"), LiberJson.decodeFromString(Fehler.serializer(), r.bodyAsText()))
+            }
             assertEquals(0, anfragen.size)
+        }
+    }
+
+    @Test
+    fun nurLesenRuftAbsNieMitAendernderMethode() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        mitAbs(absMit(admin, anfragen), einst = VerwaltungTestHilfe.einst.copy(verwaltungNurLesen = true)) {
+            for (methode in listOf(HttpMethod.Post, HttpMethod.Patch, HttpMethod.Put, HttpMethod.Delete)) {
+                for (pfad in listOf("/api/verwaltung/uebersicht", "/api/verwaltung/gibtsnicht/li_x")) {
+                    val r = client.request(pfad) {
+                        method = methode
+                        bearerAuth("TEST-TOKEN")
+                    }
+                    // Passt eine Route, antwortet das Plugin 503; sonst 404 (Plugin läuft nur auf Routen) – nie ABS.
+                    assertTrue(r.status in setOf(HttpStatusCode.ServiceUnavailable, HttpStatusCode.NotFound), "${methode.value} $pfad: ${r.status}")
+                }
+            }
+            assertEquals(0, anfragen.size)
+            // Lesen bleibt erlaubt.
+            assertEquals(HttpStatusCode.OK, client.get("/api/verwaltung/rechte") { bearerAuth("TEST-TOKEN") }.status)
+        }
+    }
+
+    @Test
+    fun nurLesenErlaubtLesen() {
+        mitPruefroute(absMit(admin) { req ->
+            if (req.url.encodedPath == "/api/items/li_cbr") antwort("item-cbr.json") else respond("", HttpStatusCode.NotFound)
+        }, nurLesen = true) {
+            assertEquals(HttpStatusCode.OK, client.get("/probe/li_cbr") { bearerAuth("TEST-TOKEN") }.status)
         }
     }
 
