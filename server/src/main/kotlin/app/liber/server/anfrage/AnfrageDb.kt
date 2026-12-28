@@ -92,6 +92,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             if (version < 3) migrierenAuf3(st)
             if (version < 4) migrierenAuf4(st)
             if (version < 5) migrierenAuf5(st)
+            if (version < 6) migrierenAuf6(st)
         }
     }
 
@@ -188,6 +189,34 @@ class AnfrageDb(pfad: Path) : Closeable {
         try {
             st.execute("CREATE TABLE IF NOT EXISTS cover (id TEXT PRIMARY KEY, pfad TEXT NOT NULL, zuletzt INTEGER NOT NULL)")
             st.execute("PRAGMA user_version = 5")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 6: Web-Sitzungen (`WebSitzungen`). [hash] ist sha256 der Sitzungs-ID als Hex, die rohe ID
+     * steht nie in der Datenbank. Bestehende Tabellen bleiben unverändert.
+     */
+    private fun migrierenAuf6(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS web_sitzung (
+                    hash TEXT PRIMARY KEY,
+                    abs_token TEXT NOT NULL,
+                    benutzer TEXT NOT NULL,
+                    erstellt INTEGER NOT NULL,
+                    zuletzt INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            st.execute("PRAGMA user_version = 6")
             verbindung.commit()
         } catch (e: Exception) {
             verbindung.rollback()

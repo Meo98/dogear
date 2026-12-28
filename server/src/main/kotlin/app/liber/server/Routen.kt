@@ -18,6 +18,13 @@ import app.liber.server.quelle.gueltigeQuelleId
 import app.liber.server.vorschlag.GENRES
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.server.vorschlag.verlauf
+import app.liber.server.web.CsrfAbgelehnt
+import app.liber.server.web.CsrfSchutz
+import app.liber.server.web.WEB_SITZUNGEN
+import app.liber.server.web.WebSitzungen
+import app.liber.server.web.bearerToken
+import app.liber.server.web.webRouten
+import app.liber.server.web.webToken
 import app.liber.shared.GenreAuswahl
 import app.liber.shared.AnfordernAnfrage
 import app.liber.shared.AnfrageStand
@@ -116,9 +123,12 @@ fun Application.liber(
     abgleich: Abgleich?,
     /** null = keine Vorschläge (nur Tests ohne Dienst): `/api/vorschlaege` antwortet 503. */
     vorschlaege: VorschlagDienst? = null,
+    /** null = keine Datenbank: nur Bearer, `/api/web/anmelden` antwortet 503. */
+    webSitzungen: WebSitzungen? = null,
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val ichCache = IchCache(abs)
+    webSitzungen?.let { attributes.put(WEB_SITZUNGEN, it) }
     install(ContentNegotiation) { json(LiberJson) }
     install(StatusPages) {
         exception<AbsFehler> { call, e ->
@@ -141,6 +151,9 @@ fun Application.liber(
             if (e.status == 404) call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
             else call.respond(HttpStatusCode.BadGateway, Fehler(QUELLEN_WEG))
         }
+        exception<CsrfAbgelehnt> { call, _ ->
+            call.respond(HttpStatusCode.Forbidden, Fehler("Anfrage abgelehnt"))
+        }
         exception<PfadVerboten> { call, _ ->
             call.respond(HttpStatusCode.Forbidden, Fehler("Zugriff verweigert"))
         }
@@ -152,6 +165,8 @@ fun Application.liber(
 
     routing {
         route("/api") {
+            install(CsrfSchutz)
+            webRouten(abs, webSitzungen)
             get("/status") {
                 call.respond(mapOf("app" to "liber", "version" to SERVER_VERSION))
             }
@@ -497,10 +512,9 @@ private suspend fun comicPfad(abs: AbsClient, einst: Einstellungen, token: Strin
 
 private fun artAus(text: String?): Art? = Art.entries.firstOrNull { it.name.equals(text, ignoreCase = true) }
 
-private fun ApplicationCall.token(): String? =
-    request.header(HttpHeaders.Authorization)
-        ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
-        ?.substring(7)?.trim()?.takeIf { it.isNotEmpty() }
+/** ABS-Token: zuerst `Authorization: Bearer` (App), sonst die Web-Sitzung im Cookie. */
+private suspend fun ApplicationCall.token(): String? =
+    request.bearerToken() ?: webToken()
 
 private const val NICHT_UEBER_LIBER = "Nicht über Liber angefordert"
 private const val NICHT_WIEDERHOLBAR = "Dieser Download lässt sich nicht wiederholen"

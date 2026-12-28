@@ -1,0 +1,123 @@
+package app.liber.server.web
+
+import app.liber.server.abs.AbsClient
+import app.liber.server.abs.AbsFehler
+import app.liber.shared.AnmeldeAnfrage
+import app.liber.shared.Fehler
+import app.liber.shared.WebIch
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.createRouteScopedPlugin
+import io.ktor.server.request.ApplicationRequest
+import io.ktor.server.request.header
+import io.ktor.server.request.httpMethod
+import io.ktor.server.request.receive
+import io.ktor.server.response.header
+import io.ktor.server.response.respond
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
+import io.ktor.util.AttributeKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.URI
+
+/** Header, den nur das eigene Web-Frontend setzt; fremde Seiten können ihn ohne CORS nicht mitschicken. */
+const val WEB_HEADER = "X-Liber-Web"
+
+/** Cookie-Laufzeit in Sekunden (30 Tage, wie [GUELTIG_MS]). */
+private const val COOKIE_MAX_AGE = GUELTIG_MS / 1000
+
+/** Die Web-Sitzungen der Anwendung, für `ApplicationCall.token()`; fehlt der Schlüssel, gibt es nur Bearer. */
+internal val WEB_SITZUNGEN = AttributeKey<WebSitzungen>("WebSitzungen")
+
+/** CSRF-Verdacht: wird in `liber()` zu 403 «Anfrage abgelehnt». */
+class CsrfAbgelehnt : Exception("Anfrage abgelehnt")
+
+/** Token aus `Authorization: Bearer …`; null, wenn der Header fehlt, leer ist oder kein Bearer ist. */
+internal fun ApplicationRequest.bearerToken(): String? =
+    header(HttpHeaders.Authorization)
+        ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
+        ?.substring(7)?.trim()?.takeIf { it.isNotEmpty() }
+
+/** Rohe Sitzungs-ID aus dem Cookie (ungeprüft). */
+internal fun ApplicationRequest.sitzungsId(): String? = cookies.rawCookies[SITZUNG_COOKIE]
+
+/** Das ABS-Token der Web-Sitzung im Cookie; null ohne Cookie, ohne Sitzungen oder bei ungültiger Sitzung. */
+internal suspend fun ApplicationCall.webToken(): String? {
+    val id = request.sitzungsId() ?: return null
+    val sitzungen = application.attributes.getOrNull(WEB_SITZUNGEN) ?: return null
+    return withContext(Dispatchers.IO) { sitzungen.aufloesen(id) }?.absToken
+}
+
+/**
+ * CSRF-Schutz für alles unter `/api`:
+ * - Ein `Origin`-Header muss denselben Host (samt Port) haben wie der `Host`-Header.
+ * - Ohne Bearer, aber mit Sitzungs-Cookie brauchen alle Methoden ausser GET/HEAD `X-Liber-Web: 1`.
+ * Die App schickt Bearer und keinen Origin, für sie ändert sich nichts.
+ */
+val CsrfSchutz = createRouteScopedPlugin("CsrfSchutz") {
+    onCall { call ->
+        val req = call.request
+        req.header(HttpHeaders.Origin)?.let { origin ->
+            if (!gleicherHost(origin, req.header(HttpHeaders.Host))) throw CsrfAbgelehnt()
+        }
+        val lesend = req.httpMethod == HttpMethod.Get || req.httpMethod == HttpMethod.Head
+        if (!lesend && req.bearerToken() == null && req.sitzungsId() != null && req.header(WEB_HEADER) != "1") {
+            throw CsrfAbgelehnt()
+        }
+    }
+}
+
+/** true, wenn [origin] (`scheme://host[:port]`) genau auf [host] (`host[:port]`) zeigt. */
+private fun gleicherHost(origin: String, host: String?): Boolean {
+    if (host.isNullOrBlank()) return false
+    val uri = runCatching { URI(origin) }.getOrNull() ?: return false
+    if (uri.scheme?.lowercase() !in setOf("http", "https")) return false
+    val name = uri.host ?: return false
+    val autoritaet = if (uri.port == -1) name else "$name:${uri.port}"
+    return autoritaet.equals(host.trim(), ignoreCase = true)
+}
+
+private fun sitzungsCookie(wert: String, maxAge: Long): String =
+    "$SITZUNG_COOKIE=$wert; Max-Age=$maxAge; Path=/; Secure; HttpOnly; SameSite=Strict"
+
+/** Web-Anmeldung unter `/web` (innerhalb von `/api`, also hinter [CsrfSchutz]). [sitzungen] null = keine Datenbank. */
+fun Route.webRouten(abs: AbsClient, sitzungen: WebSitzungen?) {
+    route("/web") {
+        post("/anmelden") {
+            // Auch ohne Cookie: sonst könnte eine fremde Seite den Browser in ein fremdes Konto anmelden.
+            if (call.request.header(WEB_HEADER) != "1") throw CsrfAbgelehnt()
+            val s = sitzungen
+                ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, Fehler("Web-Anmeldung gerade nicht verfügbar"))
+            val a = call.receive<AnmeldeAnfrage>()
+            val antwort = try {
+                abs.anmelden(a.benutzer, a.passwort)
+            } catch (e: AbsFehler) {
+                if (e.status != 401) throw e
+                return@post call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
+            }
+            val id = withContext(Dispatchers.IO) { s.anlegen(antwort.token, antwort.benutzer) }
+            call.response.header(HttpHeaders.SetCookie, sitzungsCookie(id, COOKIE_MAX_AGE))
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            // Das ABS-Token bleibt im Server.
+            call.respond(WebIch(antwort.benutzer))
+        }
+        post("/abmelden") {
+            val id = call.request.sitzungsId()
+            if (id != null && sitzungen != null) withContext(Dispatchers.IO) { sitzungen.beenden(id) }
+            call.response.header(HttpHeaders.SetCookie, sitzungsCookie("", 0))
+            call.respond(HttpStatusCode.NoContent)
+        }
+        get("/ich") {
+            val id = call.request.sitzungsId()
+            val sitzung = (if (id == null || sitzungen == null) null else withContext(Dispatchers.IO) { sitzungen.aufloesen(id) })
+                ?: return@get call.respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respond(WebIch(sitzung.benutzer))
+        }
+    }
+}

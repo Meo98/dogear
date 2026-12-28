@@ -15,6 +15,7 @@ import app.liber.server.vorschlag.ShelfmarkQuelle
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.server.vorschlag.VorschlagQuelle
 import app.liber.server.vorschlag.VorschlagSpeicher
+import app.liber.server.web.WebSitzungen
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import org.slf4j.LoggerFactory
@@ -54,9 +55,11 @@ fun main() {
         anfragen,
         einst.vorschlagSprache,
     )
+    // Web-Sitzungen liegen in derselben Datenbank; ohne sie bleibt nur die App (Bearer).
+    val webSitzungen = anfragen?.let { WebSitzungen(it) }
     // Nur lokal erreichbar; Tailscale Serve macht den Rest.
     embeddedServer(Netty, port = einst.port, host = "127.0.0.1") {
-        liber(abs, einst, shelfmark, anfragen, abgleich, vorschlaege)
+        liber(abs, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen)
     }.start(wait = true)
 }
 

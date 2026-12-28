@@ -90,6 +90,10 @@ data class AnmeldeAnfrage(val benutzer: String, val passwort: String)
 @Serializable
 data class AnmeldeAntwort(val token: String, val benutzer: String)
 
+/** Antwort der Web-Anmeldung (`/api/web/…`): nur der Benutzername, das ABS-Token bleibt im Server. */
+@Serializable
+data class WebIch(val benutzer: String)
+
 @Serializable
 data class ComicSeite(val index: Int, val name: String)
 
