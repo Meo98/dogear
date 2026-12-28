@@ -131,7 +131,7 @@ private fun Leser(vm: ReadiumReaderViewModel, publikation: Publication, titel: S
     LaunchedEffect(n) {
         n?.currentLocator?.collect {
             // Bei EPUB die Textstelle des ersten sichtbaren Elements mitgeben (genaue Position im Web).
-            val sichtbar = if (istPdf) null else n.firstVisibleElementLocator()
+            val sichtbar = if (istPdf) null else ersteSichtbareStelle { n.firstVisibleElementLocator() }
             vm.locatorGewechselt(it, sichtbar)
         }
     }

@@ -2,6 +2,7 @@ package app.liber.app.lesen.readium
 
 import app.liber.shared.FortschrittSetzen
 import org.json.JSONException
+import kotlin.coroutines.cancellation.CancellationException
 import org.json.JSONObject
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.util.mediatype.MediaType
@@ -30,16 +31,44 @@ fun locatorSpeichern(locator: Locator, seiten: Int? = null): FortschrittSetzen {
     )
 }
 
+/** Längere Textstellen werden nicht gespeichert (sie gingen in jede Speicherung und Warteschlange). */
+const val TEXTSTELLE_MAX = 300
+
+/** So viel Umfeld vor und nach der Textstelle geht mit. */
+private const val UMFELD_MAX = 60
+
 /**
  * Ergänzt [aktuell] um die Textstelle des ersten sichtbaren Elements ([sichtbar]), damit der
- * Web-Leser genau dort weiterliest. Nur bei gleichem Kapitel und nicht leerem Text; die Positionen
- * (progression, position, totalProgression) bleiben immer die von [aktuell].
+ * Web-Leser genau dort weiterliest. Nur bei gleichem Kapitel und nicht leerem Text bis
+ * [TEXTSTELLE_MAX] Zeichen (sonst reicht die Progression); das Umfeld wird auf [UMFELD_MAX] Zeichen
+ * gekürzt. Die Positionen (progression, position, totalProgression) bleiben immer die von [aktuell].
  */
 fun mitTextstelle(aktuell: Locator, sichtbar: Locator?): Locator {
     if (sichtbar == null || sichtbar.href != aktuell.href) return aktuell
-    if (sichtbar.text.highlight.isNullOrBlank()) return aktuell
-    return aktuell.copy(text = sichtbar.text)
+    val text = sichtbar.text
+    val highlight = text.highlight
+    if (highlight.isNullOrBlank() || highlight.length > TEXTSTELLE_MAX) return aktuell
+    return aktuell.copy(
+        text = Locator.Text(
+            before = text.before?.takeLast(UMFELD_MAX),
+            highlight = highlight,
+            after = text.after?.take(UMFELD_MAX),
+        ),
+    )
 }
+
+/**
+ * Holt die erste sichtbare Stelle über [holen] (`firstVisibleElementLocator`). Ein Fehler der WebView
+ * ergibt null, damit das Sammeln der Stellen und damit das Speichern weiterläuft; ein Abbruch bleibt einer.
+ */
+suspend fun ersteSichtbareStelle(holen: suspend () -> Locator?): Locator? =
+    try {
+        holen()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
 
 /** Gespeicherten Locator lesen; fehlt er, ist er kaputt oder gehört er zum Comic-Leser → null. */
 fun locatorLaden(json: String?): Locator? {

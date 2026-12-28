@@ -1,5 +1,7 @@
 package app.liber.app.lesen.readium
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import org.junit.runner.RunWith
@@ -12,7 +14,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import java.io.File
 
 /** Wörtlich aus server/src/test/kotlin/app/liber/server/lesen/TestEpub.kt (so schreibt readium den Href). */
@@ -98,6 +102,37 @@ class LocatorTest {
         // Leerer Text und fehlender sichtbarer Locator ändern auch nichts.
         assertSame(aktuell, mitTextstelle(aktuell, epub(0.4, Locator.Text(highlight = "  "))))
         assertSame(aktuell, mitTextstelle(aktuell, null))
+    }
+
+    @Test
+    fun langeTextstelleWirdNichtGespeichert() {
+        // Ein riesiger Absatz gehört nicht in jede Speicherung: dann reicht die Progression.
+        val aktuell = epub(0.4)
+        assertSame(aktuell, mitTextstelle(aktuell, epub(0.4, Locator.Text(highlight = "x".repeat(5000)))))
+        assertSame(aktuell, mitTextstelle(aktuell, epub(0.4, Locator.Text(highlight = "x".repeat(TEXTSTELLE_MAX + 1)))))
+        assertEquals(TEXTSTELLE_MAX, mitTextstelle(aktuell, epub(0.4, Locator.Text(highlight = "x".repeat(TEXTSTELLE_MAX)))).text.highlight?.length)
+    }
+
+    @Test
+    fun umfeldWirdGekuerzt() {
+        val text = Locator.Text(before = "v".repeat(500) + "VORHER", highlight = "Samsa", after = "NACHHER" + "n".repeat(500))
+        val ergebnis = mitTextstelle(epub(0.4), epub(0.4, text)).text
+        assertEquals(60, ergebnis.before?.length)
+        assertTrue(ergebnis.before!!.endsWith("VORHER"))
+        assertEquals(60, ergebnis.after?.length)
+        assertTrue(ergebnis.after!!.startsWith("NACHHER"))
+        assertEquals("Samsa", ergebnis.highlight)
+    }
+
+    @Test
+    fun sichtbareStelleFehlerIstNull() = runBlocking {
+        // Ein Fehler der WebView darf das Sammeln (und damit das Speichern) nicht beenden.
+        assertNull(ersteSichtbareStelle { throw IllegalStateException("WebView weg") })
+        val l = epub(0.4)
+        assertSame(l, ersteSichtbareStelle { l })
+        // Abbruch bleibt Abbruch.
+        assertFailsWith<CancellationException> { ersteSichtbareStelle { throw CancellationException("weg") } }
+        Unit
     }
 
     @Test
