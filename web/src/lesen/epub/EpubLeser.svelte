@@ -194,6 +194,14 @@
         // Links nach aussen: in einem neuen Tab öffnen, ohne Zugriff auf Liber. Alles andere bleibt bei
         // Readium (false), damit ein Ladefehler sichtbar wird statt verschluckt (C13).
         if (!/^https?:\/\//i.test(l.href)) return false;
+        // Links auf Liber selbst nie öffnen: das wäre eine Navigation mit dem Sitzungscookie (M2).
+        let ziel: URL;
+        try {
+          ziel = new URL(l.href);
+        } catch {
+          return true;
+        }
+        if (ziel.origin === location.origin) return true;
         window.open(l.href, '_blank', 'noopener,noreferrer');
         return true;
       },

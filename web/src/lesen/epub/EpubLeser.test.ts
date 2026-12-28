@@ -245,6 +245,20 @@ describe('EpubLeser', () => {
     expect(oeffnen).toHaveBeenCalledTimes(1);
   });
 
+  it('linksAufLiberSelbstWerdenIgnoriert', async () => {
+    // M2: ein absoluter Link auf den eigenen Ursprung wäre eine Navigation mit Sitzungscookie.
+    const oeffnen = vi.fn();
+    vi.stubGlobal('open', oeffnen);
+    render(EpubLeser, { id: 'e1', titel: 'T' });
+    await geladen();
+    const handle = (nav.erzeugt[0].zuhoerer as unknown as { handleLocator: (l: Locator) => boolean }).handleLocator;
+    for (const href of [`${location.origin}/api/abmelden`, `${location.origin.toUpperCase()}/start`]) {
+      const eigen = L.deserialize({ href, type: 'text/html', locations: {} }) as Locator;
+      expect(handle(eigen)).toBe(true);
+    }
+    expect(oeffnen).not.toHaveBeenCalled();
+  });
+
   it('blaetternLaesstPlatzFuerDieLeiste', async () => {
     // Paginiert überdeckt die Leiste sonst die erste Zeile; die Bühne beginnt unter ihr.
     render(EpubLeser, { id: 'e1', titel: 'T' });
