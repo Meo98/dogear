@@ -65,6 +65,7 @@ class AbgleichTest {
         authorize: String = admin,
         openlibrary: String = "[]",
         coverFehler: Boolean = false,
+        aktuell: () -> String = { authorize },
     ): suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData {
         var item = LiberJson.parseToJsonElement(fixture("item-expanded-reihen.json")).jsonObject
         return abs@{ req ->
@@ -72,7 +73,7 @@ class AbgleichTest {
             val pfad = req.url.encodedPath
             when {
                 pfad == "/api/authorize" && req.method == HttpMethod.Post ->
-                    antwortJson(if (req.headers[HttpHeaders.Authorization] == "Bearer ANDERER-TOKEN") anderer else authorize)
+                    antwortJson(if (req.headers[HttpHeaders.Authorization] == "Bearer ANDERER-TOKEN") anderer else aktuell())
                 pfad == "/api/items/li_reihen" && req.method == HttpMethod.Get -> antwortJson(item.toString())
                 pfad == "/api/items/li_reihen/media" && req.method == HttpMethod.Patch -> {
                     // Wie ABS (`updateMedia` → `uploadCover`): Download gescheitert = 400, nichts geändert.
@@ -329,6 +330,35 @@ class AbgleichTest {
             val r = uebernehmen(id, TrefferFeld.COVER)
             assertEquals(HttpStatusCode.Conflict, r.status)
             assertEquals(Fehler(COVER_IM_BUCHORDNER), fehler(r.bodyAsText()))
+            assertEquals(emptyList(), anfragen.patches())
+        }
+    }
+
+    @Test
+    fun coverImBuchordnerFrischGeprueft() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        var konto = admin
+        // Uhr steht: der Rechte-Cache hielte «storeCoverWithItem: false» ewig.
+        mitAbs(abs(anfragen, aktuell = { konto }), uhr = { 1_000L }) {
+            val id = treffer(suchen().bodyAsText())[0].trefferId
+            konto = coverImOrdner
+            val r = uebernehmen(id, TrefferFeld.TITEL, TrefferFeld.COVER)
+            assertEquals(HttpStatusCode.Conflict, r.status)
+            assertEquals(Fehler(COVER_IM_BUCHORDNER), fehler(r.bodyAsText()))
+            assertEquals(emptyList(), anfragen.patches())
+        }
+    }
+
+    @Test
+    fun uploadrechtFrischEntzogen403() {
+        val anfragen = mutableListOf<HttpRequestData>()
+        var konto = admin
+        mitAbs(abs(anfragen, aktuell = { konto }), uhr = { 1_000L }) {
+            val id = treffer(suchen().bodyAsText())[0].trefferId
+            konto = ohneUpload
+            val r = uebernehmen(id, TrefferFeld.TITEL, TrefferFeld.COVER)
+            assertEquals(HttpStatusCode.Forbidden, r.status)
+            assertEquals(Fehler(KEINE_BERECHTIGUNG), fehler(r.bodyAsText()))
             assertEquals(emptyList(), anfragen.patches())
         }
     }

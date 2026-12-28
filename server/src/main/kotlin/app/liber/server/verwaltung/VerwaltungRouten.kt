@@ -315,6 +315,14 @@ fun Route.verwaltungRouten(
                 if (TrefferFeld.COVER in felder) {
                     if (!ich.hochladen) return@post call.respond(HttpStatusCode.Forbidden, Fehler(KEINE_BERECHTIGUNG))
                     if (ich.coverImBuchordner) return@post call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
+                    // Wie beim Cover-Upload frisch, nicht aus dem 60-s-Cache: sonst schriebe ABS das Cover über
+                    // `url` in den Buchordner, wenn der Admin `storeCoverWithItem` gerade eingeschaltet hat.
+                    val frisch = verwaltung.rechte(token)
+                    if (!frisch.aendern || !frisch.hochladen) {
+                        rechte.vergessen(token)
+                        return@post call.respond(HttpStatusCode.Forbidden, Fehler(KEINE_BERECHTIGUNG))
+                    }
+                    if (frisch.coverImBuchordner) return@post call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
                 }
                 // Anbieterwerte wie Formularwerte prüfen (Grenzen aus Task 5); 422, weil der Treffer, nicht die Anfrage, ungültig ist.
                 trefferPruefen(t, felder)?.let { feld ->
