@@ -49,8 +49,16 @@ interface Optionen {
   signal?: AbortSignal;
 }
 
-/** Ein Pfadsegment kodieren, damit eine ID nie aus ihrem Segment ausbricht. */
-const s = (wert: string | number) => encodeURIComponent(String(wert));
+/**
+ * Ein Pfadsegment kodieren, damit eine ID nie aus ihrem Segment ausbricht. encodeURIComponent lässt
+ * «.» stehen, und der URL-Parser behandelt «.», «..» und auch «%2E»/«%2E%2E» als Punktsegment. Darum
+ * wird ein reines Punktsegment doppelt kodiert (%252E): es bleibt ein Segment, der Server sucht nach
+ * der ID «%2E%2E», die es nicht gibt, und antwortet 404.
+ */
+const s = (wert: string | number) => {
+  const t = encodeURIComponent(String(wert));
+  return t === '.' || t === '..' ? t.replaceAll('.', '%252E') : t;
+};
 
 async function aufruf(pfad: string, o: Optionen = {}): Promise<Response> {
   const headers: Record<string, string> = { 'X-Liber-Web': '1', Accept: 'application/json' };
@@ -85,7 +93,14 @@ async function fehlerAus(antwort: Response): Promise<Fehler | null> {
 /** Regeln wie `ServerApi.pruefen`; 401 meldet die abgelaufene Sitzung. */
 async function pruefen(antwort: Response): Promise<Response> {
   if (antwort.status === 401) {
-    for (const cb of [...rueckrufe]) cb();
+    for (const cb of [...rueckrufe]) {
+      // Ein kaputter Rückruf darf die anderen (Abmelden, Anmeldung zeigen) nicht verhindern.
+      try {
+        cb();
+      } catch (e) {
+        console.error(e);
+      }
+    }
     throw ApiFehler.abgelaufen();
   }
   if (antwort.ok) return antwort;

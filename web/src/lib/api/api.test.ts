@@ -208,4 +208,41 @@ describe('api', () => {
     expect(api.coverUrl('b1')).toBe('/api/buch/b1/cover');
     expect(api.dateiUrl('b1')).toBe('/api/buch/b1/datei');
   });
+
+  it('punktSegmenteBleibenImSegment', async () => {
+    // encodeURIComponent lässt «.» stehen, und der URL-Parser behandelt «..», aber auch «%2E%2E»
+    // als Punktsegment: /api/buch/../fortschritt würde zu /api/fortschritt.
+    for (const id of ['.', '..']) {
+      aufrufe = [];
+      await api.buch(id);
+      await api.fortschritt(id);
+      await api.buchLoeschen(id);
+      const urls = [...aufrufe.map((a) => a.url), api.coverUrl(id), api.seitenUrl(id, 0), api.pubManifestUrl(id)];
+      for (const u of urls) {
+        const pfad = new URL(u, 'http://liber.test').pathname;
+        expect(pfad.startsWith('/api/buch/'), u).toBe(true);
+        // Das ID-Segment ist noch da (drittes Segment, nicht leer, kein Punktsegment).
+        const segment = pfad.split('/')[3];
+        expect(segment, u).toBeTruthy();
+        expect(['.', '..'].includes(decodeURIComponent(segment)), u).toBe(false);
+      }
+      expect(new URL(aufrufe[1].url, 'http://liber.test').pathname.endsWith('/fortschritt')).toBe(true);
+    }
+    // Gewöhnliche IDs mit Punkt bleiben unverändert.
+    expect(api.coverUrl('a.b')).toBe('/api/buch/a.b/cover');
+  });
+
+  it('rueckrufFehlerStopptAndereNicht', async () => {
+    const zweiter = vi.fn();
+    const weg1 = onAbgelaufen(() => {
+      throw new Error('kaputt');
+    });
+    const weg2 = onAbgelaufen(zweiter);
+    antworte(() => json(401, {}));
+    const f = await fehlerVon(api.weiter());
+    expect(f.art).toBe('abgelaufen');
+    expect(zweiter).toHaveBeenCalledTimes(1);
+    weg1();
+    weg2();
+  });
 });
