@@ -43,7 +43,9 @@ import io.ktor.util.AttributeKey
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
@@ -173,6 +175,8 @@ fun Route.verwaltungRouten(
     coverVorschau: CoverVorschau?,
     coverUploads: CoverUploads = CoverUploads(),
 ) {
+    // Eine Sperre je Server für «doppelt»-Entfernen (Prüfung + DELETE); selten genug, dass global reicht.
+    val doppeltSperre = Mutex()
     route("/verwaltung") {
         install(VerwaltungKontext) {
             this.rechte = rechte
@@ -223,13 +227,22 @@ fun Route.verwaltungRouten(
                         if (bibliothekWirktOffline(items, gelistet.libraryId)) {
                             return@delete call.respond(HttpStatusCode.Conflict, Fehler(BIBLIOTHEK_NICHT_ERREICHBAR))
                         }
+                        verwaltung.eintragEntfernen(token, id)
                     }
-                    EntfernGrund.DOPPELT ->
-                        if (doppelteGruppen(abs.itemsRoh(token)).none { g -> g.any { it.id == id } }) {
-                            return@delete call.respond(HttpStatusCode.Conflict, Fehler(EINTRAG_GEAENDERT))
+                    EntfernGrund.DOPPELT -> {
+                        // Prüfung und DELETE unter einer Sperre: zwei gleichzeitige Anfragen auf beide Einträge
+                        // eines Paars fänden sonst beide noch ein Paar und entfernten beide.
+                        val entfernt = doppeltSperre.withLock {
+                            if (doppelteGruppen(abs.itemsRoh(token)).none { g -> g.any { it.id == id } }) {
+                                false
+                            } else {
+                                verwaltung.eintragEntfernen(token, id)
+                                true
+                            }
                         }
+                        if (!entfernt) return@delete call.respond(HttpStatusCode.Conflict, Fehler(EINTRAG_GEAENDERT))
+                    }
                 }
-                verwaltung.eintragEntfernen(token, id)
                 nachAbsLoeschung("Eintrag entfernen") {
                     withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(ich.benutzerId, id, GELOESCHT_MELDUNG) }
                     vorschlaege?.veraltet(ich.benutzerId)

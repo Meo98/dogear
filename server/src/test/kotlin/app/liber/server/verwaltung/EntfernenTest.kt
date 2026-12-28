@@ -29,6 +29,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import java.util.Collections
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -141,6 +147,43 @@ class EntfernenTest {
             assertEquals(HttpStatusCode.Conflict, r.status)
             assertEquals(Fehler(EINTRAG_GEAENDERT), fehler(r.bodyAsText()))
             assertEquals(emptyList(), anfragen.loeschungen())
+        }
+    }
+
+    @Test
+    fun doppeltGleichzeitigNurEiner() {
+        val anfragen = Collections.synchronizedList(mutableListOf<HttpRequestData>())
+        val entfernt = Collections.synchronizedSet(mutableSetOf<String>())
+        val frei = CompletableDeferred<Unit>()
+        // Wie ABS: ein DELETE nimmt den Eintrag aus der Liste, aber erst wenn der Test es freigibt.
+        val handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { req ->
+            anfragen += req
+            val pfad = req.url.encodedPath
+            when {
+                pfad == "/api/authorize" && req.method == HttpMethod.Post -> antwortJson(admin)
+                req.method == HttpMethod.Delete -> {
+                    frei.await()
+                    entfernt += pfad.removePrefix("/api/items/")
+                    respond("", HttpStatusCode.OK)
+                }
+                pfad == "/api/libraries" -> antwort("libraries.json")
+                pfad == "/api/libraries/lib_buecher/items" -> antwortJson(itemsAntwort(items(entfernt.toSet())))
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+        mitAbs(handler) {
+            coroutineScope {
+                // Zwei Tabs entfernen gleichzeitig beide Einträge derselben Zweiergruppe.
+                val a = async { entfernen("li_verwandlung_alt", "doppelt") }
+                val b = async { entfernen("li_verwandlung_neu", "doppelt") }
+                withTimeout(10_000) { while (anfragen.loeschungen().isEmpty()) delay(10) }
+                // Ohne Sperre käme die zweite Anfrage in dieser Zeit ebenfalls bis zum DELETE.
+                delay(300)
+                frei.complete(Unit)
+                val status = listOf(a.await().status, b.await().status).sortedBy { it.value }
+                assertEquals(listOf(HttpStatusCode.NoContent, HttpStatusCode.Conflict), status)
+                assertEquals(1, anfragen.loeschungen().size)
+            }
         }
     }
 
