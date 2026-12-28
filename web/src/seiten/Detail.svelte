@@ -12,13 +12,19 @@
 
 <script lang="ts">
   // Buch-Detail wie DetailScreen.kt/DetailViewModel.kt, ohne Downloads: Cover, Angaben, Lesen/Anhören,
-  // «Von vorn beginnen», Beschreibung und das Menü mit «Aus Bibliothek löschen» und «Falsches Buch».
+  // «Von vorn beginnen», Beschreibung und das Menü. Das Menü zeigt nach den Verwaltungsrechten «Bearbeiten»,
+  // «Metadaten abgleichen», «Cover ändern», «In Audiobookshelf öffnen» und «Aus Bibliothek löschen»;
+  // «Falsches Buch» hängt wie bisher nur an der eigenen Anfrage (ABS prüft das Löschrecht selbst).
   import Cover from '../lib/ui/Cover.svelte';
   import Dialog from '../lib/ui/Dialog.svelte';
   import Laden from '../lib/ui/Laden.svelte';
   import Symbol from '../lib/ui/Symbol.svelte';
   import Verweis from '../lib/Verweis.svelte';
   import { api } from '../lib/api/api';
+  import { ApiFehler } from '../lib/api/fehler';
+  import BearbeitenBlatt from '../verwaltung/BearbeitenBlatt.svelte';
+  import { COVER_FALSCHER_TYP, COVER_ZU_GROSS, coverPruefen } from '../verwaltung/coverPruefen';
+  import { absLink, aktionsFehler, rechteLaden, verwaltung } from '../verwaltung/rechte.svelte';
   import type { BuchDetail, FalscheVersion } from '../lib/api/modelle';
   import { dauer, restText } from '../lib/format';
   import { gehe } from '../lib/router';
@@ -43,7 +49,22 @@
   let loescht = $state(false);
   let menueOffen = $state(false);
   let beschreibungOffen = $state(false);
+  let bearbeitenOffen = $state(false);
+  /** Platzhalter, bis das Abgleich-Blatt (Task 11) da ist. */
+  let abgleichOffen = $state(false);
+  /** Cache-Buster nach einem neuen Cover (`?v=<Date.now()>`); null = die normale Adresse. */
+  let coverVersion = $state<number | null>(null);
+  let laedtHoch = $state(false);
+  let dateiWahl: HTMLInputElement | undefined = $state();
   let auftrag = 0;
+
+  // Sichtbarkeit nach den Global Constraints von Teil 7; der Server prüft jede Aktion trotzdem.
+  const rechte = $derived(verwaltung.rechte);
+  const darfAendern = $derived(rechte.aendern);
+  const darfCover = $derived(rechte.aendern && rechte.hochladen && !rechte.coverImBuchordner);
+  const darfLoeschen = $derived(rechte.loeschen);
+  const absZiel = $derived(absLink(id));
+  const coverSrc = $derived(api.coverUrl(id) + (coverVersion != null ? `?v=${coverVersion}` : ''));
 
   const buch = $derived(zustand.art === 'fertig' ? zustand.buch : null);
   const hoerbuch = $derived(buch?.kurz.format === 'HOERBUCH');
@@ -82,6 +103,8 @@
   $effect(() => {
     void id;
     beschreibungOffen = false;
+    bearbeitenOffen = false;
+    coverVersion = null;
     void laden();
   });
 
@@ -115,6 +138,7 @@
     menueOffen = false;
     if (loescht || !buch) return;
     if (f === 'falsch' && !buch.ausAnfrage) return;
+    if (f === 'loeschen' && !darfLoeschen) return;
     gezeigt = f;
     frage = f;
   }
@@ -167,6 +191,49 @@
     }
   }
 
+  /** Text für einen gescheiterten Cover-Upload; ohne Servermeldung (z. B. ein Proxy davor) der feste Text. */
+  function coverFehler(e: unknown): string {
+    const status = e instanceof ApiFehler ? e.status : undefined;
+    // 409: ABS legt Cover im Buchordner ab; die frischen Rechte blenden «Cover ändern» aus.
+    if (status === 409) void rechteLaden();
+    const ohneMeldung = e instanceof Error && /^Fehler \d+$/.test(e.message);
+    if (ohneMeldung && status === 413) return COVER_ZU_GROSS;
+    if (ohneMeldung && status === 415) return COVER_FALSCHER_TYP;
+    return aktionsFehler(e, 'Cover konnte nicht hochgeladen werden');
+  }
+
+  function coverWaehlen() {
+    menueOffen = false;
+    if (!darfCover || laedtHoch) return;
+    dateiWahl?.click();
+  }
+
+  /** Datei gewählt: vorprüfen, roh hochladen (Blob; der Browser setzt Content-Length) und das Bild neu laden. */
+  async function coverGewaehlt(e: Event & { currentTarget: HTMLInputElement }) {
+    const eingabe = e.currentTarget;
+    const datei = eingabe.files?.[0];
+    // Dieselbe Datei nochmals wählen soll wieder ein change auslösen.
+    eingabe.value = '';
+    if (!datei || laedtHoch) return;
+    const problem = coverPruefen(datei);
+    if (problem) {
+      meldung(problem);
+      return;
+    }
+    const buchId = id;
+    laedtHoch = true;
+    try {
+      await api.coverHochladen(buchId, datei);
+      if (buchId !== id) return;
+      coverVersion = Date.now();
+      meldung('Cover geändert');
+    } catch (err) {
+      meldung(coverFehler(err));
+    } finally {
+      laedtHoch = false;
+    }
+  }
+
   // Menü: Klick ausserhalb und Esc schliessen.
   let menueWurzel: HTMLElement | undefined = $state();
   function aussen(e: MouseEvent) {
@@ -190,32 +257,82 @@
 {#snippet inhalt(d: BuchDetail)}
   <article class="detail">
     <div class="oben">
-      <div class="menue-wurzel" bind:this={menueWurzel}>
-        <button
-          type="button"
-          class="symbol-knopf"
-          aria-label="Weitere Optionen"
-          aria-haspopup="menu"
-          aria-expanded={menueOffen}
-          disabled={loescht}
-          onclick={() => (menueOffen = !menueOffen)}><Symbol name="more_vert" /></button
-        >
-        {#if menueOffen}
-          <div class="menue" role="menu">
-            <button type="button" role="menuitem" class="eintrag" onclick={() => fragen('loeschen')}
-              >Aus Bibliothek löschen</button
-            >
-            {#if d.ausAnfrage}
-              <button type="button" role="menuitem" class="eintrag" onclick={() => fragen('falsch')}
-                >Falsches Buch … andere Version wählen</button
-              >
-            {/if}
-          </div>
-        {/if}
-      </div>
+      {#if darfAendern || darfCover || absZiel || darfLoeschen || d.ausAnfrage}
+        <div class="menue-wurzel" bind:this={menueWurzel}>
+          <button
+            type="button"
+            class="symbol-knopf"
+            aria-label="Weitere Optionen"
+            aria-haspopup="menu"
+            aria-expanded={menueOffen}
+            disabled={loescht}
+            onclick={() => (menueOffen = !menueOffen)}><Symbol name="more_vert" /></button
+          >
+          {#if menueOffen}
+            <div class="menue" role="menu">
+              {#if darfAendern}
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="eintrag"
+                  onclick={() => {
+                    menueOffen = false;
+                    bearbeitenOffen = true;
+                  }}>Bearbeiten</button
+                >
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="eintrag"
+                  onclick={() => {
+                    menueOffen = false;
+                    abgleichOffen = true;
+                  }}>Metadaten abgleichen</button
+                >
+              {/if}
+              {#if darfCover}
+                <button type="button" role="menuitem" class="eintrag" disabled={laedtHoch} onclick={coverWaehlen}
+                  >Cover ändern</button
+                >
+              {/if}
+              {#if absZiel}
+                <a
+                  role="menuitem"
+                  class="eintrag"
+                  href={absZiel}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onclick={() => (menueOffen = false)}>In Audiobookshelf öffnen</a
+                >
+              {/if}
+              {#if darfLoeschen}
+                <button type="button" role="menuitem" class="eintrag" onclick={() => fragen('loeschen')}
+                  >Aus Bibliothek löschen</button
+                >
+              {/if}
+              {#if d.ausAnfrage}
+                <button type="button" role="menuitem" class="eintrag" onclick={() => fragen('falsch')}
+                  >Falsches Buch … andere Version wählen</button
+                >
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+      {#if darfCover}
+        <input
+          bind:this={dateiWahl}
+          class="versteckt"
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          tabindex="-1"
+          aria-hidden="true"
+          onchange={coverGewaehlt}
+        />
+      {/if}
     </div>
 
-    <div class="cover"><Cover src={api.coverUrl(d.kurz.id)} titel={d.kurz.titel} /></div>
+    <div class="cover"><Cover src={coverSrc} titel={d.kurz.titel} /></div>
 
     <div class="angaben">
       <h1>{d.kurz.titel}</h1>
@@ -272,6 +389,24 @@
       <button type="button" class="knopf text" onclick={() => void bestaetigen()}
         >{gezeigt === 'falsch' ? 'Löschen und andere wählen' : 'Endgültig löschen'}</button
       >
+    {/snippet}
+  </Dialog>
+
+  {#if darfAendern}
+    <BearbeitenBlatt
+      buchId={d.kurz.id}
+      offen={bearbeitenOffen}
+      schliessen={() => (bearbeitenOffen = false)}
+      gespeichert={() => void laden(true)}
+    />
+  {/if}
+
+  <Dialog offen={abgleichOffen} titel="Metadaten abgleichen" schliessen={() => (abgleichOffen = false)}>
+    {#snippet kinder()}
+      <p>Der Abgleich folgt in Kürze.</p>
+    {/snippet}
+    {#snippet knoepfe()}
+      <button type="button" class="knopf text" onclick={() => (abgleichOffen = false)}>Schliessen</button>
     {/snippet}
   </Dialog>
 {/snippet}
@@ -395,6 +530,16 @@
     border-radius: 0.25rem;
     background: var(--surface-container);
     box-shadow: 0 2px 6px rgb(0 0 0 / 0.3);
+  }
+  .versteckt {
+    display: none;
+  }
+  .eintrag:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  a.eintrag {
+    text-decoration: none;
   }
   .eintrag {
     padding: 0.75rem 1rem;

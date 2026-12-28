@@ -3,8 +3,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import Detail from './Detail.svelte';
 import Meldung from '../lib/ui/Meldung.svelte';
 import { gehe, route } from '../lib/router';
-import type { BuchDetail, BuchKurz } from '../lib/api/modelle';
+import type { BuchDetail, BuchKurz, VerwaltungsRechte } from '../lib/api/modelle';
 import { anforderer } from '../suche/anforderer.svelte';
+import { rechteZuruecksetzen, verwaltung } from '../verwaltung/rechte.svelte';
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -32,7 +33,24 @@ function detail(kurz: Partial<BuchKurz> = {}, rest: Partial<BuchDetail> = {}): B
   };
 }
 
-type Aufruf = { pfad: string; methode: string; body?: string };
+const ALLE: VerwaltungsRechte = {
+  admin: true,
+  aendern: true,
+  loeschen: true,
+  hochladen: true,
+  coverImBuchordner: false,
+  absWebUrl: 'https://abs.test/audiobookshelf',
+};
+const LESER: VerwaltungsRechte = {
+  admin: false,
+  aendern: false,
+  loeschen: false,
+  hochladen: false,
+  coverImBuchordner: false,
+  absWebUrl: null,
+};
+
+type Aufruf = { pfad: string; methode: string; body?: BodyInit | null };
 
 let buch: () => Response;
 let antwortAuf: Record<string, () => Response>;
@@ -43,11 +61,13 @@ beforeEach(() => {
   aufrufe = [];
   buch = () => json(200, detail());
   antwortAuf = {};
+  // Die bisherigen Tests laufen mit allen Rechten (Löschen nur noch bei `loeschen`).
+  verwaltung.rechte = ALLE;
   vi.stubGlobal(
     'fetch',
     vi.fn(async (pfad: string, init: RequestInit = {}) => {
       const methode = init.method ?? 'GET';
-      aufrufe.push({ pfad, methode, body: init.body as string | undefined });
+      aufrufe.push({ pfad, methode, body: init.body });
       const eigene = antwortAuf[`${methode} ${pfad}`];
       if (eigene) return eigene();
       if (methode === 'GET' && pfad === '/api/buch/li_1') return buch();
@@ -59,6 +79,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  rechteZuruecksetzen();
 });
 
 const ohneGet = () => aufrufe.filter((a) => a.methode !== 'GET');
@@ -116,7 +137,7 @@ describe('Detail', () => {
     const [put] = ohneGet();
     expect(put.methode).toBe('PUT');
     expect(put.pfad).toBe('/api/buch/li_1/fortschritt');
-    expect(JSON.parse(put.body!)).toStrictEqual({
+    expect(JSON.parse(put.body as string)).toStrictEqual({
       anteil: 0,
       locator: null,
       fertig: null,
@@ -137,7 +158,7 @@ describe('Detail', () => {
     expect(screen.getByText('5 min übrig')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Von vorn beginnen' }));
     await vi.waitFor(() => expect(ohneGet()).toHaveLength(1));
-    expect(JSON.parse(ohneGet()[0].body!)).toStrictEqual({
+    expect(JSON.parse(ohneGet()[0].body as string)).toStrictEqual({
       anteil: 0,
       locator: null,
       fertig: null,
@@ -298,5 +319,189 @@ describe('Detail', () => {
     buch = () => json(200, detail());
     await fireEvent.click(screen.getByRole('button', { name: 'Nochmals' }));
     expect(await screen.findByRole('heading', { name: 'Der Process' })).toBeTruthy();
+  });
+
+  it('menueNachRechten', async () => {
+    const neu = ['Bearbeiten', 'Metadaten abgleichen', 'Cover ändern', 'In Audiobookshelf öffnen'];
+    // Leser: weder die neuen Punkte noch «Aus Bibliothek löschen»; ohne Anfrage gar kein Menü.
+    verwaltung.rechte = LESER;
+    const { unmount } = render(Detail, { props: { id: 'li_1' } });
+    await screen.findByRole('heading', { name: 'Der Process' });
+    expect(screen.queryByRole('button', { name: 'Weitere Optionen' })).toBeNull();
+    unmount();
+
+    // Leser mit eigener Anfrage: nur «Falsches Buch».
+    buch = () => json(200, detail({}, { ausAnfrage: true }));
+    const zwei = render(Detail, { props: { id: 'li_1' } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Weitere Optionen' }));
+    expect(screen.getAllByRole('menuitem').map((e) => e.textContent?.trim())).toEqual([
+      'Falsches Buch … andere Version wählen',
+    ]);
+    zwei.unmount();
+
+    // Admin: alles.
+    verwaltung.rechte = ALLE;
+    buch = () => json(200, detail());
+    render(Detail, { props: { id: 'li_1' } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Weitere Optionen' }));
+    expect(screen.getAllByRole('menuitem').map((e) => e.textContent?.trim())).toEqual([
+      ...neu,
+      'Aus Bibliothek löschen',
+    ]);
+  });
+
+  it('menueEinzelneRechte', async () => {
+    // Nur löschen: nur «Aus Bibliothek löschen».
+    verwaltung.rechte = { ...LESER, loeschen: true };
+    const { unmount } = render(Detail, { props: { id: 'li_1' } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Weitere Optionen' }));
+    expect(screen.getAllByRole('menuitem').map((e) => e.textContent?.trim())).toEqual(['Aus Bibliothek löschen']);
+    unmount();
+
+    // Ändern ohne Hochladen: kein «Cover ändern»; ABS-Knopf nur mit Adresse.
+    verwaltung.rechte = { ...LESER, aendern: true, absWebUrl: 'https://abs.test' };
+    render(Detail, { props: { id: 'li_1' } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Weitere Optionen' }));
+    expect(screen.getAllByRole('menuitem').map((e) => e.textContent?.trim())).toEqual([
+      'Bearbeiten',
+      'Metadaten abgleichen',
+      'In Audiobookshelf öffnen',
+    ]);
+  });
+
+  it('coverAendernVerstecktWennImBuchordner', async () => {
+    verwaltung.rechte = { ...ALLE, coverImBuchordner: true };
+    const { container } = render(Detail, { props: { id: 'li_1' } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Weitere Optionen' }));
+    expect(screen.getByRole('menuitem', { name: 'Bearbeiten' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Cover ändern' })).toBeNull();
+    expect(container.querySelector('input[type="file"]')).toBeNull();
+    // Der Ausweg bleibt: in ABS ändern.
+    expect(screen.getByRole('menuitem', { name: 'In Audiobookshelf öffnen' })).toBeTruthy();
+  });
+
+  it('absLinkOeffnetNeuenTab', async () => {
+    render(Detail, { props: { id: 'li_1' } });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Weitere Optionen' }));
+    const link = screen.getByRole('menuitem', { name: 'In Audiobookshelf öffnen' });
+    expect(link.tagName).toBe('A');
+    expect(link.getAttribute('href')).toBe('https://abs.test/audiobookshelf/item/li_1');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('coverHochgeladenLaedtBildNeu', async () => {
+    antwortAuf['PUT /api/verwaltung/buch/li_1/cover'] = () => new Response(null, { status: 204 });
+    render(Meldung);
+    const { container } = render(Detail, { props: { id: 'li_1' } });
+    await screen.findByRole('heading', { name: 'Der Process' });
+    const bild = () => container.querySelector('.cover img')!.getAttribute('src');
+    expect(bild()).toBe('/api/buch/li_1/cover');
+
+    const eingabe = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(eingabe.getAttribute('accept')).toBe('image/jpeg,image/png,image/webp');
+    const klick = vi.spyOn(eingabe, 'click');
+    await menue('Cover ändern');
+    expect(klick).toHaveBeenCalledTimes(1);
+
+    const datei = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'cover.png', { type: 'image/png' });
+    Object.defineProperty(eingabe, 'files', { value: [datei], configurable: true });
+    await fireEvent.change(eingabe);
+    await vi.waitFor(() => expect(ohneGet()).toHaveLength(1));
+    const [put] = ohneGet();
+    expect(put.pfad).toBe('/api/verwaltung/buch/li_1/cover');
+    expect(put.methode).toBe('PUT');
+    // Rohes Bild als Blob (der Browser setzt Content-Length selbst), kein Multipart.
+    expect(put.body).toBe(datei);
+    await vi.waitFor(() => expect(bild()).toMatch(/^\/api\/buch\/li_1\/cover\?v=\d+$/));
+    expect(screen.getByText('Cover geändert')).toBeTruthy();
+  });
+
+  it('coverFalscherTypOhneUpload', async () => {
+    render(Meldung);
+    const { container } = render(Detail, { props: { id: 'li_1' } });
+    await screen.findByRole('heading', { name: 'Der Process' });
+    const eingabe = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const datei = new File([new Uint8Array(4)], 'IMG_1.heic', { type: 'image/heic' });
+    Object.defineProperty(eingabe, 'files', { value: [datei], configurable: true });
+    await fireEvent.change(eingabe);
+    expect(await screen.findByText('Nur JPEG, PNG oder WebP')).toBeTruthy();
+    expect(ohneGet()).toEqual([]);
+  });
+
+  it('coverFehlerDesServersKlar', async () => {
+    const faelle: [number, () => Response, string][] = [
+      [413, () => json(413, { meldung: 'Cover zu gross (höchstens 10 MB)' }), 'Cover zu gross (höchstens 10 MB)'],
+      // Ein Proxy davor antwortet ohne JSON: trotzdem ein klarer Text.
+      [413, () => new Response('<html>413</html>', { status: 413 }), 'Cover zu gross (höchstens 10 MB)'],
+      [415, () => new Response('', { status: 415 }), 'Nur JPEG, PNG oder WebP'],
+      [411, () => json(411, { meldung: 'Content-Length fehlt' }), 'Content-Length fehlt'],
+      [
+        409,
+        () => json(409, { meldung: 'Cover liegen in ABS im Buchordner – bitte in Audiobookshelf ändern' }),
+        'Cover liegen in ABS im Buchordner – bitte in Audiobookshelf ändern',
+      ],
+    ];
+    render(Meldung);
+    for (const [, antwort, text] of faelle) {
+      verwaltung.rechte = ALLE;
+      antwortAuf['PUT /api/verwaltung/buch/li_1/cover'] = antwort;
+      const { container, unmount } = render(Detail, { props: { id: 'li_1' } });
+      await screen.findByRole('heading', { name: 'Der Process' });
+      const eingabe = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const datei = new File([new Uint8Array(4)], 'cover.jpg', { type: 'image/jpeg' });
+      Object.defineProperty(eingabe, 'files', { value: [datei], configurable: true });
+      await fireEvent.change(eingabe);
+      expect(await screen.findByText(text)).toBeTruthy();
+      expect(container.querySelector('.cover img')!.getAttribute('src')).toBe('/api/buch/li_1/cover');
+      unmount();
+    }
+  });
+
+  it('coverImBuchordner409LaedtRechteNeu', async () => {
+    antwortAuf['PUT /api/verwaltung/buch/li_1/cover'] = () =>
+      json(409, { meldung: 'Cover liegen in ABS im Buchordner – bitte in Audiobookshelf ändern' });
+    antwortAuf['GET /api/verwaltung/rechte'] = () => json(200, { ...ALLE, coverImBuchordner: true });
+    render(Meldung);
+    const { container } = render(Detail, { props: { id: 'li_1' } });
+    await screen.findByRole('heading', { name: 'Der Process' });
+    const eingabe = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(eingabe, 'files', {
+      value: [new File([new Uint8Array(4)], 'cover.jpg', { type: 'image/jpeg' })],
+      configurable: true,
+    });
+    await fireEvent.change(eingabe);
+    // Die Rechte kommen frisch: «Cover ändern» verschwindet.
+    await vi.waitFor(() => expect(container.querySelector('input[type="file"]')).toBeNull());
+  });
+
+  it('bearbeitenSpeichernLaedtDetailNeu', async () => {
+    const metadaten = {
+      buchId: 'li_1',
+      titel: 'Der Process',
+      autoren: ['Franz Kafka'],
+      reihe: 'Romane',
+      reihenNummer: null,
+      beschreibung: 'Ein Roman.',
+      stand: 42,
+    };
+    antwortAuf['GET /api/verwaltung/buch/li_1/metadaten'] = () => json(200, metadaten);
+    antwortAuf['PUT /api/verwaltung/buch/li_1/metadaten'] = () => json(200, { ...metadaten, titel: 'Der Proceß' });
+    render(Detail, { props: { id: 'li_1' } });
+    await menue('Bearbeiten');
+    const titel = (await screen.findByDisplayValue('Der Process')) as HTMLInputElement;
+    buch = () => json(200, detail({ titel: 'Der Proceß' }));
+    await fireEvent.input(titel, { target: { value: 'Der Proceß' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByRole('heading', { name: 'Der Proceß' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Speichern' })).toBeNull();
+    expect(aufrufe.filter((a) => a.methode === 'GET' && a.pfad === '/api/buch/li_1')).toHaveLength(2);
+  });
+
+  it('abgleichenPlatzhalter', async () => {
+    render(Detail, { props: { id: 'li_1' } });
+    await menue('Metadaten abgleichen');
+    expect(screen.getByRole('heading', { name: 'Metadaten abgleichen' })).toBeTruthy();
+    expect(ohneGet()).toEqual([]);
   });
 });
