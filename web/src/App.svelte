@@ -10,6 +10,7 @@
   import Anmelden from './seiten/Anmelden.svelte';
   import Suche from './seiten/Suche.svelte';
   import FundDetail from './seiten/FundDetail.svelte';
+  import Verlauf from './seiten/Verlauf.svelte';
   import AngeboteBlatt from './suche/AngeboteBlatt.svelte';
   import VorhandenDialog from './suche/VorhandenDialog.svelte';
   import { anforderer } from './suche/anforderer.svelte';
@@ -44,6 +45,8 @@
         <Suche />
       {:else if route.ziel.seite === 'fund'}
         <FundDetail />
+      {:else if route.ziel.seite === 'verlauf'}
+        <Verlauf />
       {:else}
         <Leer ziel={route.ziel} />
       {/if}
