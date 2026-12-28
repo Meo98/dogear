@@ -9,8 +9,8 @@ kotlin {
 }
 
 application {
-    applicationName = "dogear-server"
-    mainClass.set("app.dogear.server.MainKt")
+    applicationName = "liber-server"
+    mainClass.set("app.liber.server.MainKt")
 }
 
 dependencies {
@@ -41,7 +41,7 @@ val versionsRessource = tasks.register("versionsRessource") {
     inputs.property("version", projektVersion)
     outputs.dir(ziel)
     doLast {
-        val datei = ziel.get().file("app/dogear/server/version.txt").asFile
+        val datei = ziel.get().file("app/liber/server/version.txt").asFile
         datei.parentFile.mkdirs()
         datei.writeText(projektVersion)
     }
@@ -49,5 +49,5 @@ val versionsRessource = tasks.register("versionsRessource") {
 sourceSets.main { resources.srcDir(versionsRessource) }
 
 tasks.test {
-    systemProperty("dogear.projektVersion", projektVersion)
+    systemProperty("liber.projektVersion", projektVersion)
 }

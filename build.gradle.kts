@@ -7,6 +7,6 @@ plugins {
 }
 
 allprojects {
-    group = "app.dogear"
+    group = "app.liber"
     version = "0.6.0"
 }

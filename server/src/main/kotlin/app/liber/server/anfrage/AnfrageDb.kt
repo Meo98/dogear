@@ -1,0 +1,404 @@
+package app.liber.server.anfrage
+
+import app.liber.shared.Anfrage
+import app.liber.shared.AnfrageStand
+import app.liber.shared.Art
+import app.liber.shared.LiberJson
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import java.io.Closeable
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.ResultSet
+import java.sql.Types
+
+/** Warum eine Anfrage nicht (automatisch) in der Bibliothek landete. */
+enum class Ursache {
+    /** Shelfmark meldet Fehler oder Abbruch; «Nochmals» kann helfen. */
+    SHELFMARK_FEHLER,
+
+    /** Aufgabe fehlt in Shelfmark (entfernt, aus der Historie gefallen); nicht wiederholbar. */
+    VERSCHWUNDEN,
+
+    /** Download fertig, aber 24 h kein passender ABS-Eintrag gefunden. */
+    NICHT_ZUGEORDNET,
+
+    /** Buch wurde aus der Bibliothek gelöscht (auch «Falsches Buch»); nicht wiederholbar. */
+    GELOESCHT,
+}
+
+/** Meldung der Anfrage, nachdem ihr Buch aus der Bibliothek gelöscht wurde. */
+const val GELOESCHT_MELDUNG = "Aus der Bibliothek gelöscht"
+
+/** Meldung nach «Falsches Buch»: das geladene Release wird nicht mehr angeboten. */
+const val FALSCHE_VERSION_MELDUNG = "Falsche Version – bitte eine andere wählen"
+
+/** Hinweis bei [Ursache.NICHT_ZUGEORDNET]: das Buch ist da, nur die Zuordnung fehlt. */
+const val NICHT_ZUGEORDNET_MELDUNG = "Nicht automatisch gefunden – bitte in der Bibliothek suchen"
+
+private val LINK = Regex("https?://\\S+")
+
+/** Entfernt URLs (Indexer-Adressen, API-Schlüssel) aus Shelfmark-Meldungen. */
+fun ohneLinks(text: String): String = LINK.replace(text, "[Link entfernt]")
+
+/** Eine Zeile mit den Feldern, die nur der Server braucht (Besitzer, Shelfmark-Aufgabe). */
+data class AnfrageZeile(
+    val anfrage: Anfrage,
+    val benutzer: String,
+    val shelfmarkId: String?,
+    val aktualisiert: Long,
+    val ursache: Ursache? = null,
+)
+
+/**
+ * Anfragen je ABS-Benutzer in SQLite (`STATE_DIR/liber.db`). Eine Verbindung, alle Zugriffe
+ * synchronisiert; Aufrufer aus Coroutinen gehen über `Dispatchers.IO`.
+ */
+class AnfrageDb(pfad: Path) : Closeable {
+
+    private val autorenListe = ListSerializer(String.serializer())
+    /** Auch für `VorschlagSpeicher`; Zugriffe nur unter `synchronized(this)`. */
+    internal val verbindung: Connection
+
+    init {
+        pfad.toAbsolutePath().parent?.let { Files.createDirectories(it) }
+        verbindung = DriverManager.getConnection("jdbc:sqlite:${pfad.toAbsolutePath()}")
+        verbindung.createStatement().use { st ->
+            st.execute("PRAGMA journal_mode = WAL")
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS anfrage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    benutzer TEXT NOT NULL,
+                    quelle_id TEXT NOT NULL,
+                    titel TEXT NOT NULL,
+                    autoren_json TEXT NOT NULL,
+                    art TEXT NOT NULL,
+                    stand TEXT NOT NULL,
+                    fortschritt REAL,
+                    meldung TEXT,
+                    shelfmark_id TEXT,
+                    buch_id TEXT,
+                    erstellt INTEGER NOT NULL,
+                    aktualisiert INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            st.execute("CREATE INDEX IF NOT EXISTS anfrage_benutzer ON anfrage(benutzer)")
+            val version = st.executeQuery("PRAGMA user_version").use { rs -> rs.getInt(1) }
+            if (version < 2) migrierenAuf2(st)
+            if (version < 3) migrierenAuf3(st)
+            if (version < 4) migrierenAuf4(st)
+            if (version < 5) migrierenAuf5(st)
+        }
+    }
+
+    /**
+     * Version 2: Spalte `ursache`. Alte Fehlschläge bekommen ihre Ursache aus der Meldung;
+     * «Nicht in der Bibliothek gefunden» war kein Fehlschlag und wird «fertig» mit Hinweis.
+     */
+    private fun migrierenAuf2(st: java.sql.Statement) {
+        val spalten = st.executeQuery("PRAGMA table_info(anfrage)").use { rs ->
+            buildList { while (rs.next()) add(rs.getString("name")) }
+        }
+        verbindung.autoCommit = false
+        try {
+            if ("ursache" !in spalten) st.execute("ALTER TABLE anfrage ADD COLUMN ursache TEXT")
+            st.execute(
+                "UPDATE anfrage SET stand = 'FERTIG', ursache = 'NICHT_ZUGEORDNET', meldung = '$NICHT_ZUGEORDNET_MELDUNG' " +
+                    "WHERE stand = 'FEHLGESCHLAGEN' AND meldung = 'Nicht in der Bibliothek gefunden'",
+            )
+            st.execute(
+                "UPDATE anfrage SET ursache = 'VERSCHWUNDEN' " +
+                    "WHERE stand = 'FEHLGESCHLAGEN' AND meldung = 'In Shelfmark nicht mehr gefunden'",
+            )
+            st.execute("UPDATE anfrage SET ursache = 'SHELFMARK_FEHLER' WHERE stand = 'FEHLGESCHLAGEN' AND ursache IS NULL")
+            st.execute("PRAGMA user_version = 2")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 3: Lieblingsgenres, Vorschlags-Cache je Benutzer und gemerkte Auflösungen
+     * (`fund_json` NULL = kein Treffer). Anfragen bleiben unverändert.
+     */
+    private fun migrierenAuf3(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS lieblingsgenre (
+                    benutzer TEXT NOT NULL,
+                    schluessel TEXT NOT NULL,
+                    rang INTEGER NOT NULL,
+                    PRIMARY KEY (benutzer, schluessel)
+                )
+                """.trimIndent(),
+            )
+            st.execute("CREATE TABLE IF NOT EXISTS vorschlag_cache (benutzer TEXT PRIMARY KEY, json TEXT NOT NULL, erstellt INTEGER NOT NULL)")
+            st.execute("CREATE TABLE IF NOT EXISTS aufloesung (schluessel TEXT PRIMARY KEY, fund_json TEXT, erstellt INTEGER NOT NULL)")
+            st.execute("PRAGMA user_version = 3")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /**
+     * Version 4: gesperrte Angebote je Benutzer und Fund («Falsches Buch»). [angebot_schluessel] ist die
+     * Shelfmark-`source_id` (bleibt im Server). Bestehende Tabellen bleiben unverändert.
+     */
+    private fun migrierenAuf4(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS gesperrt (
+                    benutzer TEXT NOT NULL,
+                    quelle_id TEXT NOT NULL,
+                    angebot_schluessel TEXT NOT NULL,
+                    erstellt INTEGER NOT NULL,
+                    PRIMARY KEY (benutzer, quelle_id, angebot_schluessel)
+                )
+                """.trimIndent(),
+            )
+            st.execute("PRAGMA user_version = 4")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    /** Version 5: dauerhafte Cover-Zuordnungen (`CoverDb`), damit Cover-IDs Neustarts überstehen. */
+    private fun migrierenAuf5(st: java.sql.Statement) {
+        verbindung.autoCommit = false
+        try {
+            st.execute("CREATE TABLE IF NOT EXISTS cover (id TEXT PRIMARY KEY, pfad TEXT NOT NULL, zuletzt INTEGER NOT NULL)")
+            st.execute("PRAGMA user_version = 5")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+        }
+    }
+
+    @Synchronized
+    fun anlegen(
+        benutzer: String,
+        quelleId: String,
+        titel: String,
+        autoren: List<String>,
+        art: Art,
+        shelfmarkId: String?,
+        jetzt: Long = System.currentTimeMillis(),
+    ): Anfrage {
+        val sql = """
+            INSERT INTO anfrage (benutzer, quelle_id, titel, autoren_json, art, stand, shelfmark_id, erstellt, aktualisiert)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """.trimIndent()
+        val id = verbindung.prepareStatement(sql).use { ps ->
+            ps.setString(1, benutzer)
+            ps.setString(2, quelleId)
+            ps.setString(3, titel)
+            ps.setString(4, LiberJson.encodeToString(autorenListe, autoren))
+            ps.setString(5, art.name)
+            ps.setString(6, AnfrageStand.WARTET.name)
+            ps.setString(7, shelfmarkId)
+            ps.setLong(8, jetzt)
+            ps.setLong(9, jetzt)
+            ps.executeUpdate()
+            ps.generatedKeys.use { rs -> rs.next(); rs.getLong(1) }
+        }
+        return Anfrage(id, quelleId, titel, autoren, art, AnfrageStand.WARTET, null, null, null, jetzt)
+    }
+
+    /**
+     * Legt die Anfrage an, ausser [benutzer] hat schon eine offene mit derselben Shelfmark-Aufgabe
+     * (Doppeltipp, zweiter Versuch nach Zeitüberschreitung): dann diese.
+     */
+    @Synchronized
+    fun anlegenFallsNeu(
+        benutzer: String,
+        quelleId: String,
+        titel: String,
+        autoren: List<String>,
+        art: Art,
+        shelfmarkId: String,
+        jetzt: Long = System.currentTimeMillis(),
+    ): Anfrage = offeneMitAufgabe(benutzer, shelfmarkId) ?: anlegen(benutzer, quelleId, titel, autoren, art, shelfmarkId, jetzt)
+
+    /** Offene (wartend, ladend, fertig und noch verfolgt) Anfrage von [benutzer] zu [shelfmarkId]. */
+    @Synchronized
+    fun offeneMitAufgabe(benutzer: String, shelfmarkId: String): Anfrage? =
+        abfragen(
+            """
+            SELECT * FROM anfrage
+            WHERE benutzer = ? AND shelfmark_id = ? AND stand IN ('WARTET', 'LAEDT', 'FERTIG') AND ursache IS NULL
+            ORDER BY id DESC
+            """.trimIndent(),
+            benutzer, shelfmarkId,
+        ).firstOrNull()?.anfrage
+
+    /** Alle Anfragen des Benutzers, neueste zuerst. */
+    @Synchronized
+    fun fuerBenutzer(benutzer: String): List<Anfrage> =
+        abfragen("SELECT * FROM anfrage WHERE benutzer = ? ORDER BY erstellt DESC, id DESC", benutzer)
+            .map { it.anfrage }
+
+    /** Die Anfrage [id], nur wenn sie [benutzer] gehört. */
+    @Synchronized
+    fun eigene(benutzer: String, id: Long): Anfrage? =
+        abfragen("SELECT * FROM anfrage WHERE benutzer = ? AND id = ?", benutzer, id).firstOrNull()?.anfrage
+
+    /** Die Zeile zu [id] samt Shelfmark-ID, nur wenn sie [benutzer] gehört. */
+    @Synchronized
+    fun eigeneZeile(benutzer: String, id: Long): AnfrageZeile? =
+        abfragen("SELECT * FROM anfrage WHERE benutzer = ? AND id = ?", benutzer, id).firstOrNull()
+
+    /**
+     * Was der Abgleich noch verfolgt: wartend oder ladend immer, fertig (noch nicht in der
+     * Bibliothek) nur, wenn es nach [seit] fertig wurde. Älteste zuerst.
+     */
+    @Synchronized
+    fun offene(seit: Long): List<AnfrageZeile> =
+        abfragen(
+            """
+            SELECT * FROM anfrage
+            WHERE stand IN ('WARTET', 'LAEDT') OR (stand = 'FERTIG' AND ursache IS NULL AND aktualisiert >= ?)
+            ORDER BY id
+            """.trimIndent(),
+            seit,
+        )
+
+    /** Fertige Anfragen ohne ABS-Treffer, die vor [grenze] fertig wurden (Suche aufgeben). */
+    @Synchronized
+    fun fertigeVor(grenze: Long): List<AnfrageZeile> =
+        abfragen("SELECT * FROM anfrage WHERE stand = 'FERTIG' AND ursache IS NULL AND aktualisiert < ? ORDER BY id", grenze)
+
+    @Synchronized
+    fun aktualisieren(
+        id: Long,
+        stand: AnfrageStand,
+        fortschritt: Double?,
+        meldung: String?,
+        buchId: String?,
+        jetzt: Long = System.currentTimeMillis(),
+        ursache: Ursache? = null,
+    ) {
+        val sql = "UPDATE anfrage SET stand = ?, fortschritt = ?, meldung = ?, buch_id = ?, aktualisiert = ?, ursache = ? WHERE id = ?"
+        verbindung.prepareStatement(sql).use { ps ->
+            ps.setString(1, stand.name)
+            if (fortschritt == null) ps.setNull(2, Types.REAL) else ps.setDouble(2, fortschritt)
+            ps.setString(3, meldung?.let(::ohneLinks))
+            ps.setString(4, buchId)
+            ps.setLong(5, jetzt)
+            ps.setString(6, ursache?.name)
+            ps.setLong(7, id)
+            ps.executeUpdate()
+        }
+    }
+
+    /** Neueste Anfrage von [benutzer], die auf das ABS-Buch [buchId] zeigt; null = nicht über Liber angefordert. */
+    @Synchronized
+    fun mitBuch(benutzer: String, buchId: String): AnfrageZeile? =
+        abfragen("SELECT * FROM anfrage WHERE benutzer = ? AND buch_id = ? ORDER BY id DESC", benutzer, buchId).firstOrNull()
+
+    /**
+     * Das Buch [buchId] ist gelöscht: alle Anfragen von [benutzer] darauf werden fehlgeschlagen mit [meldung],
+     * nicht wiederholbar und ohne Buch-Verweis. Liefert die Anzahl betroffener Anfragen.
+     */
+    @Synchronized
+    fun buchGeloescht(benutzer: String, buchId: String, meldung: String, jetzt: Long = System.currentTimeMillis()): Int {
+        val sql = "UPDATE anfrage SET stand = ?, fortschritt = NULL, meldung = ?, buch_id = NULL, aktualisiert = ?, ursache = ? " +
+            "WHERE benutzer = ? AND buch_id = ?"
+        return verbindung.prepareStatement(sql).use { ps ->
+            ps.setString(1, AnfrageStand.FEHLGESCHLAGEN.name)
+            ps.setString(2, meldung)
+            ps.setLong(3, jetzt)
+            ps.setString(4, Ursache.GELOESCHT.name)
+            ps.setString(5, benutzer)
+            ps.setString(6, buchId)
+            ps.executeUpdate()
+        }
+    }
+
+    /** Sperrt für [benutzer] das Release [schluessel] (Shelfmark-`source_id`) des Funds [quelleId]. */
+    @Synchronized
+    fun sperren(benutzer: String, quelleId: String, schluessel: String, jetzt: Long = System.currentTimeMillis()) {
+        verbindung.prepareStatement(
+            "INSERT OR IGNORE INTO gesperrt (benutzer, quelle_id, angebot_schluessel, erstellt) VALUES (?, ?, ?, ?)",
+        ).use { ps ->
+            ps.setString(1, benutzer)
+            ps.setString(2, quelleId)
+            ps.setString(3, schluessel)
+            ps.setLong(4, jetzt)
+            ps.executeUpdate()
+        }
+    }
+
+    /** Für [benutzer] gesperrte Releases (`source_id`) des Funds [quelleId]. */
+    @Synchronized
+    fun gesperrte(benutzer: String, quelleId: String): Set<String> =
+        verbindung.prepareStatement("SELECT angebot_schluessel FROM gesperrt WHERE benutzer = ? AND quelle_id = ?").use { ps ->
+            ps.setString(1, benutzer)
+            ps.setString(2, quelleId)
+            ps.executeQuery().use { rs -> buildSet { while (rs.next()) add(rs.getString(1)) } }
+        }
+
+    @Synchronized
+    override fun close() = verbindung.close()
+
+    private fun abfragen(sql: String, vararg werte: Any): List<AnfrageZeile> =
+        verbindung.prepareStatement(sql).use { ps ->
+            werte.forEachIndexed { i, w ->
+                when (w) {
+                    is String -> ps.setString(i + 1, w)
+                    is Long -> ps.setLong(i + 1, w)
+                    else -> error("Unbekannter Parametertyp")
+                }
+            }
+            ps.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.zeile()) } }
+        }
+
+    private fun ResultSet.zeile(): AnfrageZeile {
+        val fortschritt = getDouble("fortschritt").takeUnless { wasNull() }
+        val stand = AnfrageStand.valueOf(getString("stand"))
+        val ursache = getString("ursache")?.let { u -> Ursache.entries.firstOrNull { it.name == u } }
+        val shelfmarkId = getString("shelfmark_id")
+        return AnfrageZeile(
+            anfrage = Anfrage(
+                id = getLong("id"),
+                quelleId = getString("quelle_id"),
+                titel = getString("titel"),
+                autoren = LiberJson.decodeFromString(autorenListe, getString("autoren_json")),
+                art = Art.valueOf(getString("art")),
+                stand = stand,
+                fortschritt = fortschritt,
+                // Auch ältere Zeilen: keine Indexer-URLs nach aussen.
+                meldung = getString("meldung")?.let(::ohneLinks),
+                buchId = getString("buch_id"),
+                erstellt = getLong("erstellt"),
+                nochmalsMoeglich = stand == AnfrageStand.FEHLGESCHLAGEN && ursache == Ursache.SHELFMARK_FEHLER && shelfmarkId != null,
+            ),
+            benutzer = getString("benutzer"),
+            shelfmarkId = shelfmarkId,
+            aktualisiert = getLong("aktualisiert"),
+            ursache = ursache,
+        )
+    }
+}

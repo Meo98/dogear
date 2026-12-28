@@ -25,7 +25,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "dogear"
+rootProject.name = "liber"
 
 include(":shared")
 include(":server")

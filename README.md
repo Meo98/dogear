@@ -1,6 +1,6 @@
-# Dogear
+# Liber
 
-[![CI](https://github.com/Meo98/dogear/actions/workflows/ci.yml/badge.svg)](https://github.com/Meo98/dogear/actions/workflows/ci.yml)
+[![CI](https://github.com/Meo98/liber/actions/workflows/ci.yml/badge.svg)](https://github.com/Meo98/liber/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Android 9+](https://img.shields.io/badge/Android-9%2B-brightgreen.svg)](#requirements)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.1-blueviolet.svg)](https://kotlinlang.org)
@@ -26,7 +26,7 @@ server behind it.
 > new dog-ear icon. Part 5: offline downloads and sync. Part 3 added search and requests via Shelfmark. Part 2 added audiobooks (player with chapters, speed, sleep timer). Part 1 (server + reading on the phone:
 > EPUB, PDF, CBR/CBZ) is done. Sign-in, library, reading progress and the three
 > readers work. A web interface comes in
-> a later part. The debug build installs as "Dogear Debug" next to the release app.
+> a later part. The debug build installs as "Liber Debug" next to the release app.
 > Design: [spec](docs/superpowers/specs/2026-12-26-buecherei-design.md), implementation:
 > [part 1](docs/superpowers/plans/2026-12-26-buecherei-teil1-server-und-lesen.md),
 > [part 2](docs/superpowers/plans/2026-12-27-dogear-teil2-hoerbuch.md),
@@ -41,7 +41,7 @@ server behind it.
             |
             |  HTTPS, e.g. through your VPN or Tailnet
             v
-  Dogear server (Kotlin, Ktor)  ---- reads ---->  your book folder
+  Liber server (Kotlin, Ktor)  ---- reads ---->  your book folder
             |                                     (CBR/CBZ pages, rendered and cached)
             |  HTTP API
             v
@@ -60,7 +60,7 @@ server behind it.
 ## Requirements
 
 - A running Audiobookshelf server (tested with 2.38.0)
-- A Linux machine for the Dogear server with read access to the book folder, and
+- A Linux machine for the Liber server with read access to the book folder, and
   `unrar` for CBR comics (CBZ works without it)
 - Android 9 or newer for the app
 - A way to reach the server from your phone, ideally over HTTPS (the app does not
@@ -71,18 +71,18 @@ server behind it.
 ### With Nix
 
 ```bash
-nix build github:Meo98/dogear#server
-DOGEAR_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
-  CACHE_DIR=$HOME/.cache/dogear ./result/bin/dogear-server
-curl http://127.0.0.1:8095/api/status   # {"app":"dogear","version":"0.1.0"}
+nix build github:Meo98/liber#server
+LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
+  CACHE_DIR=$HOME/.cache/liber ./result/bin/liber-server
+curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 ```
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DOGEAR_PORT` | `8095` | Port the server listens on (127.0.0.1 only) |
+| `LIBER_PORT` | `8095` | Port the server listens on (127.0.0.1 only) |
 | `ABS_URL` | `http://127.0.0.1:13378` | Address of Audiobookshelf |
 | `MEDIEN_DIR` | `/srv/medien` | Folder that contains the book files Audiobookshelf points to |
-| `CACHE_DIR` | `/var/cache/dogear` | Cache for rendered comic pages |
+| `CACHE_DIR` | `/var/cache/liber` | Cache for rendered comic pages |
 | `UNRAR` | `unrar` | Path of the `unrar` program |
 
 ### On NixOS
@@ -92,44 +92,44 @@ brings the user's own Audiobookshelf token.
 
 ```nix
 # flake.nix
-inputs.dogear = {
-  url = "github:Meo98/dogear";
+inputs.liber = {
+  url = "github:Meo98/liber";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
 
 ```nix
-# dogear.nix
+# liber.nix
 { config, lib, pkgs, inputs, ... }:
 let
   # callPackage with your system pkgs; unrar is unfree, so allow it there.
-  dogear = pkgs.callPackage "${inputs.dogear}/nix/server.nix" {};
+  liber = pkgs.callPackage "${inputs.liber}/nix/server.nix" {};
   books = "/srv/books";
 in {
   # If you already have an allowUnfreePredicate, add "unrar" to it instead,
   # or use nixpkgs.config.allowUnfree = true.
   nixpkgs.config.allowUnfreePredicate = p: lib.getName p == "unrar";
 
-  users.users.dogear = { isSystemUser = true; group = "dogear"; };
-  users.groups.dogear = {};
+  users.users.liber = { isSystemUser = true; group = "liber"; };
+  users.groups.liber = {};
 
-  systemd.services.dogear = {
+  systemd.services.liber = {
     wantedBy = [ "multi-user.target" ];
     after = [ "network.target" "audiobookshelf.service" ];
     environment = {
-      DOGEAR_PORT = "8095";
+      LIBER_PORT = "8095";
       ABS_URL = "http://127.0.0.1:${toString config.services.audiobookshelf.port}";
       MEDIEN_DIR = books;
-      CACHE_DIR = "/var/cache/dogear";
+      CACHE_DIR = "/var/cache/liber";
       UNRAR = lib.getExe pkgs.unrar;
       LANG = "C.UTF-8"; # file names with umlauts
     };
     serviceConfig = {
-      ExecStart = lib.getExe dogear;
-      User = "dogear";
-      Group = "dogear";
+      ExecStart = lib.getExe liber;
+      User = "liber";
+      Group = "liber";
       SupplementaryGroups = [ "audiobookshelf" ]; # whatever group can read the books
-      CacheDirectory = "dogear";
+      CacheDirectory = "liber";
       ProtectSystem = "strict";
       ReadOnlyPaths = [ books ];
       ProtectHome = true;
@@ -147,8 +147,8 @@ Then make it reachable over HTTPS, for example with
 
 ```bash
 ./gradlew :server:installDist
-DOGEAR_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
-  CACHE_DIR=$HOME/.cache/dogear server/build/install/dogear-server/bin/dogear-server
+LIBER_PORT=8095 ABS_URL=http://127.0.0.1:13378 MEDIEN_DIR=/srv/books \
+  CACHE_DIR=$HOME/.cache/liber server/build/install/liber-server/bin/liber-server
 ```
 
 ## Build the app
@@ -164,16 +164,16 @@ A signed release APK needs your own key. Create one with `keytool` and keep it o
 version control:
 
 ```bash
-keytool -genkeypair -v -keystore /path/to/dogear-release.jks -alias dogear \
+keytool -genkeypair -v -keystore /path/to/liber-release.jks -alias liber \
   -keyalg RSA -keysize 4096 -validity 10000
 ```
 
 Then describe it in `keystore.properties` in the repository root (git-ignored):
 
 ```properties
-storeFile=/path/to/dogear-release.jks
+storeFile=/path/to/liber-release.jks
 storePassword=...
-keyAlias=dogear
+keyAlias=liber
 keyPassword=...
 ```
 
@@ -188,7 +188,7 @@ The server address is entered on the sign-in screen. To prefill it, put your own
 address into `~/.gradle/gradle.properties` (outside the repository):
 
 ```properties
-dogear.server=https://your-server.example:8924
+liber.server=https://your-server.example:8924
 ```
 
 ## Tests
@@ -204,7 +204,7 @@ The app talks only to the server you enter. No ads, no analytics, no trackers. S
 
 ## Support
 
-Dogear is free and stays free. If you like it and want to say thanks:
+Liber is free and stays free. If you like it and want to say thanks:
 
 - **Once:** [paypal.me/meo98](https://paypal.me/meo98), any amount
 - **Regularly:** [Liberapay](https://liberapay.com/Meo98/donate)
@@ -216,9 +216,9 @@ Bug reports, ideas and pull requests are welcome, see [CONTRIBUTING.md](CONTRIBU
 ## Acknowledgements
 
 - [Audiobookshelf](https://github.com/advplyr/audiobookshelf), which does the heavy
-  lifting for library, accounts and progress. Dogear only talks to its HTTP API.
+  lifting for library, accounts and progress. Liber only talks to its HTTP API.
 - [Readium](https://readium.org), whose Kotlin and TypeScript toolkits and locator
-  model Dogear's readers build on.
+  model Liber's readers build on.
 - [Thorium Web](https://github.com/edrlab/thorium-web), the model for the planned
   web reader.
 - The libraries listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

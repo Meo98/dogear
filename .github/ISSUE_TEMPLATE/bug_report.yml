@@ -32,11 +32,11 @@ body:
   - type: input
     id: versions
     attributes:
-      label: Dogear and Audiobookshelf version
-      placeholder: Dogear 0.1.0, Audiobookshelf 2.38.0
+      label: Liber and Audiobookshelf version
+      placeholder: Liber 0.1.0, Audiobookshelf 2.38.0
   - type: textarea
     id: log
     attributes:
       label: Log (optional)
-      description: "App: `adb logcat -d | grep -i dogear`. Server: `journalctl -u dogear -n 100` or the console output. Remove tokens and addresses first."
+      description: "App: `adb logcat -d | grep -i liber`. Server: `journalctl -u liber -n 100` or the console output. Remove tokens and addresses first."
       render: text

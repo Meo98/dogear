@@ -1,5 +1,5 @@
 {
-  description = "Dogear: Lese-Server vor Audiobookshelf";
+  description = "Liber: Lese-Server vor Audiobookshelf";
 
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
@@ -13,6 +13,7 @@
   in {
     packages.${system} = rec {
       server = pkgs.callPackage ./nix/server.nix {};
+      liber-server = server;
       default = server;
     };
   };

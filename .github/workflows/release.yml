@@ -92,7 +92,7 @@ jobs:
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk \
-             "dist/dogear-${GITHUB_REF_NAME}.apk"
+             "dist/liber-${GITHUB_REF_NAME}.apk"
           ls -la dist/
 
       - name: Create GitHub Release

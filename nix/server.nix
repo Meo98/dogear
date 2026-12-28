@@ -1,4 +1,4 @@
-# Dogear-Server als Nix-Paket.
+# Liber-Server als Nix-Paket.
 # Gradle-Abhängigkeiten kommen aus deps.json (mitm-cache), damit der Bau im
 # Sandbox ohne Netz läuft. Neu erzeugen nach jeder Änderung an den
 # Abhängigkeiten:  nix build .#server.mitmCache.updateScript && ./result
@@ -14,7 +14,7 @@
   gnused,
 }:
 stdenv.mkDerivation (finalAttrs: {
-  pname = "dogear-server";
+  pname = "liber-server";
   version = "0.6.0";
 
   # Nur was Gradle für :server braucht; Doku, App und Notizen bleiben draussen.
@@ -55,7 +55,7 @@ stdenv.mkDerivation (finalAttrs: {
   gradleCheckTask = ":server:test";
   nativeCheckInputs = [unrar];
   # Ohne UTF-8-Locale kodiert die JVM Dateinamen als ASCII (InvalidPathException
-  # beim Umlaut-Test). Der Dienst setzt dasselbe in dogear.nix.
+  # beim Umlaut-Test). Der Dienst setzt dasselbe in liber.nix.
   env = {
     LANG = "C.UTF-8";
     LC_ALL = "C.UTF-8";
@@ -64,10 +64,10 @@ stdenv.mkDerivation (finalAttrs: {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/share $out/bin
-    cp -r server/build/install/dogear-server $out/share/
+    cp -r server/build/install/liber-server $out/share/
     # Startskript aus installDist; Java, unrar und die Werkzeuge des
     # Skripts fest verdrahten, damit es auch im kargen systemd-PATH läuft.
-    makeWrapper $out/share/dogear-server/bin/dogear-server $out/bin/dogear-server \
+    makeWrapper $out/share/liber-server/bin/liber-server $out/bin/liber-server \
       --set JAVA_HOME ${jdk17_headless} \
       --set-default UNRAR ${lib.getExe unrar} \
       --prefix PATH : ${lib.makeBinPath [coreutils findutils gnused]}
@@ -75,8 +75,8 @@ stdenv.mkDerivation (finalAttrs: {
   '';
 
   meta = {
-    description = "Dogear: Lese-Server vor Audiobookshelf (Comics, EPUB, PDF)";
-    mainProgram = "dogear-server";
+    description = "Liber: Lese-Server vor Audiobookshelf (Comics, EPUB, PDF)";
+    mainProgram = "liber-server";
     platforms = lib.platforms.linux;
     sourceProvenance = with lib.sourceTypes; [
       fromSource

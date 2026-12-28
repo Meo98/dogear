@@ -6,7 +6,7 @@ body:
     id: idea
     attributes:
       label: What would you like?
-      description: Describe what you want to do with Dogear.
+      description: Describe what you want to do with Liber.
     validations:
       required: true
   - type: textarea

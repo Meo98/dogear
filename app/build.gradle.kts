@@ -28,18 +28,18 @@ val hatReleaseSignatur = listOf(signierDatei, signierPasswort, signierAlias, sig
     .all { !it.isNullOrBlank() }
 
 android {
-    namespace = "app.dogear.app"
+    namespace = "app.liber.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "app.dogear"
+        applicationId = "app.liber"
         minSdk = 28
         targetSdk = 35
         versionCode = 6
         versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Vorgabe-Server der Anmeldemaske; kommt aus ~/.gradle/gradle.properties, nicht aus dem Repo.
-        buildConfigField("String", "STANDARD_SERVER", "\"${providers.gradleProperty("dogear.server").getOrElse("")}\"")
+        buildConfigField("String", "STANDARD_SERVER", "\"${providers.gradleProperty("liber.server").getOrElse("")}\"")
     }
 
     signingConfigs {
@@ -56,7 +56,7 @@ android {
 
     buildTypes {
         // Debug läuft neben der installierten Release-App (eigene ID, eigene Sitzung);
-        // der Name «Dogear Debug» kommt aus src/debug/res.
+        // der Name «Liber Debug» kommt aus src/debug/res.
         debug {
             applicationIdSuffix = ".debug"
         }

@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for wanting to improve Dogear. This is a small hobby project, so keep it
+Thanks for wanting to improve Liber. This is a small hobby project, so keep it
 simple: open an issue or send a pull request.
 
 ## Reporting a bug
@@ -9,9 +9,9 @@ Please say whether the problem is in the app or the server, and include:
 
 - phone model and Android version (app problems)
 - the book format (EPUB, PDF, CBR, CBZ) and roughly how large the file is
-- Dogear and Audiobookshelf version
-- a log if you have one: `adb logcat -d | grep -i dogear` for the app,
-  `journalctl -u dogear` or the console output for the server
+- Liber and Audiobookshelf version
+- a log if you have one: `adb logcat -d | grep -i liber` for the app,
+  `journalctl -u liber` or the console output for the server
 
 Remove tokens, passwords and server addresses you do not want to share.
 
@@ -21,7 +21,7 @@ Remove tokens, passwords and server addresses you do not want to share.
 ./gradlew :shared:test :server:test        # server and shared models, JVM only
 ./gradlew :app:testDebugUnitTest           # app unit tests
 ./gradlew :app:assembleDebug               # APK in app/build/outputs/apk/debug/
-nix build .#server                         # server package, result/bin/dogear-server
+nix build .#server                         # server package, result/bin/liber-server
 ```
 
 You need JDK 17; the app also needs the Android SDK with platform 35. The server
@@ -52,7 +52,7 @@ nix build .#server.mitmCache.updateScript && ./result
   before pushing; CI runs them too.
 - The user interface is German first. Code comments are in German; English is fine
   too.
-- Audiobookshelf stays the source of truth for library and progress. Dogear does not
+- Audiobookshelf stays the source of truth for library and progress. Liber does not
   keep its own copy.
 
 ## License

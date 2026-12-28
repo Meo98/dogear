@@ -1,4 +1,4 @@
-Dogear is a reading app for your own book server. It talks to a small self-hosted Dogear server, which sits in front of Audiobookshelf. Your library, your progress and your account stay on your server.
+Liber is a reading app for your own book server. It talks to a small self-hosted Liber server, which sits in front of Audiobookshelf. Your library, your progress and your account stay on your server.
 
 <b>Part 1 (in development)</b>
 
@@ -9,7 +9,7 @@ Dogear is a reading app for your own book server. It talks to a small self-hoste
 
 <b>Status</b>
 
-Dogear is in early development: sign-in works, the readers are being built. Part 1 covers the server and reading on the phone. Audiobooks, search and requests, offline downloads and a web interface follow later.
+Liber is in early development: sign-in works, the readers are being built. Part 1 covers the server and reading on the phone. Audiobooks, search and requests, offline downloads and a web interface follow later.
 
 <b>Privacy</b>
 
@@ -17,4 +17,4 @@ The app only talks to the server address you enter. No accounts with third parti
 
 <b>You need</b>
 
-A running Audiobookshelf server and the Dogear server (Nix flake and NixOS example in the repository).
+A running Audiobookshelf server and the Liber server (Nix flake and NixOS example in the repository).
