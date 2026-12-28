@@ -12,7 +12,9 @@
     };
   in {
     packages.${system} = rec {
+      # Hülle: JVM-Server + Web-Oberfläche + Readium (nix/server.nix).
       server = pkgs.callPackage ./nix/server.nix {};
+      web = server.web;
       liber-server = server;
       default = server;
     };

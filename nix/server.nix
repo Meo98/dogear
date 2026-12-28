@@ -1,89 +1,27 @@
-# Liber-Server als Nix-Paket.
-# Gradle-Abhängigkeiten kommen aus deps.json (mitm-cache), damit der Bau im
-# Sandbox ohne Netz läuft. Neu erzeugen nach jeder Änderung an den
-# Abhängigkeiten:  nix build .#server.mitmCache.updateScript && ./result
+# Liber-Server als Nix-Paket: Hülle um den JVM-Teil (server-jvm.nix), die
+# Web-Oberfläche (web.nix) und das Readium-CLI als Vorgaben mitbringt. Der
+# Dienst (liber.nix in nixos-config) braucht dafür nichts zu setzen; eigene
+# Werte für LIBER_WEB_DIR/READIUM in der Umgebung gewinnen (--set-default).
+# Gradle-Abhängigkeiten neu erzeugen:  nix build .#server.mitmCache.updateScript && ./result
 {
   lib,
-  stdenv,
-  gradle_8,
-  jdk17_headless,
+  callPackage,
+  runCommand,
   makeWrapper,
-  unrar,
-  coreutils,
-  findutils,
-  gnused,
-}:
-stdenv.mkDerivation (finalAttrs: {
-  pname = "liber-server";
-  version = "0.6.1";
-
-  # Nur was Gradle für :server braucht; Doku, App und Notizen bleiben draussen.
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      ../settings.gradle.kts
-      ../build.gradle.kts
-      ../gradle.properties
-      ../gradle
-      ../shared
-      ../server
-      # Test-Fixtures, die die Server-Tests mit dem Web teilen (Vertrag, Readium-Manifest).
-      ../web/test/vertrag
-      ../web/test/fixtures
-    ];
-  };
-
-  nativeBuildInputs = [
-    gradle_8
-    makeWrapper
-  ];
-
-  mitmCache = gradle_8.fetchDeps {
-    pkg = finalAttrs.finalPackage;
-    data = ./deps.json;
-  };
-
-  gradleFlags = [
-    "-Dfile.encoding=utf-8"
-    # jvmToolchain(17): Gradle selbst auf JDK 17 laufen lassen, dann ist die
-    # Toolchain schon da und nichts wird heruntergeladen.
-    "-Dorg.gradle.java.home=${jdk17_headless}"
-    "-Porg.gradle.java.installations.auto-download=false"
-  ];
-
-  gradleBuildTask = ":server:installDist";
-
-  # Die Comic-Tests rufen unrar auf.
-  doCheck = true;
-  gradleCheckTask = ":server:test";
-  nativeCheckInputs = [unrar];
-  # Ohne UTF-8-Locale kodiert die JVM Dateinamen als ASCII (InvalidPathException
-  # beim Umlaut-Test). Der Dienst setzt dasselbe in liber.nix.
-  env = {
-    LANG = "C.UTF-8";
-    LC_ALL = "C.UTF-8";
-  };
-
-  installPhase = ''
-    runHook preInstall
-    mkdir -p $out/share $out/bin
-    cp -r server/build/install/liber-server $out/share/
-    # Startskript aus installDist; Java, unrar und die Werkzeuge des
-    # Skripts fest verdrahten, damit es auch im kargen systemd-PATH läuft.
-    makeWrapper $out/share/liber-server/bin/liber-server $out/bin/liber-server \
-      --set JAVA_HOME ${jdk17_headless} \
-      --set-default UNRAR ${lib.getExe unrar} \
-      --prefix PATH : ${lib.makeBinPath [coreutils findutils gnused]}
-    runHook postInstall
-  '';
-
-  meta = {
-    description = "Liber: Lese-Server vor Audiobookshelf (Comics, EPUB, PDF)";
-    mainProgram = "liber-server";
-    platforms = lib.platforms.linux;
-    sourceProvenance = with lib.sourceTypes; [
-      fromSource
-      binaryBytecode # mitm-cache
-    ];
-  };
-})
+  readium,
+}: let
+  jvm = callPackage ./server-jvm.nix {};
+  web = callPackage ./web.nix {};
+in
+  runCommand "liber-server-${jvm.version}" {
+    nativeBuildInputs = [makeWrapper];
+    passthru = {
+      inherit jvm web;
+      inherit (jvm) mitmCache;
+    };
+    meta = jvm.meta;
+  } ''
+    makeWrapper ${lib.getExe jvm} $out/bin/liber-server \
+      --set-default LIBER_WEB_DIR ${web} \
+      --set-default READIUM ${lib.getExe readium}
+  ''

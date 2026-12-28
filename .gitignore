@@ -6,6 +6,8 @@ local.properties
 .idea/
 .superpowers/
 result
+web/node_modules/
+web/dist/
 
 # Signatur: Schlüssel und Passwörter nie ins Repo
 .keystore/
