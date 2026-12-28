@@ -129,7 +129,11 @@ private fun Leser(vm: ReadiumReaderViewModel, publikation: Publication, titel: S
 
     val n = navigator
     LaunchedEffect(n) {
-        n?.currentLocator?.collect { vm.locatorGewechselt(it) }
+        n?.currentLocator?.collect {
+            // Bei EPUB die Textstelle des ersten sichtbaren Elements mitgeben (genaue Position im Web).
+            val sichtbar = if (istPdf) null else n.firstVisibleElementLocator()
+            vm.locatorGewechselt(it, sichtbar)
+        }
     }
     LaunchedEffect(n, einstellungen) {
         (n as? EpubNavigatorFragment)?.submitPreferences(einstellungen.alsEpubPreferences())

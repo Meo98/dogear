@@ -97,9 +97,14 @@ class ReadiumReaderViewModelTest {
 
     private val publikation = Publication(Manifest(metadata = Metadata(localizedTitle = LocalizedString("Test"))))
 
-    private fun vm(start: Locator, weg: FortschrittWeg = FakeWeg(stand(start))) = ReadiumReaderViewModel(
-        weg, "b1", BuchFormat.PDF,
-        oeffnen = { _, _ -> publikation },
+    private fun vm(
+        start: Locator,
+        weg: FortschrittWeg = FakeWeg(stand(start)),
+        format: BuchFormat = BuchFormat.PDF,
+        pub: Publication = publikation,
+    ) = ReadiumReaderViewModel(
+        weg, "b1", format,
+        oeffnen = { _, _ -> pub },
         einstellungsSpeicher = LeseEinstellungenSpeicher(RuntimeEnvironment.getApplication()),
         speicherScope = CoroutineScope(dispatcher),
     )
@@ -199,6 +204,46 @@ class ReadiumReaderViewModelTest {
         zeit.advanceTimeBy(2100); zeit.runCurrent()
         warte { gespeichert.size >= 1 }
         assertEquals(listOf(false), ausdruecklich.toList())
+    }
+
+    private fun epubLocator(progression: Double, text: Locator.Text = Locator.Text()) = Locator(
+        href = Url("OEBPS/kap1.xhtml")!!,
+        mediaType = MediaType.XHTML,
+        locations = Locator.Locations(progression = progression, position = 4, totalProgression = 0.05),
+        text = text,
+    )
+
+    @Test
+    fun textstelleGehtMit() {
+        val v = vm(epubLocator(0.3), format = BuchFormat.EPUB)
+        warte { v.zustand.value !is Laden.Laeuft }
+        assertIs<Laden.Fertig<*>>(v.zustand.value)
+        // Gleiche Progression wie gespeichert, aber neu mit Textstelle: das muss trotzdem gespeichert werden.
+        val sichtbar = epubLocator(0.31, Locator.Text(highlight = "Als Gregor Samsa eines Morgens"))
+        v.locatorGewechselt(epubLocator(0.3), sichtbar)
+        zeit.advanceTimeBy(2100); zeit.runCurrent()
+        warte { gespeichert.size >= 1 }
+        val geladen = locatorLaden(gespeichert.single().locator)!!
+        assertEquals("Als Gregor Samsa eines Morgens", geladen.text.highlight)
+        assertEquals(0.3, geladen.locations.progression)
+        assertEquals(0.05, gespeichert.single().anteil)
+        assertEquals("Als Gregor Samsa eines Morgens", v.locator.value?.text?.highlight)
+    }
+
+    @Test
+    fun pdfErstAufLetzterSeiteFertig() {
+        val pdf = Publication(
+            Manifest(metadata = Metadata(localizedTitle = LocalizedString("Test"), numberOfPages = 40)),
+        )
+        val v = vm(pdfLocator(38, 37.0 / 40), pub = pdf)
+        warte { v.zustand.value !is Laden.Laeuft }
+        v.locatorGewechselt(pdfLocator(39, 38.0 / 40))
+        zeit.advanceTimeBy(2100); zeit.runCurrent()
+        warte { gespeichert.size >= 1 }
+        v.locatorGewechselt(pdfLocator(40, 39.0 / 40))
+        zeit.advanceTimeBy(2100); zeit.runCurrent()
+        warte { gespeichert.size >= 2 }
+        assertEquals(listOf(null, true), gespeichert.map { it.fertig })
     }
 
     @Test

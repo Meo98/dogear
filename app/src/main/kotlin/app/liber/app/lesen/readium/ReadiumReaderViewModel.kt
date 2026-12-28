@@ -24,6 +24,7 @@ import org.readium.r2.navigator.pdf.PdfNavigatorFactory
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
+import org.readium.r2.shared.publication.services.positions
 import kotlin.coroutines.cancellation.CancellationException
 
 /** Wartezeit nach dem letzten Blättern, bevor die Position gespeichert wird. */
@@ -57,6 +58,9 @@ class ReadiumReaderViewModel(
     val locator: StateFlow<Locator?> = _locator.asStateFlow()
 
     private var gespeichert: String? = null
+
+    /** Seitenzahl eines PDFs (für «fertig» auf der letzten Seite); bei EPUB null. */
+    @Volatile private var seiten: Int? = null
     private var wartend: Job? = null
 
     /** Ein Eintrag im Inhaltsverzeichnis wurde gewählt; die nächste neue Stelle entscheidet, ob es zurückging. */
@@ -79,6 +83,9 @@ class ReadiumReaderViewModel(
             _zustand.value = ladeAls {
                 val endung = if (format == BuchFormat.PDF) "pdf" else "epub"
                 val publikation = oeffnen(buchId, endung)
+                if (format == BuchFormat.PDF) {
+                    seiten = publikation.metadata.numberOfPages ?: publikation.positions().size.takeIf { it > 0 }
+                }
                 val gespeicherterLocator = try {
                     fortschritt.lesen(buchId)?.locator
                 } catch (e: ApiFehler) {
@@ -87,7 +94,7 @@ class ReadiumReaderViewModel(
                 }
                 val start = locatorLaden(gespeicherterLocator)
                 _locator.value = start
-                gespeichert = start?.let { locatorSpeichern(it).locator }
+                gespeichert = start?.let { locatorSpeichern(it, seiten).locator }
                 publikation
             }
         }
@@ -124,11 +131,15 @@ class ReadiumReaderViewModel(
         }
     }
 
-    /** Der Navigator meldet eine neue Stelle; gespeichert wird nach kurzer Ruhe. */
-    fun locatorGewechselt(neu: Locator) {
+    /**
+     * Der Navigator meldet eine neue Stelle; gespeichert wird nach kurzer Ruhe. [sichtbar] ist das erste
+     * sichtbare Element (nur EPUB); seine Textstelle geht mit, damit der Web-Leser genau dort weiterliest.
+     */
+    fun locatorGewechselt(aktuell: Locator, sichtbar: Locator? = null) {
         if (_zustand.value !is Laden.Fertig) return
         // Ohne Gesamtfortschritt (z. B. erste Meldung des PDF-Navigators) würde der Anteil auf 0 fallen.
-        val gesamt = neu.locations.totalProgression ?: return
+        val gesamt = aktuell.locations.totalProgression ?: return
+        val neu = mitTextstelle(aktuell, sichtbar)
         val bisher = _locator.value?.locations?.totalProgression
         // Dieselbe Stelle nochmals gemeldet: der Sprung aus dem Inhaltsverzeichnis steht noch aus.
         if (inhaltSprung && gesamt != bisher) {
@@ -157,7 +168,7 @@ class ReadiumReaderViewModel(
     }
 
     private suspend fun speichern(l: Locator) {
-        val f = locatorSpeichern(l)
+        val f = locatorSpeichern(l, seiten)
         val nr = sprungNr
         val ausdruecklich = nr != gespeicherterSprung
         if (f.locator == gespeichert && !ausdruecklich) return

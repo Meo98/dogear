@@ -1,5 +1,7 @@
 package app.liber.app.lesen.readium
 
+import kotlinx.serialization.json.Json
+import org.json.JSONObject
 import org.junit.runner.RunWith
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.util.Url
@@ -10,6 +12,18 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
+import java.io.File
+
+/** Wörtlich aus server/src/test/kotlin/app/liber/server/lesen/TestEpub.kt (so schreibt readium den Href). */
+private const val KAPITEL_HREF = "OEBPS/Kapitel%201%20%E2%80%93%20%C3%84%23.xhtml"
+
+/** Datei relativ zur Projektwurzel (Gradle startet Unit-Tests im Modulordner `app/`). */
+private fun ausProjekt(pfad: String): File {
+    var ordner: File? = File("").absoluteFile
+    while (ordner != null && !File(ordner, "settings.gradle.kts").isFile) ordner = ordner.parentFile
+    return File(checkNotNull(ordner) { "Projektwurzel nicht gefunden" }, pfad)
+}
 
 // Readium-Url und org.json brauchen echte Android-Klassen, darum Robolectric.
 @RunWith(RobolectricTestRunner::class)
@@ -59,5 +73,87 @@ class LocatorTest {
         assertEquals(true, bei(0.99))
         assertEquals(true, bei(1.0))
         assertNull(bei(0.989))
+    }
+
+    private fun epub(progression: Double, text: Locator.Text = Locator.Text(), href: String = "kap3.xhtml") = Locator(
+        href = Url(href)!!,
+        mediaType = MediaType.XHTML,
+        locations = Locator.Locations(progression = progression, position = 12, totalProgression = 0.27),
+        text = text,
+    )
+
+    @Test
+    fun mitTextstelleUebernimmtText() {
+        val text = Locator.Text(before = "Als ", highlight = "Gregor Samsa", after = " eines")
+        val ergebnis = mitTextstelle(epub(0.4), epub(0.41, text))
+        assertEquals("Gregor Samsa", ergebnis.text.highlight)
+        assertEquals("Als ", ergebnis.text.before)
+        assertEquals(" eines", ergebnis.text.after)
+    }
+
+    @Test
+    fun andererHrefOhneText() {
+        val aktuell = epub(0.4)
+        assertSame(aktuell, mitTextstelle(aktuell, epub(0.0, Locator.Text(highlight = "Anderes Kapitel"), href = "kap4.xhtml")))
+        // Leerer Text und fehlender sichtbarer Locator ändern auch nichts.
+        assertSame(aktuell, mitTextstelle(aktuell, epub(0.4, Locator.Text(highlight = "  "))))
+        assertSame(aktuell, mitTextstelle(aktuell, null))
+    }
+
+    @Test
+    fun progressionBleibt() {
+        val ergebnis = mitTextstelle(epub(0.4), epub(0.55, Locator.Text(highlight = "Samsa")))
+        assertEquals(0.4, ergebnis.locations.progression)
+        assertEquals(12, ergebnis.locations.position)
+        assertEquals(0.27, ergebnis.locations.totalProgression)
+        assertEquals(0.27, locatorSpeichern(ergebnis).anteil)
+    }
+
+    @Test
+    fun webLocatorLesbar() {
+        val roh = javaClass.getResource("/locator/web-verwandlung.json")!!.readText()
+        // Eigenes Objekt für die Erwartung: Locator.fromJSON entnimmt die gelesenen Schlüssel.
+        val fixture = JSONObject(roh)
+        val locator = assertNotNull(Locator.fromJSON(JSONObject(roh)))
+        assertEquals(fixture.getString("href"), locator.href.toString())
+        assertEquals(fixture.getJSONObject("locations").getDouble("totalProgression"), locator.locations.totalProgression)
+        assertEquals(fixture.getJSONObject("text").getString("highlight"), locator.text.highlight)
+        // Über locatorLaden (gespeicherter Web-Stand) ebenso.
+        assertEquals(locator, locatorLaden(roh))
+    }
+
+    @Test
+    fun kotlinFixtureGleichWeb() {
+        val roh = ausProjekt("web/test/fixtures/locator-kotlin-verwandlung.json").readText()
+        val zurueck = locatorLaden(roh)!!.toJSON().toString()
+        assertEquals(Json.parseToJsonElement(roh), Json.parseToJsonElement(zurueck))
+    }
+
+    @Test
+    fun kapitelHrefWieReadium() {
+        assertEquals(KAPITEL_HREF, Url.fromDecodedPath("OEBPS/Kapitel 1 – Ä#.xhtml").toString())
+    }
+
+    private fun pdf(seite: Int, seiten: Int) = Locator(
+        href = Url("publication.pdf")!!,
+        mediaType = MediaType.PDF,
+        locations = Locator.Locations(
+            fragments = listOf("page=$seite"),
+            position = seite,
+            progression = (seite - 1).toDouble() / seiten,
+            totalProgression = (seite - 1).toDouble() / seiten,
+        ),
+    )
+
+    @Test
+    fun pdfErstAufLetzterSeiteFertig() {
+        // Wie im Web: «fertig» erst auf der letzten Seite, nicht schon ab 0.99.
+        assertEquals(true, locatorSpeichern(pdf(40, 40), seiten = 40).fertig)
+        assertNull(locatorSpeichern(pdf(39, 40), seiten = 40).fertig)
+        // 0.99 erreicht (Seite 200 von 201), aber nicht die letzte Seite.
+        assertNull(locatorSpeichern(pdf(200, 201), seiten = 201).fertig)
+        // Ohne Seitenzahl nie fertig.
+        assertNull(locatorSpeichern(pdf(40, 40)).fertig)
+        assertEquals(39.0 / 40, locatorSpeichern(pdf(40, 40), seiten = 40).anteil)
     }
 }
