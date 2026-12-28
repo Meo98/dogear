@@ -25,6 +25,10 @@ data class SmBuch(
     val search_title: String? = null,
     val series_name: String? = null,
     val series_position: Double? = null,
+    /** ISO 639-1; bei Hardcover meist null. */
+    val language: String? = null,
+    /** Titel der Ausgaben je Sprache (Name und Kürzel, z. B. "German"/"de" → "Der Prozess"); nur `metadata/book`. */
+    val titles_by_language: Map<String, String>? = null,
 )
 
 /**
@@ -51,6 +55,10 @@ data class SmRelease(
      * Dogear wertet nur "audiobook" aus und schickt beim Download immer "ebook"/"audiobook".
      */
     val content_type: String? = null,
+    /** ISO 639-1, falls die Quelle sie erkennt (Prowlarr meist null). */
+    val language: String? = null,
+    /** Nur bei Torrents. */
+    val seeders: Int? = null,
     val extra: SmReleaseExtra = SmReleaseExtra(),
 )
 
@@ -59,6 +67,8 @@ data class SmReleaseExtra(
     val formats: List<String>? = null,
     /** Autor, wie ihn die Quelle meldet (Prowlarr/Newznab-Attribut, Direktdownload); oft null. */
     val author: String? = null,
+    /** Wie oft das Release beim Indexer geholt wurde (Prowlarr). */
+    val grabs: Int? = null,
 )
 
 /** `GET /api/activity/snapshot`: `status` = Eimer (queued, downloading, complete, error …) → Aufgaben nach ID. */

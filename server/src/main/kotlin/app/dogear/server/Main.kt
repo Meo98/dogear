@@ -6,6 +6,7 @@ import app.dogear.server.anfrage.AnfrageDb
 import app.dogear.server.quelle.CoverDb
 import app.dogear.server.quelle.CoverRegister
 import app.dogear.server.quelle.ShelfmarkClient
+import app.dogear.server.quelle.sprachCode
 import app.dogear.server.quelle.coverSchluessel
 import app.dogear.server.vorschlag.Aufloeser
 import app.dogear.server.vorschlag.FluechtigerAufloesungsCache
@@ -27,7 +28,13 @@ fun main() {
     val anfragen = anfragenOeffnen(einst.stateDir.resolve("dogear.db"))
     // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
     val cover = CoverRegister(coverSchluessel(einst.stateDir), anfragen?.let { CoverDb(it) })
-    val shelfmark = ShelfmarkClient(einst.shelfmarkUrl, ShelfmarkClient.httpClient(), cover = cover)
+    // Angebote ohne eigene Sprachangabe gelten als in der Vorschlagssprache gesucht (ger → de).
+    val shelfmark = ShelfmarkClient(
+        einst.shelfmarkUrl,
+        ShelfmarkClient.httpClient(),
+        cover = cover,
+        standardSprache = sprachCode(einst.vorschlagSprache),
+    )
     // Admin-Token nur aus Datei (nie aus dem Repo); fehlt sie, bleibt es beim ABS-Ordner-Watcher.
     val adminToken = einst.absAdminTokenDatei?.let { datei ->
         runCatching { Files.readString(datei).trim().takeIf { it.isNotEmpty() } }

@@ -4,6 +4,7 @@ import app.dogear.shared.Angebot
 import app.dogear.shared.Art
 import app.dogear.shared.DogearJson
 import app.dogear.shared.Fund
+import app.dogear.server.vorschlag.kernTitel
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.HttpClientEngine
@@ -24,6 +25,8 @@ import io.ktor.http.isSuccess
 import io.ktor.http.takeFrom
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,19 +56,6 @@ private const val MAX_LIMIT = 50
 /** Formate, die wir aus Release-Titeln wie «Autor.Titel.2022.Retail.EPUB» lesen. */
 private val FORMAT_IM_TITEL = Regex("(?i)(?<![a-z0-9])(epub|pdf|cbz|cbr|mobi|azw3|fb2|m4b|mp3)(?![a-z0-9])")
 
-/**
- * Formatregel beim Anfordern: Buch → EPUB, sonst PDF, sonst CBZ/CBR, sonst erstes Buch-Angebot;
- * Hörbuch → erstes von Shelfmark als Hörbuch markiertes Angebot.
- */
-fun bestesAngebot(angebote: List<Angebot>, art: Art): Angebot? {
-    val passend = angebote.filter { it.art == art }
-    if (art == Art.HOERBUCH) return passend.firstOrNull()
-    for (gewuenscht in listOf(setOf("epub"), setOf("pdf"), setOf("cbz", "cbr"))) {
-        passend.firstOrNull { it.format in gewuenscht }?.let { return it }
-    }
-    return passend.firstOrNull()
-}
-
 /** Ein gewähltes Angebot samt rohem Release; [aufgabeId] = Shelfmark-`source_id` (bleibt im Server). */
 class Auswahl internal constructor(
     val angebot: Angebot,
@@ -74,11 +64,21 @@ class Auswahl internal constructor(
     internal val roh: JsonObject,
     /** `extra.author` des Releases, für [passtZumBuch]. */
     internal val releaseAutor: String? = null,
+    /** Für [bewerte]. */
+    internal val merkmale: ReleaseMerkmale = ReleaseMerkmale(),
 )
+
+/** Zusatz zum Suchbegriff, mit dem deutsche Szene-Releases markiert sind («Titel.ebook.german.epub»). */
+private const val DEUTSCH_SUCHWORT = "German"
+
+/** Die Zusatzsuche geht nur an Prowlarr: nur Indexer kennen Sprach-Tags im Release-Namen. */
+private const val ZUSATZ_QUELLE = "prowlarr"
 
 /**
  * Spricht mit Shelfmark (auf meo ohne Anmeldung, nur lokal). Wählt nie Quellen und ändert keine Einstellungen.
  * [uhr] nur für Tests (Ablauf der gemerkten Angebote). [cover] merkt Cover-Pfade (im Betrieb dauerhaft).
+ * [standardSprache] (ISO 639-1) gilt für Funde ohne eigene Sprache (Hardcover liefert keine); null = keine
+ * Buchdaten-Abfrage und keine Zusatzsuche, Sprache dann nur aus den Release-Buchdaten.
  */
 class ShelfmarkClient(
     basisUrl: String,
@@ -86,6 +86,7 @@ class ShelfmarkClient(
     private val uhr: () -> Long = System::currentTimeMillis,
     /** Cover-Pfade aus der Suche; nach aussen gehen nur IDs (siehe [CoverRegister]). */
     private val cover: CoverRegister = CoverRegister(),
+    private val standardSprache: String? = null,
 ) {
 
     companion object {
@@ -174,15 +175,15 @@ class ShelfmarkClient(
     }
 
     /**
-     * Angebote frisch aus Shelfmark; gemerkt für ein anschliessendes Anfordern. Releases mit `source_id`
-     * in [gesperrt] («Falsches Buch») fehlen.
+     * Angebote frisch aus Shelfmark, beste zuerst ([bewerte]); gemerkt für ein anschliessendes Anfordern.
+     * Releases mit `source_id` in [gesperrt] («Falsches Buch») fehlen.
      */
     suspend fun angebote(quelleId: String, art: Art, gesperrt: Set<String> = emptySet()): List<Angebot> =
         releases(quelleId, art).liste.filter { it.aufgabeId !in gesperrt }.map { it.angebot }
 
     /**
      * Wählt das gewünschte (undurchsichtige [angebotId]) Angebot ungefiltert, sonst unter den zum Buch
-     * passenden Releases ([passtZumBuch]) das nach [bestesAngebot] beste. Nimmt die gemerkten Releases;
+     * passenden Releases ([passtZumBuch]) das nach [bewerte] beste. Nimmt die gemerkten Releases;
      * nur ohne Angebot der Art dort wird neu gesucht. null = kein Angebot (der Art bzw. mit [angebotId]);
      * [KeinPassendesAngebot] = Angebote da, aber keines passt sicher zum Buch (oder alle passenden sind
      * [gesperrt]). Die automatische Wahl überspringt Releases mit `source_id` in [gesperrt].
@@ -269,8 +270,8 @@ class ShelfmarkClient(
             val buch = a.buch ?: return@filter false // ohne Buchdaten nicht prüfbar: nicht automatisch
             passtZumBuch(a.angebot.titel, a.releaseAutor, buch.title, buch.authors)
         }
-        val b = bestesAngebot(passend.map { it.angebot }, art) ?: throw KeinPassendesAngebot()
-        return passend.first { it.angebot === b }
+        // Die Liste ist schon nach Bewertung sortiert (releases).
+        return passend.firstOrNull() ?: throw KeinPassendesAngebot()
     }
 
     private fun schluessel(quelleId: String, art: Art) = "$quelleId|${art.name}"
@@ -292,18 +293,30 @@ class ShelfmarkClient(
         return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(sourceId.toByteArray()).copyOf(18))
     }
 
-    /** Releases samt Buchdaten frisch aus Shelfmark (und gemerkt); jedes Angebot mit seinem rohen JSON. */
+    /**
+     * Releases samt Buchdaten frisch aus Shelfmark (und gemerkt), nach [bewerte] sortiert; jedes Angebot mit
+     * seinem rohen JSON. Bei deutschem Fund läuft parallel eine Zusatzsuche «<deutscher Titel> German»
+     * (Shelfmark-`manual_query`, nur Prowlarr); ihre neuen Releases kommen dazu, Fehler darin zählen nicht.
+     */
     private suspend fun releases(quelleId: String, art: Art): Releases {
         val treffer = requireNotNull(QUELLE_ID.matchEntire(quelleId)) { "Ungültige quelleId" }
         val (provider, buchId) = treffer.destructured
-        val antwort = shelfmark {
-            http.get("$basis/api/releases") {
-                parameter("provider", provider)
-                parameter("book_id", buchId)
-                parameter("content_type", art.inhaltstyp())
-            }.geprueft().body<SmReleases>()
+        val buchdaten = standardSprache?.let { buchdaten(provider, buchId) }
+        val vorab = sprachCode(buchdaten?.language) ?: sprachCode(standardSprache)
+        val zusatzTitel = if (standardSprache != null && vorab == "de") deutscherSuchtitel(buchdaten) else null
+        val (antwort, zusatz) = coroutineScope {
+            val zusatz = zusatzTitel?.let { t -> async { zusatzsuche(provider, buchId, art, "$t $DEUTSCH_SUCHWORT") } }
+            val haupt = shelfmark {
+                http.get("$basis/api/releases") {
+                    parameter("provider", provider)
+                    parameter("book_id", buchId)
+                    parameter("content_type", art.inhaltstyp())
+                }.geprueft().body<SmReleases>()
+            }
+            haupt to zusatz?.await()
         }
-        val liste = antwort.releases
+        val fundSprache = vorab ?: sprachCode(antwort.book?.language)
+        val liste = (antwort.releases + zusatz?.releases.orEmpty())
             .map { roh -> DogearJson.decodeFromJsonElement(SmRelease.serializer(), roh) to roh }
             .distinctBy { (r, _) -> r.source_id }
             .map { (r, roh) ->
@@ -315,9 +328,47 @@ class ShelfmarkClient(
                     art = if (r.content_type?.lowercase() == "audiobook") Art.HOERBUCH else Art.BUCH,
                     titel = r.title,
                 )
-                Auswahl(angebot, r.source_id, antwort.book, roh, r.extra.author)
+                val merkmale = ReleaseMerkmale(sprache = r.language, seeders = r.seeders, grabs = r.extra.grabs)
+                Auswahl(angebot, r.source_id, antwort.book, roh, r.extra.author, merkmale)
             }
+            .sortedByDescending { bewerte(it.angebot, fundSprache, it.merkmale) }
         return Releases(liste, uhr()).also { merken(quelleId, art, it) }
+    }
+
+    /** `GET /api/metadata/book/<provider>/<id>` (schnell, Shelfmark-Cache); null bei Fehler. */
+    private suspend fun buchdaten(provider: String, buchId: String): SmBuch? = try {
+        shelfmark {
+            http.get {
+                url {
+                    takeFrom(basis)
+                    appendPathSegments(listOf("api", "metadata", "book", provider, buchId), encodeSlash = true)
+                }
+            }.geprueft().body<SmBuch>()
+        }
+    } catch (e: ShelfmarkFehler) {
+        null // ohne Buchdaten bleibt es bei der normalen Suche
+    }
+
+    /** Release-Suche mit eigenem Suchbegriff; null bei Fehler (Zusatz, nie Grund für einen Abbruch). */
+    private suspend fun zusatzsuche(provider: String, buchId: String, art: Art, suchbegriff: String): SmReleases? = try {
+        shelfmark {
+            http.get("$basis/api/releases") {
+                parameter("provider", provider)
+                parameter("book_id", buchId)
+                parameter("content_type", art.inhaltstyp())
+                parameter("source", ZUSATZ_QUELLE)
+                parameter("manual_query", suchbegriff)
+            }.geprueft().body<SmReleases>()
+        }
+    } catch (e: ShelfmarkFehler) {
+        null
+    }
+
+    /** Deutscher Ausgabentitel (Kerntitel), sonst der Buchtitel; null ohne Buchdaten. */
+    private fun deutscherSuchtitel(buch: SmBuch?): String? {
+        buch ?: return null
+        val titel = buch.titles_by_language.orEmpty().let { it["de"] ?: it["ger"] ?: it["German"] } ?: buch.title
+        return kernTitel(titel).takeIf { it.isNotBlank() }
     }
 
     /** `format`, sonst `extra.formats`, sonst aus dem Titel; klein geschrieben. */
