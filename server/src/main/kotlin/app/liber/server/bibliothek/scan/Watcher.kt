@@ -234,7 +234,9 @@ class Watcher(
         val name = e.context() as? Path ?: return
         val pfad = ort.pfad.resolve(name)
         val rel = relativ(ort.wurzel, pfad)
-        if (rel.isEmpty() || istTemporaer(rel)) return
+        // Temp-Endungen gelten nur für Dateien. Ein gelöschter Eintrag ist nicht mehr bestimmbar und zählt als Datei:
+        // Verschwindet ein Ordner «X.old», merkt das erst der nächste Vollscan (ein Ordner «X.part» ist selten).
+        if (rel.isEmpty() || istTemporaer(rel, ordner = Files.isDirectory(pfad, LinkOption.NOFOLLOW_LINKS))) return
         if (e.kind() == ENTRY_CREATE && Files.isDirectory(pfad, LinkOption.NOFOLLOW_LINKS)) {
             dienst?.let { d ->
                 val z = Zaehler()
@@ -267,7 +269,7 @@ class Watcher(
     /** Registriert [ordner] und alle Unterordner (erst registrieren, dann listen: so fehlt nichts). */
     private fun registrieren(d: WatchService, wurzel: Wurzel, ordner: Path, z: Zaehler) {
         val rel = relativ(wurzel, ordner)
-        if (rel.isNotEmpty() && istTemporaer(rel)) return
+        if (rel.isNotEmpty() && istTemporaer(rel, ordner = true)) return
         z.erwartet++
         try {
             registrierNaht(ordner)
@@ -283,8 +285,10 @@ class Watcher(
             z.erwartet--
             return
         } catch (e: AccessDeniedException) {
-            // Unlesbar: auch der Scanner sieht nichts darin; kein Ersatzscan nötig.
-            log.info("Ordner {} nicht lesbar; nicht beobachtet", ordner)
+            // Unlesbar: Wird er später lesbar, kommt dafür kein Ereignis. Darum zählt er als Lücke, und der
+            // Ersatzscan holt ihn nach (der Scanner markiert aus einem unvollständigen Lauf nichts als fehlend).
+            z.fehler++
+            log.info("Ordner {} nicht lesbar; nicht beobachtet, Ersatzscan bis er lesbar ist", ordner)
             return
         } catch (e: IOException) {
             z.fehler++

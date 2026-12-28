@@ -257,6 +257,27 @@ class WatcherTest {
     }
 
     @Test
+    fun unlesbarerOrdnerMachtUnvollstaendig() = runBlocking {
+        // AccessDenied beim Registrieren: Wird der Ordner später lesbar, kommt kein Ereignis; nur der Ersatzscan hilft.
+        val gesperrt = Files.createDirectories(buecherPfad.resolve("Gesperrt"))
+        watcher.registrierNaht = { p -> if (p == gesperrt) throw java.nio.file.AccessDeniedException(p.toString()) }
+        watcher.starten()
+        assertTrue(watcher.unvollstaendig, "AccessDenied setzt das Flag")
+    }
+
+    @Test
+    fun ordnerMitTempEndungWirdBeobachtet() = runBlocking {
+        // «Notizen.old» ist ein Ordner, kein halb geladenes File: Ereignisse darin zählen.
+        watcher.starten()
+        val alt = Files.createDirectories(buecherPfad.resolve("Notizen.old"))
+        delay(300)
+        Files.write(alt.resolve("buch.epub"), epubBytes("Alt"))
+        stapelMit("Notizen.old")
+        withTimeout(10_000) { while (zeile("Notizen.old") == null) delay(50) }
+        assertEquals("Alt", zeile("Notizen.old")?.buch?.titel)
+    }
+
+    @Test
     fun entfernteUndNeuAngelegteWurzelWirdWiederBeobachtet() = runBlocking {
         watcher.wiederholMs = 200
         watcher.starten()

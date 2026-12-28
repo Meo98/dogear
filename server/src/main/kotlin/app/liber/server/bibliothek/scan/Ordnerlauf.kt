@@ -83,14 +83,17 @@ fun dateiArt(name: String): DateiArt {
 
 /**
  * Ob ein Datei- oder Ordnername (oder ein Pfad mit `/`, dann jeder Teil) übergangen wird:
- * Punkt-Namen, `@eaDir`, `__MACOSX`, `_UNPACK_*` und Endungen halb geladener Dateien.
+ * Punkt-Namen, `@eaDir`, `__MACOSX` und `_UNPACK_*` in jedem Teil; Endungen halb geladener Dateien
+ * nur am letzten Teil und nur, wenn er eine Datei ist ([ordner] false). Wie ABS prüft das die Endung
+ * des Dateinamens: Ein Ordner «Notizen.old» ist kein halb geladenes File.
  */
-fun istTemporaer(name: String): Boolean = name.split('/').any { teil ->
-    teil.startsWith(".") ||
-        teil.contains("@eaDir") ||
-        teil == "__MACOSX" ||
-        teil.startsWith("_UNPACK_") ||
-        (teil.contains('.') && endung(teil) in TEMP_ENDUNGEN)
+fun istTemporaer(name: String, ordner: Boolean = false): Boolean {
+    val teile = name.split('/')
+    if (teile.any { teil -> teil.startsWith(".") || teil.contains("@eaDir") || teil == "__MACOSX" || teil.startsWith("_UNPACK_") }) {
+        return true
+    }
+    val letzter = teile.last()
+    return !ordner && letzter.contains('.') && endung(letzter) in TEMP_ENDUNGEN
 }
 
 private fun istMedium(art: DateiArt) = art == DateiArt.EBOOK || art == DateiArt.AUDIO
@@ -164,7 +167,7 @@ private class Sammler(private val echt: Path, private val funde: MutableList<Fun
     override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
         if (dir == echt) return FileVisitResult.CONTINUE
         if (attrs.isSymbolicLink) return FileVisitResult.SKIP_SUBTREE
-        if (istTemporaer(dir.fileName.toString())) return FileVisitResult.SKIP_SUBTREE
+        if (istTemporaer(dir.fileName.toString(), ordner = true)) return FileVisitResult.SKIP_SUBTREE
         // Wie ABS: `.ignore` blendet den Ordner samt Unterordnern aus, aber nicht in der Wurzel.
         if (Files.exists(dir.resolve(".ignore"), LinkOption.NOFOLLOW_LINKS)) {
             log.debug("Ordner mit .ignore übergangen: {}", dir)

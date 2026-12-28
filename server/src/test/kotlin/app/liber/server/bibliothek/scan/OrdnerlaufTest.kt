@@ -315,4 +315,72 @@ class OrdnerlaufTest {
     fun wurzelFehltGibtNichts() {
         assertTrue(ordnerLaufen(Wurzel(3, ordner.resolve("gibt-es-nicht"), WurzelArt.BUECHER)).isEmpty())
     }
+
+    // ---------- Fix-Welle: Temp-Endungen nur an Dateinamen, Item-Grenzen, Schleifen, Rechte ----------
+
+    @Test
+    fun tempEndungNurAmDateinamen() {
+        // Ein Ordner «….old» ist kein halb geladenes File: Sein Buch zählt (wie ABS, das nur Dateiendungen prüft).
+        datei("Notizen.old/buch.epub")
+        datei("Autor.bak/Titel/a.mp3")
+        datei("Fertig/b.epub.part")
+        val k = laufen()
+        assertEquals(listOf("Autor.bak/Titel", "Notizen.old"), k.map { it.relPfad })
+        assertFalse(istTemporaer("Notizen.old", ordner = true))
+        assertFalse(istTemporaer("Autor.bak/Titel/a.mp3"))
+        assertTrue(istTemporaer("Autor/b.epub.part"))
+        // Punkt-Namen und `_UNPACK_` gelten auch für Ordner.
+        assertTrue(istTemporaer(".versteckt", ordner = true))
+        assertTrue(istTemporaer("_UNPACK_x", ordner = true))
+    }
+
+    @Test
+    fun mehrereEbooksSindEinItem() {
+        datei("Buch/band.epub")
+        datei("Buch/band.pdf")
+        datei("Buch/extra.cbz")
+        val k = laufen().single()
+        assertEquals("Buch", k.relPfad)
+        assertEquals(listOf("band.epub", "band.pdf", "extra.cbz"), k.namen())
+    }
+
+    @Test
+    fun audioUndEbookSindEinItem() {
+        datei("Buch/01.mp3")
+        datei("Buch/02.mp3")
+        datei("Buch/begleitheft.pdf")
+        val k = laufen().single()
+        assertEquals("Buch", k.relPfad)
+        assertEquals(listOf(DateiArt.AUDIO, DateiArt.AUDIO, DateiArt.EBOOK), k.dateien.map { it.art })
+    }
+
+    @Test
+    fun symlinkSchleifeEndet() {
+        datei("Buch/a.epub")
+        // Links zurück auf die Wurzel und auf den eigenen Ordner: nie folgen, der Lauf endet vollständig.
+        Files.createSymbolicLink(ordner.resolve("Buch/Schleife"), ordner)
+        Files.createSymbolicLink(ordner.resolve("Buch/Selbst"), ordner.resolve("Buch"))
+        Files.createSymbolicLink(ordner.resolve("Kreis"), ordner.resolve("Kreis"))
+        val lauf = ordnerLauf(wurzel)
+        assertEquals(listOf("Buch"), lauf.kandidaten.map { it.relPfad })
+        assertEquals(listOf("a.epub"), lauf.kandidaten.single().namen())
+        assertTrue(lauf.vollstaendig)
+    }
+
+    @Test
+    fun unlesbarerOrdnerMachtLaufUnvollstaendig() {
+        org.junit.Assume.assumeFalse("root liest alles", System.getProperty("user.name") == "root")
+        datei("Offen/a.epub")
+        datei("Gesperrt/b.epub")
+        val gesperrt = ordner.resolve("Gesperrt")
+        Files.setPosixFilePermissions(gesperrt, emptySet())
+        try {
+            val lauf = ordnerLauf(wurzel)
+            assertEquals(listOf("Offen"), lauf.kandidaten.map { it.relPfad })
+            assertTrue(lauf.lesbar)
+            assertFalse(lauf.vollstaendig, "Ein unlesbarer Unterordner darf nichts als fehlend markieren (E11)")
+        } finally {
+            Files.setPosixFilePermissions(gesperrt, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+        }
+    }
 }
