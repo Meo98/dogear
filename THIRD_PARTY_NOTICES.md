@@ -27,6 +27,7 @@ shipped and are listed at the end for completeness.
 | Jansi | 2.4.1 | Apache-2.0 | https://github.com/fusesource/jansi |
 | SQLite JDBC (org.xerial:sqlite-jdbc, with bundled native SQLite) | 3.55.0.0 | Apache-2.0; parts from Zentus under BSD-2-Clause (see below); SQLite itself is public domain | https://github.com/xerial/sqlite-jdbc |
 | jsoup | 1.24.1 | MIT | https://jsoup.org |
+| Password4j | 1.8.4 | Apache-2.0 | https://github.com/Password4j/password4j |
 | Jetty ALPN API | 1.1.3.v20160715 | Apache-2.0 or EPL-1.0 (dual) | https://github.com/jetty-project/jetty-alpn-api |
 | JetBrains Java Annotations | 23.0.0 | Apache-2.0 | https://github.com/JetBrains/java-annotations |
 

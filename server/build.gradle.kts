@@ -33,6 +33,8 @@ dependencies {
     implementation(libs.sqlite.jdbc)
     // Entschärfen von XHTML/HTML/SVG aus EPUBs im Pub-Proxy.
     implementation(libs.jsoup)
+    // Passwörter eigener Konten: bcrypt (aus ABS übernommen) prüfen, Argon2id hashen.
+    implementation(libs.password4j)
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)
     testImplementation(libs.ktor.server.test.host)
