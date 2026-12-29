@@ -81,8 +81,16 @@ fun neuerHttpClient(engine: HttpClientEngine? = null): HttpClient {
     return if (engine == null) HttpClient(OkHttp, konfig) else HttpClient(engine, konfig)
 }
 
-/** Dünner Client für die Liber-API. Bei 401 wird die Sitzung beendet. */
-class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : FortschrittServer, DownloadQuelle {
+/**
+ * Dünner Client für die Liber-API. Bei 401 wird die Sitzung beendet. Jede erfolgreiche Antwort
+ * aktualisiert den [uhrversatz] ihres Servers (aus dem `Date`-Header, Geräteuhr [uhr]).
+ */
+class ServerApi(
+    private val http: HttpClient,
+    private val sitzung: Sitzung,
+    private val uhrversatz: Uhrversatz = Uhrversatz(),
+    private val uhr: () -> Long = System::currentTimeMillis,
+) : FortschrittServer, DownloadQuelle {
 
     /** Anmeldung vor bestehender Sitzung: URL kommt aus der Maske, 401 heisst falsche Zugangsdaten. */
     suspend fun anmelden(serverUrl: String, benutzer: String, passwort: String): AnmeldeAntwort {
@@ -95,7 +103,7 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
         if (antwort.status == HttpStatusCode.Unauthorized) {
             throw ApiFehler.Server(meldung(antwort) ?: "Benutzername oder Passwort falsch")
         }
-        return lesen(pruefen(antwort))
+        return lesen(pruefen(antwort).also { versatzMerken(serverUrl, it) })
     }
 
     suspend fun bibliothek(typ: String? = null): List<BuchKurz> =
@@ -174,6 +182,7 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
                         return@execute antwort
                     }
                     pruefen(antwort)
+                    versatzMerken(z.serverUrl, antwort)
                     val beginn = beginn(antwort, ab)
                     if (beginn == null) {
                         vonVorn = true
@@ -385,8 +394,12 @@ class ServerApi(private val http: HttpClient, private val sitzung: Sitzung) : Fo
             }
         }
         abgelaufenPruefen(antwort)
-        return pruefen(antwort)
+        return pruefen(antwort).also { versatzMerken(z.serverUrl, it) }
     }
+
+    /** Nur erfolgreiche Antworten zählen; [Uhrversatz] bereinigt die Adresse selbst. */
+    private fun versatzMerken(serverUrl: String, antwort: HttpResponse) =
+        uhrversatz.merken(serverUrl, antwort.headers[HttpHeaders.Date], uhr())
 
     /** 401 auf einer angemeldeten Anfrage: Sitzung beenden, zurück zur Anmeldung. */
     private suspend fun abgelaufenPruefen(antwort: HttpResponse) {

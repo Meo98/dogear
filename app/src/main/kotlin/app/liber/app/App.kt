@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import android.util.Log
 import app.liber.app.daten.ServerApi
+import app.liber.app.daten.Uhrversatz
 import app.liber.app.daten.Sitzung
 import app.liber.app.daten.neuerHttpClient
 import app.liber.app.daten.lokal.LiberDb
@@ -26,6 +27,9 @@ class App : Application() {
         private set
     lateinit var api: ServerApi
         private set
+
+    /** Uhrversatz je Server, nur im Speicher; ServerApi merkt ihn, der Fortschritts-Abgleich rechnet ihn ein. */
+    private val uhrversatz = Uhrversatz()
     lateinit var db: LiberDb
         private set
 
@@ -66,7 +70,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         sitzung = Sitzung(this)
-        api = ServerApi(neuerHttpClient(), sitzung)
+        api = ServerApi(neuerHttpClient(), sitzung, uhrversatz)
         db = liberDb(this)
         fortschritt = FortschrittSpeicher(
             server = api,
@@ -75,6 +79,8 @@ class App : Application() {
             uhr = System::currentTimeMillis,
             syncAnstossen = ::syncImHintergrund,
             protokoll = { Log.w("LiberFortschritt", it) },
+            // Konto = "<serverUrl>|<benutzer>" (siehe konto oben).
+            versatzMs = { k -> uhrversatz.ms(k.substringBefore('|')) },
         )
         appScope.launch {
             try {

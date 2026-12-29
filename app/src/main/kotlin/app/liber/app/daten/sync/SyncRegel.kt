@@ -34,11 +34,13 @@ sealed interface SyncEntscheid {
 /**
  * Entscheid für einen offline gesammelten Stand: senden, wenn der Server keinen Stand hat,
  * wenn der lokale weiter ist oder wenn eine ausdrückliche Aktion jünger ist als der Server-Stand.
+ * [versatzMs] (Serveruhr minus Geräteuhr, [app.liber.app.daten.Uhrversatz]) rechnet die Gerätezeit der
+ * Aktion auf Serverzeit um; unbekannt = 0. Der Vergleich «wer ist weiter» ist uhrfrei.
  */
-fun syncEntscheid(lokal: LokalerStand, server: Fortschritt?): SyncEntscheid {
+fun syncEntscheid(lokal: LokalerStand, server: Fortschritt?, versatzMs: Long = 0): SyncEntscheid {
     if (server == null) return SyncEntscheid.Senden
     val seit = lokal.ausdruecklichSeit
-    if (seit != null && seit > server.aktualisiert) return SyncEntscheid.Senden
+    if (seit != null && seit + versatzMs > server.aktualisiert) return SyncEntscheid.Senden
     return if (istWeiter(lokal.setzen(), server)) SyncEntscheid.Senden else SyncEntscheid.Verwerfen(server)
 }
 

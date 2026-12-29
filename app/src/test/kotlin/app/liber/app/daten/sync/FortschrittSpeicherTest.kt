@@ -287,6 +287,24 @@ class FortschrittSpeicherTest {
     }
 
     @Test
+    fun abgleichRechnetUhrversatzDesKontosEin() = runTest {
+        // Handyuhr 1 s nach: «Von vorn» um 2000 (Handy) ist Serverzeit 3000, also jünger als der Serverstand 2500.
+        val mitVersatz = FortschrittSpeicher(
+            server, dao, { konto }, { jetzt }, { anstoesse++ },
+            versatzMs = { k -> if (k == "K1") 1000L else 0L },
+        )
+        server.staende["b1"] = Fortschritt("b1", 1.0, null, true, 500)
+        server.erreichbar = false
+        jetzt = 2000
+        mitVersatz.schreiben("b1", FortschrittSetzen(0.0, null, vonVorn = true), ausdruecklich = true)
+        server.staende["b1"] = Fortschritt("b1", 1.0, null, true, 2500)
+        server.erreichbar = true
+        mitVersatz.abgleichen()
+        assertFalse(server.staende["b1"]!!.fertig)
+        assertEquals(0.0, server.staende["b1"]!!.anteil)
+    }
+
+    @Test
     fun vonVornOfflineSetztServerZurueckUndBehaeltPosition() = runTest {
         server.staende["b1"] = Fortschritt("b1", 1.0, null, true, 500)
         server.erreichbar = false

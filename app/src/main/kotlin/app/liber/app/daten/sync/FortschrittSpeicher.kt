@@ -47,6 +47,8 @@ class FortschrittSpeicher(
     private val protokoll: (String) -> Unit = {},
     /** So lange darf das Lesen beim Server warten, bevor der lokale Stand gilt (Funkloch statt sofort offline). */
     private val lesenTimeoutMs: Long = LESEN_TIMEOUT_MS,
+    /** Uhrversatz (Serveruhr minus Geräteuhr) für den Server des Kontos; unbekannt = 0. */
+    private val versatzMs: suspend (konto: String) -> Long = { 0L },
 ) : FortschrittWeg {
     private val sperren = ConcurrentHashMap<String, Mutex>()
 
@@ -134,7 +136,7 @@ class FortschrittSpeicher(
         // Sonst öffnete das Buch beim älteren Server-Stand und die nächste Speicherung
         // überschriebe den weiteren Offline-Stand.
         val offen = holen(k, buchId)?.takeIf { it.offen }
-        return if (offen != null && syncEntscheid(offen, s) == SyncEntscheid.Senden) offen.alsFortschritt() else s
+        return if (offen != null && syncEntscheid(offen, s, versatzMs(k)) == SyncEntscheid.Senden) offen.alsFortschritt() else s
     }
 
     /**
@@ -176,7 +178,7 @@ class FortschrittSpeicher(
         val zeile = holen(k, buchId) ?: return
         if (!zeile.offen) return
         val serverStand = server.fortschritt(buchId)
-        when (val e = syncEntscheid(zeile, serverStand)) {
+        when (val e = syncEntscheid(zeile, serverStand, versatzMs(k))) {
             // Nach dem Senden bleibt die Sitzung im Vergleich (vergleichen=true): ein späteres Zurückblättern
             // in derselben Sitzung wird bewusst verworfen, bis das Buch das nächste Mal geöffnet wird ([lesen]).
             SyncEntscheid.Senden -> {
