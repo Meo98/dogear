@@ -17,10 +17,13 @@ import app.liber.server.verwaltung.beschreibungAlsHtml
 import app.liber.server.verwaltung.bibliothekWirktOffline
 import app.liber.server.verwaltung.doppelteGruppen
 import app.liber.server.verwaltung.htmlZuText
+import app.liber.server.verwaltung.anbieter.AnbieterTreffer
+import app.liber.server.verwaltung.metadatenPruefen
 import app.liber.shared.EntfernGrund
 import app.liber.shared.IgnoriertInfo
 import app.liber.shared.MetadatenAendern
 import app.liber.shared.MetadatenStand
+import app.liber.shared.TrefferFeld
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +46,9 @@ private object Gesperrt {
 
 /** Quellen eines Covers von Hand: hochgeladen (Task 12) oder aus einem Treffer übernommen (Task 14b). */
 private val COVER_QUELLEN = setOf("hochgeladen", "abgleich")
+
+/** 422: Das Ergebnis einer Übernahme besteht [metadatenPruefen] nicht; [feld] ist das erste ungültige Feld. */
+class TrefferUngueltig(val feld: String) : Exception("Ungültig: $feld")
 
 /**
  * Verwaltung der eigenen Bibliothek unter eigenen Konten (Entscheid 15): Eintrag entfernen (`fehlt`/`doppelt`) mit
@@ -135,6 +141,39 @@ class NativeVerwaltung(
         log.info("Cover von {} von Hand gesetzt ({})", id, quelle)
     }
 
+    /**
+     * Übernimmt die gewählten [felder] des Treffers [t] (Entscheid 13), wenn [stand] noch gilt, sonst [Konflikt]
+     * [INZWISCHEN_GEAENDERT]. Das Ergebnis ist das Formular aus [mitTreffer] und muss [metadatenPruefen] bestehen,
+     * sonst [TrefferUngueltig] ohne Änderung. Wie beim Bearbeiten kommen nur geänderte Textfelder in `von_hand`.
+     *
+     * Das Cover ([coverBytes], schon über die Vorschau geholt und geprüft) wird nur gespeichert, wenn `COVER` gewählt
+     * ist und der Treffer es erlaubt: bei `!t.coverSpeicherbar` (iTunes) wird `COVER` still übergangen. Gespeichert
+     * wird es erst nach Stand- und Feldprüfung innerhalb derselben Transaktion (Quelle `abgleich`, `cover` in
+     * `von_hand`), damit ein abgelehnter Versuch das gespeicherte Original nicht überschreibt.
+     */
+    suspend fun trefferUebernehmen(
+        id: String,
+        t: AnbieterTreffer,
+        felder: Set<TrefferFeld>,
+        stand: Long,
+        coverBytes: ByteArray?,
+    ): MetadatenStand {
+        val bild = coverBytes?.takeIf { TrefferFeld.COVER in felder && t.coverSpeicherbar }
+        val z = io {
+            db.vonHandAendern(id, stand, uhr()) { alt ->
+                val neu = alt.zuMetadatenStand().mitTreffer(t, felder)
+                metadatenPruefen(neu)?.let { throw TrefferUngueltig(it) }
+                val text = alt.mit(neu)
+                if (bild == null) return@vonHandAendern text
+                // Unter der Sperre der Datenbank, aber höchstens MAX_COVER_BYTES: kurz genug.
+                val info = cover.speichern(id, bild, "abgleich") ?: throw IllegalArgumentException("Kein gültiges Bild")
+                text.copy(cover = info.datei, coverHash = info.hash, vonHand = text.vonHand + Gesperrt.COVER)
+            }
+        } ?: throw Konflikt(INZWISCHEN_GEAENDERT)
+        log.info("Treffer für {} übernommen ({})", id, felder.joinToString(",") { it.name.lowercase() })
+        return z.zuMetadatenStand()
+    }
+
     /** Die Ignorierliste für die Oberfläche; `art` ist die Art der Wurzel (`buecher`, `hoerbuecher`). */
     suspend fun ignoriertListe(): List<IgnoriertInfo> = io {
         val arten = db.wurzeln().associate { it.id to it.art.name.lowercase() }
@@ -168,6 +207,28 @@ private fun BuchZeile.zuMetadatenStand(): MetadatenStand {
         reihenNummer = erste?.folge,
         beschreibung = buch.beschreibung,
         stand = buch.geaendert,
+    )
+}
+
+/**
+ * Das Formular, das die Übernahme der [felder] aus [t] auf diesen Stand ergäbe (wie `trefferPatch` unter ABS):
+ * Was der Treffer nicht hat, bleibt wie es ist und wird nie geleert. `COVER` ändert hier nichts.
+ * - `TITEL` → Titel; `AUTOREN` → Autoren, wenn der Treffer welche hat.
+ * - `REIHE` → erste Reihe samt Nummer (ohne Nummer im Treffer: ohne Nummer), wenn der Treffer eine Reihe hat.
+ * - `BESCHREIBUNG` → Beschreibung (beim Anbieter schon Text, siehe `AnbieterTreffer`).
+ */
+internal fun MetadatenStand.mitTreffer(t: AnbieterTreffer, felder: Set<TrefferFeld>): MetadatenAendern {
+    val titel = t.titel.takeIf { TrefferFeld.TITEL in felder && it.isNotBlank() } ?: titel
+    val autoren = t.autoren.takeIf { TrefferFeld.AUTOREN in felder && it.isNotEmpty() } ?: autoren
+    val mitReihe = TrefferFeld.REIHE in felder && !t.reihe.isNullOrBlank()
+    val beschreibung = t.beschreibung.takeIf { TrefferFeld.BESCHREIBUNG in felder && !it.isNullOrBlank() } ?: beschreibung
+    return MetadatenAendern(
+        titel = titel,
+        autoren = autoren,
+        reihe = if (mitReihe) t.reihe else reihe,
+        reihenNummer = if (mitReihe) t.reihenNummer else reihenNummer,
+        beschreibung = beschreibung,
+        stand = stand,
     )
 }
 

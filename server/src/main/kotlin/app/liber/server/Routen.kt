@@ -43,7 +43,9 @@ import app.liber.server.verwaltung.CoverVorschau
 import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
 import app.liber.server.verwaltung.NUR_LESEN
 import app.liber.server.verwaltung.RechteCache
+import app.liber.server.verwaltung.AbsTreffer
 import app.liber.server.verwaltung.TrefferRegister
+import app.liber.server.verwaltung.beschreibungGekappt
 import app.liber.server.verwaltung.VERWALTUNG_WEG
 import app.liber.server.verwaltung.eigen.EigeneVerwaltung
 import app.liber.server.verwaltung.eigen.eigeneVerwaltungRouten
@@ -194,7 +196,7 @@ fun Application.liber(
     val bib = backend.bibliothek
     val fortschritte = backend.fortschritte
     /** Metadaten-Treffer der Verwaltung (Ruling 7): einmal je Server, nur im Speicher. */
-    val trefferRegister = TrefferRegister()
+    val trefferRegister = TrefferRegister<AbsTreffer>(kappen = { it.beschreibungGekappt() })
     webSitzungen?.let { attributes.put(WEB_SITZUNGEN, it) }
     // Eigene Konten (Ruling P7): Tokens, die mit einer Web-Sitzung enden, gehen durch den Widerruf (Konto-Cache,
     // PubProxy); ein Widerruf von anderswo (Gerät abmelden, Sperren) vergisst die gemerkte Sitzung sofort.

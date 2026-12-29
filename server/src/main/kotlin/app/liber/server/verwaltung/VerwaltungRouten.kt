@@ -177,7 +177,7 @@ fun Route.verwaltungRouten(
     einst: Einstellungen,
     anfragenDb: AnfrageDb?,
     vorschlaege: VorschlagDienst?,
-    treffer: TrefferRegister,
+    treffer: TrefferRegister<AbsTreffer>,
     coverVorschau: CoverVorschau?,
     coverUploads: CoverUploads = CoverUploads(),
     /** null = kein Schattenbetrieb: `/verwaltung/schatten` antwortet 503 [SCHATTEN_AUS]. */

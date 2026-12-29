@@ -8,6 +8,7 @@ import app.liber.server.nachAbsLoeschung
 import app.liber.shared.EntfernGrund
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.aufrufer
 import app.liber.server.backend.Bibliothek
@@ -20,7 +21,19 @@ import app.liber.server.konten.NameVergeben
 import app.liber.server.konten.Rechte
 import app.liber.server.konten.rechte
 import app.liber.server.nichtAngemeldet
+import app.liber.server.DATEI_CSP
+import app.liber.server.verwaltung.COVER_NICHT_GELADEN
 import app.liber.server.verwaltung.CoverUploads
+import app.liber.server.verwaltung.CoverVorschau
+import app.liber.server.verwaltung.INZWISCHEN_GEAENDERT
+import app.liber.server.verwaltung.KEINE_VORSCHAU
+import app.liber.server.verwaltung.MAX_COVER_BYTES
+import app.liber.server.verwaltung.TREFFER_ABGELAUFEN
+import app.liber.server.verwaltung.TrefferRegister
+import app.liber.server.verwaltung.anbieter.ANBIETER_WEG
+import app.liber.server.verwaltung.anbieter.AnbieterDienst
+import app.liber.server.verwaltung.anbieter.AnbieterFehler
+import app.liber.server.verwaltung.anbieter.AnbieterTreffer
 import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
 import app.liber.server.verwaltung.NUR_LESEN
 import app.liber.server.verwaltung.VERWALTUNG_WEG
@@ -37,21 +50,44 @@ import app.liber.shared.Faehigkeit
 import app.liber.shared.Fehler
 import app.liber.shared.KontoAendern
 import app.liber.shared.KontoAnlegen
+import app.liber.shared.METADATEN_ANBIETER
 import app.liber.shared.MetadatenAendern
 import app.liber.shared.PasswortSetzen
+import app.liber.shared.Treffer
+import app.liber.shared.TrefferFeld
+import app.liber.shared.TrefferUebernehmen
 import app.liber.shared.VerwaltungUebersicht
 import app.liber.shared.VerwaltungsRechte
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createRouteScopedPlugin
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+
+/** Wert aus `METADATEN_ANBIETER` → Name des eigenen Anbieters; `audible.de` bleibt für ABS, hier heisst er `audible`. */
+private fun anbieterName(wert: String): String = if (wert == "audible.de") "audible" else wert
+
+/**
+ * Längste Wartezeit der Treffer-Routen auf Anbieter oder Cover: unter dem Lese-Zeitlimit der App (OkHttp, 10 s),
+ * damit der Client eine Antwort bekommt statt eines eigenen Abbruchs. Das Zeitlimit je Abfrage (10 s) und das
+ * Warten auf andere Abfragen desselben Anbieters zählen beide mit.
+ */
+private const val ANBIETER_WARTE_MS = 8_000L
+
+/** Höchstlänge von Titel und Autor einer Treffersuche (wie unter ABS). */
+private const val MAX_SUCHTEXT = 300
+
+/** Höchstens so viele Treffer je Suche gehen an den Client (und ins Register). */
+private const val MAX_TREFFER = 20
 
 /** Höchstgrösse der Konto-Bodys (Name ≤ 64, Passwort ≤ 256 Zeichen und ein paar Schalter passen gut). */
 private const val MAX_KONTO_BODY = 4L * 1024
@@ -68,6 +104,14 @@ class EigeneVerwaltung(
     val verwaltung: NativeVerwaltung? = null,
     /** Grenzen der Cover-Uploads (gleichzeitig, Lesezeit); nur Tests ändern sie. */
     val coverUploads: CoverUploads = CoverUploads(),
+    /** Eigene Metadaten-Anbieter (Task 14b); null = Treffersuche antwortet 503 [ANBIETER_WEG]. */
+    val anbieter: AnbieterDienst? = null,
+    /** Cover der Treffer (Vorschau und Übernahme), nur von den erlaubten Anbieter-Hosts. */
+    val coverVorschau: CoverVorschau? = null,
+    /** Gemerkte Treffer (Ruling 7): Clients kennen nur die ID, nie eine URL. */
+    val treffer: TrefferRegister<AnbieterTreffer> = TrefferRegister(kappen = AnbieterTreffer::gekappt),
+    /** Längste Wartezeit auf Anbieter und Cover je Anfrage; nur Tests ändern sie. */
+    val anbieterWarteMs: Long = ANBIETER_WARTE_MS,
 )
 
 /**
@@ -240,12 +284,112 @@ fun Route.eigeneVerwaltungRouten(e: EigeneVerwaltung, einst: Einstellungen, anfr
                 call.respond(HttpStatusCode.NoContent)
             }
         }
+        // Treffer suchen (lesend, auch im Prüfmodus): Liber fragt den Anbieter selbst, merkt sich die vollen
+        // Treffer und gibt nur IDs und Text nach aussen, nie eine URL (Ruling 7).
+        route("/buch/{id}/treffer") {
+            install(BuchIdPruefen)
+            get {
+                val a = call.mitRecht(konten) { it.aendern } ?: return@get
+                val id = call.parameters["id"]!!
+                val q = call.request.queryParameters
+                val wert = q["anbieter"]?.takeIf { it in METADATEN_ANBIETER }
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: anbieter"))
+                val titel = q["titel"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_SUCHTEXT }
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: titel"))
+                val autor = q["autor"].orEmpty().trim().takeIf { it.length <= MAX_SUCHTEXT }
+                    ?: return@get call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: autor"))
+                val name = anbieterName(wert)
+                val dienst = e.anbieter?.takeIf { name in it.namen }
+                    ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(ANBIETER_WEG))
+                // Wie unter ABS (V2) zuerst das Buch im Namen des Aufrufers: 404, wenn er es nicht sieht.
+                e.bibliothek.buch(a, id)
+                // Pause nach 429/403: NichtVerfuegbar → 503 ANBIETER_BREMST (StatusPages).
+                val gefunden = try {
+                    withTimeoutOrNull(e.anbieterWarteMs) { dienst.suchen(name, titel, autor) }
+                } catch (_: AnbieterFehler) {
+                    null
+                } ?: return@get call.respond(HttpStatusCode.BadGateway, Fehler(ANBIETER_WEG))
+                val benutzer = konten.konto(a).id
+                val liste = gefunden.filter { it.titel.isNotBlank() }.take(MAX_TREFFER)
+                    .map { t -> t.zuTreffer(e.treffer.ablegen(benutzer, id, t), wert) }
+                call.respond(liste)
+            }
+        }
+        // Cover-Vorschau eines eigenen gespeicherten Treffers (auch iTunes: zeigen ja, speichern nie). Die URL kommt
+        // allein aus dem Register; die Vorschau holt nur von den erlaubten Hosts.
+        get("/treffer/{trefferId}/cover") {
+            val a = call.mitRecht(konten) { it.aendern } ?: return@get
+            val t = e.treffer.holen(konten.konto(a).id, null, call.parameters["trefferId"]!!)
+                ?: return@get call.respond(HttpStatusCode.NotFound, Fehler(TREFFER_ABGELAUFEN))
+            val url = t.coverUrl?.takeIf { it.isNotBlank() }
+            val bild = url?.let { u ->
+                withTimeoutOrNull(e.anbieterWarteMs) { e.coverVorschau?.holen(u) { typ, bytes -> typ to bytes } }
+            } ?: return@get call.respond(HttpStatusCode.NotFound, Fehler(KEINE_VORSCHAU))
+            call.response.header(HttpHeaders.CacheControl, "private, max-age=1800")
+            call.response.header("Content-Security-Policy", DATEI_CSP)
+            call.respondBytes(bild.second, bild.first)
+        }
+        // Gewählte Felder eines gespeicherten Treffers übernehmen (Entscheid 13); alles allein aus dem Treffer.
+        route("/buch/{id}/abgleich") {
+            install(BuchIdPruefen)
+            // Prüfmodus (503) greift schon in EigenerVerwaltungKontext, vor dem Recht.
+            post {
+                val a = call.mitRecht(konten) { it.aendern } ?: return@post
+                val v = e.verwaltung ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG))
+                val id = call.parameters["id"]!!
+                // Ein `url` im Body kennt TrefferUebernehmen nicht und wird ignoriert.
+                val wahl = call.jsonLesen(TrefferUebernehmen.serializer()) ?: return@post
+                val felder = wahl.felder.toSet()
+                if (felder.isEmpty()) return@post call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: felder"))
+                val t = e.treffer.holen(konten.konto(a).id, id, wahl.trefferId)
+                    ?: return@post call.respond(HttpStatusCode.NotFound, Fehler(TREFFER_ABGELAUFEN))
+                // iTunes-Cover (nicht speicherbar) übergeht die Übernahme still; dafür braucht es kein «hochladen».
+                val mitCover = TrefferFeld.COVER in felder && t.coverSpeicherbar
+                if (mitCover && !konten.konto(a).rechte().hochladen) {
+                    return@post call.respond(HttpStatusCode.Forbidden, Fehler(KEINE_BERECHTIGUNG))
+                }
+                e.bibliothek.buch(a, id)
+                // Stand und Ergebnis vorab prüfen, damit ein abgelehnter Versuch kein Cover lädt; verbindlich prüft
+                // trefferUebernehmen in der Transaktion noch einmal.
+                val jetzt = v.metadaten(id)
+                if (wahl.stand != jetzt.stand) return@post call.respond(HttpStatusCode.Conflict, Fehler(INZWISCHEN_GEAENDERT))
+                metadatenPruefen(jetzt.mitTreffer(t, felder))?.let { feld ->
+                    return@post call.respond(HttpStatusCode.UnprocessableEntity, Fehler("Ungültig: $feld"))
+                }
+                val url = t.coverUrl?.takeIf { mitCover && it.isNotBlank() }
+                val bytes = url?.let { u ->
+                    withTimeoutOrNull(e.anbieterWarteMs) { e.coverVorschau?.holen(u) { _, b -> b } }
+                        ?.takeIf { it.size <= MAX_COVER_BYTES }
+                        ?: return@post call.respond(HttpStatusCode.BadGateway, Fehler(COVER_NICHT_GELADEN))
+                }
+                val st = try {
+                    v.trefferUebernehmen(id, t, felder, wahl.stand, bytes)
+                } catch (u: TrefferUngueltig) {
+                    return@post call.respond(HttpStatusCode.UnprocessableEntity, Fehler("Ungültig: ${u.feld}"))
+                }
+                call.respond(st)
+            }
+        }
         // Noch nicht nachgebaute Verwaltungswege (Tasks 13–14): wie bisher 503 statt 404.
         route("{...}") {
             handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }
         }
     }
 }
+
+/** Ein Treffer eines eigenen Anbieters für den Client: Text, statt der Cover-URL nur `hatCover`. */
+private fun AnbieterTreffer.zuTreffer(trefferId: String, anbieter: String) = Treffer(
+    trefferId = trefferId,
+    anbieter = anbieter,
+    titel = titel,
+    untertitel = untertitel,
+    autoren = autoren.takeIf { it.isNotEmpty() }?.joinToString(", "),
+    jahr = jahr,
+    reihe = reihe,
+    reihenNummer = reihenNummer,
+    beschreibung = beschreibung?.takeIf { it.isNotEmpty() },
+    hatCover = !coverUrl.isNullOrBlank(),
+)
 
 /**
  * Aufrufer mit seinen Rechten, wenn [pruefen] sie erlaubt; sonst antwortet die Funktion selbst (401 ohne Anmeldung,

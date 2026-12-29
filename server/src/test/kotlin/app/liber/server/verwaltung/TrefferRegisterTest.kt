@@ -15,7 +15,7 @@ class TrefferRegisterTest {
 
     @Test
     fun ablegenHolen() {
-        val reg = TrefferRegister()
+        val reg = TrefferRegister<AbsTreffer>(kappen = { it.beschreibungGekappt() })
         val id = reg.ablegen("usr_1", "li_1", t1)
         assertEquals(t1, reg.holen("usr_1", "li_1", id))
         // Ohne Buch (Vorschau) wird das Buch nicht verglichen.
@@ -26,7 +26,7 @@ class TrefferRegisterTest {
     @Test
     fun nach30MinWeg() {
         var jetzt = 1_000_000L
-        val reg = TrefferRegister(uhr = { jetzt })
+        val reg = TrefferRegister<AbsTreffer>(kappen = { it.beschreibungGekappt() }, uhr = { jetzt })
         val id = reg.ablegen("usr_1", "li_1", t1)
         jetzt += 30 * 60_000 - 1
         assertEquals(t1, reg.holen("usr_1", "li_1", id))
@@ -37,7 +37,7 @@ class TrefferRegisterTest {
 
     @Test
     fun fremderBenutzerNull() {
-        val reg = TrefferRegister()
+        val reg = TrefferRegister<AbsTreffer>(kappen = { it.beschreibungGekappt() })
         val id = reg.ablegen("usr_1", "li_1", t1)
         assertNull(reg.holen("usr_2", "li_1", id))
         assertNull(reg.holen("usr_2", null, id))
@@ -45,7 +45,7 @@ class TrefferRegisterTest {
 
     @Test
     fun anderesBuchNull() {
-        val reg = TrefferRegister()
+        val reg = TrefferRegister<AbsTreffer>(kappen = { it.beschreibungGekappt() })
         val id = reg.ablegen("usr_1", "li_1", t1)
         assertNull(reg.holen("usr_1", "li_2", id))
     }
@@ -53,7 +53,7 @@ class TrefferRegisterTest {
     @Test
     fun ueberlaufAeltesteZuerst() {
         var jetzt = 0L
-        val reg = TrefferRegister(uhr = { jetzt++ }, maxProBenutzer = 2)
+        val reg = TrefferRegister<AbsTreffer>(kappen = { it.beschreibungGekappt() }, uhr = { jetzt++ }, maxProBenutzer = 2)
         val a = reg.ablegen("usr_1", "li_1", t1)
         val b = reg.ablegen("usr_1", "li_1", t2)
         val c = reg.ablegen("usr_1", "li_1", t3)
@@ -68,7 +68,7 @@ class TrefferRegisterTest {
 
     @Test
     fun idIst22ZeichenBase64Url() {
-        val reg = TrefferRegister()
+        val reg = TrefferRegister<AbsTreffer>(kappen = { it.beschreibungGekappt() })
         val ids = (1..50).map { reg.ablegen("usr_1", "li_1", t1) }
         ids.forEach { assertTrue(Regex("[A-Za-z0-9_-]{22}").matches(it), it) }
         assertEquals(ids.size, ids.toSet().size)
@@ -77,7 +77,7 @@ class TrefferRegisterTest {
 
     @Test
     fun beschreibungGekappt() {
-        val reg = TrefferRegister()
+        val reg = TrefferRegister<AbsTreffer>(kappen = { it.beschreibungGekappt() })
         val lang = AbsTreffer(title = "Lang", description = "a".repeat(30_000))
         val id = reg.ablegen("usr_1", "li_1", lang)
         assertEquals(20_000, reg.holen("usr_1", "li_1", id)!!.description!!.length)
@@ -89,7 +89,7 @@ class TrefferRegisterTest {
 
     @Test
     fun falscheIdLaengeNull() {
-        val reg = TrefferRegister()
+        val reg = TrefferRegister<AbsTreffer>(kappen = { it.beschreibungGekappt() })
         val id = reg.ablegen("usr_1", "li_1", t1)
         assertNull(reg.holen("usr_1", "li_1", id + "A"))
         assertNull(reg.holen("usr_1", "li_1", id.dropLast(1)))
