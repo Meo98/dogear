@@ -4,6 +4,7 @@ import Konten from './Konten.svelte';
 import Verwaltung from '../seiten/Verwaltung.svelte';
 import Meldung from '../lib/ui/Meldung.svelte';
 import { gehe } from '../lib/router';
+import { sitzung } from '../lib/sitzung.svelte';
 import { rechteZuruecksetzen, verwaltung } from './rechte.svelte';
 import { FAEHIGKEIT, type KontoInfo, type VerwaltungsRechte } from '../lib/api/modelle';
 
@@ -48,6 +49,7 @@ const von = (methode: string, pfad: string) => aufrufe.filter((a) => a.methode =
 
 beforeEach(() => {
   gehe({ seite: 'verwaltung' }, undefined, true);
+  sitzung.benutzer = null;
   aufrufe = [];
   rechte = () => json(200, ADMIN);
   liste = [konto('k1', 'admin1', { admin: true, aendern: true, loeschen: true, hochladen: true }), konto('k2', 'leser1')];
@@ -71,6 +73,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  sitzung.benutzer = null;
   rechteZuruecksetzen();
   vi.unstubAllGlobals();
 });
@@ -201,5 +204,45 @@ describe('Konten', () => {
     await vi.waitFor(() => expect(von('PUT', '/api/verwaltung/konten/k2/passwort')).toHaveLength(1));
     expect(JSON.parse(von('PUT', '/api/verwaltung/konten/k2/passwort')[0].body!)).toEqual({ neu: 'neu-geheim-leser1' });
     expect(await screen.findByText('Passwort gesetzt')).toBeTruthy();
+  });
+
+  it('eigenesKontoMarkiert', async () => {
+    sitzung.benutzer = 'admin1';
+    zeigen();
+    const eigenes = await zeileVon('admin1');
+    const fremdes = await zeileVon('leser1');
+    expect(within(eigenes).getByText('Du')).toBeTruthy();
+    expect(within(fremdes).queryByText('Du')).toBeNull();
+    // Sich selbst sperren oder löschen geht hier nicht; bei anderen schon.
+    expect(within(eigenes).queryByRole('button', { name: 'Konto löschen' })).toBeNull();
+    expect(within(eigenes).queryByRole('checkbox', { name: 'Aktiv' })).toBeNull();
+    expect(within(fremdes).getByRole('button', { name: 'Konto löschen' })).toBeTruthy();
+    expect(within(fremdes).getByRole('checkbox', { name: 'Aktiv' })).toBeTruthy();
+  });
+
+  it('eigeneAdminRechteNurMitRueckfrage', async () => {
+    sitzung.benutzer = 'admin1';
+    antwortAuf['PUT /api/verwaltung/konten/k1'] = () => json(409, { meldung: 'Das letzte aktive Admin-Konto muss bleiben' });
+    zeigen();
+    const eigenes = await zeileVon('admin1');
+    await fireEvent.click(haekchen(eigenes, 'Admin'));
+    const dialog = await screen.findByRole('dialog', { name: 'Eigene Admin-Rechte abgeben?' });
+    expect(von('PUT', '/api/verwaltung/konten/k1')).toHaveLength(0);
+    expect(haekchen(eigenes, 'Admin').checked).toBe(true);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
+    expect(von('PUT', '/api/verwaltung/konten/k1')).toHaveLength(0);
+    await fireEvent.click(haekchen(eigenes, 'Admin'));
+    const nochmal = await screen.findByRole('dialog', { name: 'Eigene Admin-Rechte abgeben?' });
+    await fireEvent.click(within(nochmal).getByRole('button', { name: 'Abgeben' }));
+    await vi.waitFor(() => expect(von('PUT', '/api/verwaltung/konten/k1')).toHaveLength(1));
+    expect(JSON.parse(von('PUT', '/api/verwaltung/konten/k1')[0].body!).admin).toBe(false);
+    // Der Server schützt den letzten Admin weiterhin: 409 als Meldung, Schalter bleibt.
+    expect(await screen.findByText('Das letzte aktive Admin-Konto muss bleiben')).toBeTruthy();
+    expect(haekchen(eigenes, 'Admin').checked).toBe(true);
+    // Andere Rechte des eigenen Kontos ohne Rückfrage.
+    antwortAuf['PUT /api/verwaltung/konten/k1'] = () => json(200, liste[0]);
+    await fireEvent.click(haekchen(eigenes, 'Hochladen'));
+    await vi.waitFor(() => expect(von('PUT', '/api/verwaltung/konten/k1')).toHaveLength(2));
+    expect(screen.queryByRole('dialog', { name: 'Eigene Admin-Rechte abgeben?' })).toBeNull();
   });
 });

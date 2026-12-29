@@ -2,12 +2,15 @@
   // Benutzerverwaltung (nur Admins unter eigenen Konten, Fähigkeit `konten`): Liste, anlegen, Rechte und aktiv
   // umschalten, Passwort setzen, löschen mit Rückfrage. Ein 409 (letzter Admin, Name vergeben) steht als Meldung da.
   // Die Schalter zeigen immer den Stand des Servers: sie springen erst um, wenn er die Änderung bestätigt.
+  // Das eigene Konto («Du») lässt sich hier weder sperren noch löschen; die eigenen Admin-Rechte abgeben geht nur
+  // nach Rückfrage. Den letzten aktiven Admin schützt zusätzlich der Server (409).
   import Dialog from '../lib/ui/Dialog.svelte';
   import Laden from '../lib/ui/Laden.svelte';
   import { meldung } from '../lib/ui/Meldung.svelte';
   import { api } from '../lib/api/api';
   import type { KontoAendern, KontoInfo } from '../lib/api/modelle';
   import { datum } from '../lib/format';
+  import { sitzung } from '../lib/sitzung.svelte';
   import { aktionsFehler } from './rechte.svelte';
 
   type Recht = 'admin' | 'aendern' | 'loeschen' | 'hochladen';
@@ -31,6 +34,9 @@
   let loeschen = $state<KontoInfo | null>(null);
   let loeschtGerade = $state(false);
 
+  /** Eigenes Konto, dessen Admin-Recht nach Rückfrage abgegeben werden soll. */
+  let abgeben = $state<KontoInfo | null>(null);
+
   let passwortFuer = $state<KontoInfo | null>(null);
   let passwort = $state('');
   let passwortFehler = $state<string | null>(null);
@@ -49,11 +55,28 @@
     konten = konten?.map((k) => (k.id === info.id ? info : k)) ?? null;
   };
 
-  async function umschalten(k: KontoInfo, feld: Recht | 'aktiv', e: Event & { currentTarget: HTMLInputElement }) {
+  /** Das Konto der angemeldeten Sitzung. */
+  const istIch = (k: KontoInfo) => sitzung.benutzer != null && k.name === sitzung.benutzer;
+
+  function umschalten(k: KontoInfo, feld: Recht | 'aktiv', e: Event & { currentTarget: HTMLInputElement }) {
     const wert = e.currentTarget.checked;
     // Zurück auf den Serverstand; die Antwort setzt den neuen Wert.
     e.currentTarget.checked = k[feld];
     if (laeuft[k.id]) return;
+    if (feld === 'admin' && !wert && istIch(k)) {
+      abgeben = k;
+      return;
+    }
+    void senden(k, feld, wert);
+  }
+
+  async function abgebenBestaetigt() {
+    const k = abgeben;
+    abgeben = null;
+    if (k) await senden(k, 'admin', false);
+  }
+
+  async function senden(k: KontoInfo, feld: Recht | 'aktiv', wert: boolean) {
     const aenderung: KontoAendern = {
       admin: k.admin,
       aendern: k.aendern,
@@ -148,6 +171,7 @@
         <li class="zeile">
           <div class="kopf">
             <span class="name">{k.name}</span>
+            {#if istIch(k)}<span class="marke du">Du</span>{/if}
             {#if !k.aktiv}<span class="marke">Gesperrt</span>{/if}
             <span class="klein">
               Seit {datum(k.erstellt)}{k.zuletztGesehen != null ? `, zuletzt gesehen ${datum(k.zuletztGesehen)}` : ''}
@@ -157,18 +181,22 @@
             <legend class="unsichtbar">Rechte von {k.name}</legend>
             {#each RECHTE as r (r.recht)}
               <label class="haekchen">
-                <input type="checkbox" checked={k[r.recht]} onchange={(e) => void umschalten(k, r.recht, e)} />
+                <input type="checkbox" checked={k[r.recht]} onchange={(e) => umschalten(k, r.recht, e)} />
                 {r.name}
               </label>
             {/each}
-            <label class="haekchen">
-              <input type="checkbox" checked={k.aktiv} onchange={(e) => void umschalten(k, 'aktiv', e)} />
-              Aktiv
-            </label>
+            {#if !istIch(k)}
+              <label class="haekchen">
+                <input type="checkbox" checked={k.aktiv} onchange={(e) => umschalten(k, 'aktiv', e)} />
+                Aktiv
+              </label>
+            {/if}
           </fieldset>
           <div class="aktion">
             <button type="button" class="knopf text" onclick={() => passwortFragen(k)}>Passwort setzen</button>
-            <button type="button" class="knopf text" onclick={() => (loeschen = k)}>Konto löschen</button>
+            {#if !istIch(k)}
+              <button type="button" class="knopf text" onclick={() => (loeschen = k)}>Konto löschen</button>
+            {/if}
           </div>
         </li>
       {/each}
@@ -208,6 +236,16 @@
     <button type="button" class="knopf text" disabled={loeschtGerade} onclick={() => void loeschenBestaetigt()}
       >Löschen</button
     >
+  {/snippet}
+</Dialog>
+
+<Dialog offen={abgeben != null} titel="Eigene Admin-Rechte abgeben?" schliessen={() => (abgeben = null)}>
+  {#snippet kinder()}
+    <p>Du verlierst sofort den Zugang zur Benutzerverwaltung und zum Scan. Zurückgeben kann es nur ein anderer Admin.</p>
+  {/snippet}
+  {#snippet knoepfe()}
+    <button type="button" class="knopf text" onclick={() => (abgeben = null)}>Abbrechen</button>
+    <button type="button" class="knopf text" onclick={() => void abgebenBestaetigt()}>Abgeben</button>
   {/snippet}
 </Dialog>
 
@@ -280,6 +318,10 @@
     background: var(--error);
     color: var(--on-error);
     font-size: 0.75rem;
+  }
+  .marke.du {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
   }
   .klein {
     color: var(--outline);

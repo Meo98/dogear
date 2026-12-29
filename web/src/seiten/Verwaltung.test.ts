@@ -7,7 +7,7 @@ import Meldung from '../lib/ui/Meldung.svelte';
 import KontoMenue from '../lib/ui/KontoMenue.svelte';
 import { gehe } from '../lib/router';
 import { rechteZuruecksetzen, verwaltung } from '../verwaltung/rechte.svelte';
-import type { BuchKurz, VerwaltungsEintrag, VerwaltungsRechte, VerwaltungUebersicht } from '../lib/api/modelle';
+import { FAEHIGKEIT, type BuchKurz, type VerwaltungsEintrag, type VerwaltungsRechte, type VerwaltungUebersicht } from '../lib/api/modelle';
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -224,6 +224,20 @@ describe('Verwaltung', () => {
     // V3a: ehrlich sagen, was verloren geht.
     expect(text).toContain('Der Eintrag wird entfernt, die Dateien bleiben.');
     expect(text).toContain('Lesestand aller Konten, Sammlungen und Playlists zu diesem Eintrag gehen verloren.');
+    expect(text).toContain('Das Schloss');
+  });
+
+  it('entfernenDialogEigeneKonten', async () => {
+    // Unter eigenen Konten: Ignorierliste statt «erscheint wieder», und keine ABS-Sammlungen.
+    rechte = () => json(200, { ...ALLE, faehigkeiten: [FAEHIGKEIT.IGNORIERLISTE] });
+    zeigen();
+    const dialog = await entfernenOeffnen();
+    const text = dialog.textContent ?? '';
+    expect(text).toContain('Der Eintrag verschwindet aus der Bibliothek, die Dateien bleiben.');
+    expect(text).toContain('Der Lesestand aller Konten zu diesem Eintrag geht verloren.');
+    expect(text).toContain('Er kommt auf die Ignorierliste und erscheint beim Scan nicht wieder');
+    expect(text).not.toContain('Sammlungen und Playlists');
+    expect(text).not.toContain('beim nächsten Scan wieder');
     expect(text).toContain('Das Schloss');
   });
 
