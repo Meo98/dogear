@@ -44,6 +44,21 @@ private val LINK = Regex("https?://\\S+")
 /** Entfernt URLs (Indexer-Adressen, API-Schlüssel) aus Shelfmark-Meldungen. */
 fun ohneLinks(text: String): String = LINK.replace(text, "[Link entfernt]")
 
+/**
+ * Wurzeln (id, relpfad) zu einem Pfad der alten Ignorierliste (bis Schema 11 ohne Wurzel), für die Migration auf
+ * Schema 12 und den Übergang in `BibliothekDb.ignorieren` bis Task 11. Ein absoluter Pfad geht an die Wurzel mit
+ * dem längsten passenden Präfix (`/w/bb/…` gehört nicht zu `/w/b`); ohne Treffer oder ohne Rest: leer. Ein
+ * relativer Pfad gilt für jede Wurzel. [wurzeln] sind (id, absoluter Pfad), ein abschliessender `/` zählt nicht.
+ */
+internal fun ignoriertZiele(pfad: String, wurzeln: List<Pair<Long, String>>): List<Pair<Long, String>> {
+    if (!pfad.startsWith("/")) return wurzeln.map { (id, _) -> id to pfad }
+    val (id, w) = wurzeln.map { (id, w) -> id to w.trimEnd('/') }
+        .filter { (_, w) -> pfad.startsWith("$w/") }
+        .maxByOrNull { it.second.length } ?: return emptyList()
+    val rest = pfad.removePrefix("$w/").trim('/')
+    return if (rest.isEmpty()) emptyList() else listOf(id to rest)
+}
+
 /** Eine Zeile mit den Feldern, die nur der Server braucht (Besitzer, Shelfmark-Aufgabe). */
 data class AnfrageZeile(
     val anfrage: Anfrage,
@@ -570,7 +585,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             """.trimIndent(),
         )
         val wurzeln = st.executeQuery("SELECT id, pfad FROM wurzel ORDER BY id").use { rs ->
-            buildList { while (rs.next()) add(rs.getLong(1) to rs.getString(2).trimEnd('/')) }
+            buildList { while (rs.next()) add(rs.getLong(1) to rs.getString(2)) }
         }
         class Alt(val pfad: String, val dev: Long?, val ino: Long?, val grund: String, val seit: Long)
         val alte = st.executeQuery("SELECT pfad, dev, ino, grund, seit FROM ignoriert ORDER BY rowid").use { rs ->
@@ -586,15 +601,7 @@ class AnfrageDb(pfad: Path) : Closeable {
                 "ON CONFLICT (wurzel, relpfad) DO NOTHING",
         ).use { ps ->
             for (a in alte) {
-                val ziele: List<Pair<Long, String>> = if (a.pfad.startsWith("/")) {
-                    // Längstes passendes Präfix gewinnt; «/w/bb» gehört nicht zu «/w/b».
-                    wurzeln.filter { (_, w) -> a.pfad.startsWith("$w/") }.maxByOrNull { it.second.length }
-                        ?.let { (id, w) -> listOf(id to a.pfad.removePrefix("$w/").trim('/')) }
-                        ?.filter { it.second.isNotEmpty() }
-                        .orEmpty()
-                } else {
-                    wurzeln.map { (id, _) -> id to a.pfad }
-                }
+                val ziele = ignoriertZiele(a.pfad, wurzeln)
                 if (ziele.isEmpty()) weg++
                 for ((wurzel, rel) in ziele) {
                     ps.setLong(1, wurzel); ps.setString(2, rel)

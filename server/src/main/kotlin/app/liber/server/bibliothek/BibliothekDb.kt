@@ -1,6 +1,7 @@
 package app.liber.server.bibliothek
 
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.anfrage.ignoriertZiele
 import app.liber.shared.BuchFormat
 import app.liber.shared.LiberJson
 import kotlinx.serialization.builtins.ListSerializer
@@ -326,15 +327,8 @@ class BibliothekDb(private val db: AnfrageDb) {
      */
     fun ignorieren(pfad: String, dev: Long?, ino: Long?, grund: String, seit: Long) {
         synchronized(db) {
-            val wurzeln = liste("SELECT id, pfad FROM wurzel ORDER BY id") { rs -> rs.getLong(1) to rs.getString(2).trimEnd('/') }
-            val ziele = if (pfad.startsWith("/")) {
-                wurzeln.filter { (_, w) -> pfad.startsWith("$w/") }.maxByOrNull { it.second.length }
-                    ?.let { (id, w) -> listOf(id to pfad.removePrefix("$w/").trim('/')) }
-                    ?.filter { it.second.isNotEmpty() }
-                    .orEmpty()
-            } else {
-                wurzeln.map { (id, _) -> id to pfad }
-            }
+            val wurzeln = liste("SELECT id, pfad FROM wurzel ORDER BY id") { rs -> rs.getLong(1) to rs.getString(2) }
+            val ziele = ignoriertZiele(pfad, wurzeln)
             transaktion {
                 verbindung.prepareStatement(
                     "INSERT INTO ignoriert (wurzel, relpfad, dev, ino, grund, seit) VALUES (?, ?, ?, ?, ?, ?) " +
