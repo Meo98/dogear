@@ -1,14 +1,17 @@
 package app.liber.server.bibliothek
 
 import app.liber.server.Durchreiche
+import app.liber.server.backend.AdminZugang
 import app.liber.server.backend.Bibliothek
 import app.liber.server.backend.KeinZugriff
 import app.liber.server.backend.NichtGefunden
 import app.liber.server.backend.NichtVerfuegbar
+import app.liber.server.backend.Zugang
 import app.liber.server.bibliothek.scan.Scanner
 import app.liber.server.bild.UngueltigesBild
 import app.liber.server.lesen.PfadVerboten
 import app.liber.server.lokalAusliefern
+import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
 import app.liber.shared.HoerbuchInhalt
 import app.liber.shared.Kapitel
 import app.liber.shared.Spur
@@ -25,6 +28,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
 import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -50,19 +54,30 @@ internal suspend fun Aufrufer.nurAdmin(istAdmin: suspend (String) -> Boolean) {
 }
 
 /**
- * Die eigene Bibliothek (Etappe 1, Probebetrieb): Bücher aus der [BibliothekDb], Dateien nur von den
- * gespeicherten Pfaden unter den [wurzeln] (real aufgelöst, kein Symlink hinaus), Cover aus der [CoverAblage].
- * Jede Methode prüft zuerst Token und Admin-Recht ([nurAdmin] mit [istAdmin], E18); die Routen prüfen nur,
- * ob ein Token da ist. Löschen gibt es im Probebetrieb nicht; ohne [scanner] auch keinen Scan.
+ * Die eigene Bibliothek: Bücher aus der [BibliothekDb], Dateien nur von den gespeicherten Pfaden unter den
+ * [wurzeln] (real aufgelöst, kein Symlink hinaus), Cover aus der [CoverAblage]. Jede Methode prüft zuerst über
+ * [zugang], ob der Aufrufer lesen darf; die Routen prüfen nur, ob ein Token da ist. Mit [AdminZugang] (Hybrid,
+ * E18) nur ABS-Admins und kein Löschen (503); mit `KontoZugang` (eigene Konten) jedes aktive Konto, Löschen mit
+ * Recht `loeschen` samt Dateien (Entscheid 16). Ohne [scanner] kein Scan.
  */
 class NativeBibliothek(
     private val db: BibliothekDb,
     private val wurzeln: List<Wurzel>,
     private val cover: CoverAblage,
     private val scanner: Scanner?,
-    /** true = das Token gehört einem ABS-Admin (z. B. `RechteCache.von(token).admin`). */
-    private val istAdmin: suspend (token: String) -> Boolean,
+    private val zugang: Zugang,
 ) : Bibliothek {
+
+    /** Hybrid wie in Etappe 1: [istAdmin] true = das Token gehört einem ABS-Admin (z. B. `RechteCache.von(token).admin`). */
+    constructor(
+        db: BibliothekDb,
+        wurzeln: List<Wurzel>,
+        cover: CoverAblage,
+        scanner: Scanner?,
+        istAdmin: suspend (token: String) -> Boolean,
+    ) : this(db, wurzeln, cover, scanner, AdminZugang(istAdmin) as Zugang)
+
+    private val log = LoggerFactory.getLogger(NativeBibliothek::class.java)
 
     /** Für angestossene Scans: lebt so lange wie der Server, ein Fehlschlag reisst nichts mit. */
     private val scanScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -76,19 +91,19 @@ class NativeBibliothek(
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
     private suspend fun zeile(a: Aufrufer, id: String): BuchZeile {
-        a.nurAdmin(istAdmin)
+        zugang.lesen(a)
         return io { db.zeile(id) } ?: throw NichtGefunden()
     }
 
     override suspend fun buecher(a: Aufrufer): List<Buch> {
-        a.nurAdmin(istAdmin)
+        zugang.lesen(a)
         return io { db.alle() }
     }
 
     override suspend fun buch(a: Aufrufer, id: String): Buch = zeile(a, id).buch
 
     override suspend fun suchen(a: Aufrufer, q: String): List<Buch> {
-        a.nurAdmin(istAdmin)
+        zugang.lesen(a)
         val ausdruck = suchausdruck(q) ?: return emptyList()
         return io {
             val ids = db.suchen(ausdruck, MAX_TREFFER)
@@ -157,13 +172,34 @@ class NativeBibliothek(
         call.lokalAusliefern(pfad, typ, Durchreiche.AUDIO)
     }
 
+    /**
+     * Ohne Recht `loeschen` false (403). Im Hybrid ([AdminZugang]) 503 «Im Probebetrieb nicht verfügbar». Sonst
+     * (Entscheid 16): Buch real geprüft in den Papierkorb verschieben ([inPapierkorb]; scheitert das, ist nichts
+     * verändert), dann Zeile samt Fortschritt und Cover entfernen, zuletzt den Papierkorb-Eintrag leeren (ein Fehler
+     * dort nur WARN, den Rest räumt der nächste Start auf).
+     */
     override suspend fun loeschen(a: Aufrufer, id: String): Boolean {
-        a.nurAdmin(istAdmin)
-        throw NichtVerfuegbar("Im Probebetrieb nicht verfügbar")
+        zugang.lesen(a)
+        if (!zugang.rechte(a).loeschen) return false
+        if (zugang is AdminZugang) throw NichtVerfuegbar("Im Probebetrieb nicht verfügbar")
+        val z = io { db.zeile(id) } ?: throw NichtGefunden()
+        val wurzel = wurzeln.firstOrNull { it.id == z.wurzelId } ?: throw NichtGefunden("Wurzel fehlt")
+        io {
+            val eintrag = inPapierkorb(wurzel.pfad, wurzel.pfad.resolve(z.buch.relPfad), id)
+            db.buchLoeschen(id)
+            cover.entfernen(id)
+            try {
+                papierkorbLeeren(eintrag)
+            } catch (e: Exception) {
+                log.warn("Löschen: Papierkorb-Eintrag {} nicht geleert: {}", eintrag, e.toString())
+            }
+        }
+        return true
     }
 
     override suspend fun scanAnstossen(a: Aufrufer) {
-        a.nurAdmin(istAdmin)
+        zugang.lesen(a)
+        if (!zugang.rechte(a).admin) throw KeinZugriff(KEINE_BERECHTIGUNG)
         val s = scanner ?: throw NichtVerfuegbar("Scan gerade nicht verfügbar")
         s.anstossen(scanScope)
     }

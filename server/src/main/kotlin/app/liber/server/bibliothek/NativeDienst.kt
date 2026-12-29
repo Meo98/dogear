@@ -2,7 +2,9 @@ package app.liber.server.bibliothek
 
 import app.liber.server.Einstellungen
 import app.liber.server.backend.AbsIdQuelle
+import app.liber.server.backend.AdminZugang
 import app.liber.server.backend.KontenArt
+import app.liber.server.backend.Zugang
 import app.liber.server.bibliothek.lesen.AudioLeser
 import app.liber.server.bibliothek.lesen.Extraktion
 import app.liber.server.bibliothek.scan.Scanner
@@ -32,10 +34,12 @@ internal const val ERSTSCAN_BRAUCHT_TOKEN = "Erstscan braucht ABS_ADMIN_TOKEN_FI
  * aufgelöst) oder zwei ineinander verschachtelte Wurzeln brechen mit [IllegalStateException] ab: Das Lesen
  * im Web (`pubPfad`) liefert nur Dateien unter `MEDIEN_DIR` aus.
  *
- * [istAdmin] entscheidet, wer die eigene Bibliothek sehen darf (E18/E19). [absIds] liefert dem Scanner die
+ * [istAdmin] entscheidet, wer die eigene Bibliothek sehen darf (E18/E19), solange kein [zugang] gesetzt ist
+ * (null = [AdminZugang] mit [istAdmin], der Hybrid); unter eigenen Konten kommt `KontoZugang` (Task 13). [absIds] liefert dem Scanner die
  * ABS-Items für die ID-Übernahme (E19, nur lesend); null = immer neue IDs. Ist [scanGesperrt] gesetzt (Grund),
  * läuft kein Scan: Scanner und Anstossen lehnen ab (503), Watcher und Zeitplan starten nicht; Lesen geht weiter.
- * [ffprobe] nur für Tests. [stoppen] bricht auch [scope] ab.
+ * [ffprobe] nur für Tests. [starten] räumt zuerst die Papierkörbe auf ([papierkorbAufraeumen]). [stoppen] bricht
+ * auch [scope] ab.
  */
 class NativeDienst(
     val db: BibliothekDb,
@@ -45,6 +49,7 @@ class NativeDienst(
     ffprobe: String = Werkzeuge.ffprobe,
     absIds: AbsIdQuelle? = null,
     private val scanGesperrt: String? = null,
+    zugang: Zugang? = null,
 ) {
     private val log = LoggerFactory.getLogger(NativeDienst::class.java)
 
@@ -65,7 +70,7 @@ class NativeDienst(
         eigeneRegeln = einst.konten == KontenArt.EIGEN,
     )
 
-    val bibliothek: NativeBibliothek = NativeBibliothek(db, wurzeln, cover, scanner, istAdmin)
+    val bibliothek: NativeBibliothek = NativeBibliothek(db, wurzeln, cover, scanner, zugang ?: AdminZugang(istAdmin))
 
     /** Im Probebetrieb kein Fortschritt (Etappe 2 ersetzt das). */
     val fortschritte: KeineFortschritte = KeineFortschritte(istAdmin)
@@ -77,6 +82,8 @@ class NativeDienst(
     /** Startet Watcher und Zeitplan (der Zeitplan scannt kurz nach dem Start einmal ganz). */
     @Synchronized
     fun starten() {
+        // Reste eines abgebrochenen Löschens; im Hybrid (Medien nur lesbar) gibt es keine, Fehler nur als WARN.
+        papierkorbAufraeumen(wurzeln)
         if (scanGesperrt != null) {
             log.error("Eigene Bibliothek ohne Scan (kein Watcher, kein Zeitplan): {}", scanGesperrt)
             return
