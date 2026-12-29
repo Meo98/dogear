@@ -20,9 +20,12 @@ server behind it.
 > takes over an existing `dogear.db` in `STATE_DIR` as `liber.db` on its first start and
 > still reads `DOGEAR_PORT` if `LIBER_PORT` is not set.
 
-> **Status: Part 7: management (built; version 0.8.0).** Liber can now manage the
-> library itself: scan, edit details and covers, remove entries, reconcile. See
-> [Management](#management). Part 6 brought the web interface (the acceptance test in
+> **Status: Stage 1 of replacing Audiobookshelf: own library (built; version 0.9.0).**
+> Liber now scans the media folders itself and by default serves the library from its own
+> index; sign-in and reading progress still go through Audiobookshelf. See
+> [Own library (preview)](#own-library-preview). Part 7 brought
+> [management](#management) (scan, edit details and covers, remove entries, reconcile;
+> only with `LIBER_BACKEND=abs`), part 6 the web interface (the acceptance test in
 > the browser over HTTPS is still pending). The server also serves a web interface: open the
 > server address in a browser and sign in with your Audiobookshelf account. It has
 > home with suggestions, library, search and requests, history, genres, the detail
@@ -40,6 +43,9 @@ server behind it.
 > [part 5b](docs/superpowers/plans/2026-12-27-dogear-teil5b-startseite.md),
 > [part 6](docs/superpowers/plans/2026-12-28-liber-teil6-web.md),
 > [part 7](docs/superpowers/plans/2026-12-28-liber-teil7-verwaltung.md).
+> Stage 1: [spec](docs/superpowers/specs/2026-12-28-liber-ohne-abs-design.md),
+> [plan](docs/superpowers/plans/2026-12-28-liber-etappe1-bibliothek.md),
+> [acceptance notes](docs/superpowers/notizen/2026-12-28-etappe1-schatten.md).
 
 ## How it works
 
@@ -56,9 +62,10 @@ server behind it.
   Audiobookshelf  (library, accounts, reading progress)
 ```
 
-- **Audiobookshelf stays the source of truth.** You sign in with your
-  Audiobookshelf account; library and reading progress live there and stay in sync
-  with every other Audiobookshelf client.
+- **Audiobookshelf keeps accounts and reading progress.** You sign in with your
+  Audiobookshelf account; reading progress lives there and stays in sync with every
+  other Audiobookshelf client. The library comes from Liber's own scan (default) or,
+  with `LIBER_BACKEND=abs`, from Audiobookshelf, see [Own library](#own-library-preview).
 - **Comics open instantly.** The server opens CBR/CBZ archives itself and sends
   one downscaled page at a time, so a 500 MB comic does not have to be downloaded
   before the first page appears.
@@ -80,6 +87,7 @@ server behind it.
   `unrar` for CBR comics (CBZ works without it)
 - Android 9 or newer for the app, or a current browser for the web interface
 - For reading EPUB in the browser: the `readium` CLI (the Nix package brings it)
+- For audiobooks in the own library: `ffmpeg` with `ffprobe` (the Nix package brings it)
 - A way to reach the server from your phone, ideally over HTTPS (the app does not
   allow plain HTTP). A VPN such as Tailscale with `tailscale serve` works well. The
   web interface needs HTTPS or `localhost`, because its session cookie is `Secure`.
@@ -110,7 +118,7 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `LIBER_ORIGIN` | empty | Extra allowed `Origin` values for the web interface (comma-separated, e.g. `https://<server>:8924`), only needed if a proxy rewrites the `Host` header |
 | `LIBER_BACKEND` | `nativ` | Where library and progress come from: `nativ` = Liber's own library (scanned from `BUECHER_DIR`/`HOERBUECHER_DIR`; needs `liber.db`; hybrid until Audiobookshelf is retired: login and reading progress stay in Audiobookshelf, Audiobookshelf admins read from the own library, all other accounts are served from Audiobookshelf per request; no management), `abs` = everything via Audiobookshelf as up to 0.8.0. Empty values mean `nativ`; an unknown value (typo) stops the start with an error. Set `abs` explicitly to keep the old behaviour |
 | `LIBER_SCHATTEN` | unset | `1` = with `LIBER_BACKEND=abs`, the own library still scans in the background (fills `liber.db`) without serving requests |
-| `ABS_ADMIN_TOKEN_FILE` | unset | File with an Audiobookshelf admin token (at most 4 KB, `chmod 600`; never in the repo). Used read-only: the scanner of the own library adopts the Audiobookshelf item ID when exactly one item has the same absolute path, so reading progress in Audiobookshelf keeps working. Without it the own library does **not scan** (`nativ` and `LIBER_SCHATTEN=1`): "Erstscan braucht ABS_ADMIN_TOKEN_FILE"; reading what is already in `liber.db` keeps working |
+| `ABS_ADMIN_TOKEN_FILE` | unset | File with the API key of an Audiobookshelf account of type *User* (read access is enough; Download, Update, Delete and Upload off; at most 4 KB; readable only by the service user, e.g. `chmod 600`; never in the repo). Used read-only: the scanner of the own library adopts the Audiobookshelf item ID when exactly one item has the same absolute path, so reading progress in Audiobookshelf keeps working. Without it the own library does **not scan** (`nativ` and `LIBER_SCHATTEN=1`): "Erstscan braucht ABS_ADMIN_TOKEN_FILE"; reading what is already in `liber.db` keeps working |
 | `BUECHER_DIR` | `$MEDIEN_DIR/buecher` | E-book folder of the own library; must lie inside `MEDIEN_DIR` |
 | `HOERBUECHER_DIR` | `$MEDIEN_DIR/hoerbuecher` | Audiobook folder of the own library; must lie inside `MEDIEN_DIR` and not inside `BUECHER_DIR` |
 | `LIBER_SCAN_ZEIT` | `03:30` | Local time (`HH:mm`) of the nightly full scan of the own library; invalid values fall back to `03:30` (logged) |
@@ -121,8 +129,9 @@ you set yourself win.
 
 ### On NixOS
 
-Add the flake as an input and a small module. No secrets are needed: every request
-brings the user's own Audiobookshelf token.
+Add the flake as an input and a small module. With `LIBER_BACKEND=abs` no secrets are
+needed: every request brings the user's own Audiobookshelf token. The own library
+(`nativ`, the default) needs one read-only key, see [Own library](#own-library-preview).
 
 ```nix
 # flake.nix
@@ -217,9 +226,58 @@ Security in short:
   `on…` attributes in EPUB files are removed on the server, and script files are
   never served.
 
+## Own library (preview)
+
+Stage 1 of running without Audiobookshelf: Liber scans the media folders itself.
+
+- A watcher picks up new and changed files, and a full scan runs every night
+  (`LIBER_SCAN_ZEIT`). Metadata comes from EPUB, PDF, comics (ComicInfo) and audio
+  tags, together with covers and a search index (whole words and word parts).
+- **Default `LIBER_BACKEND=nativ` (hybrid):** sign-in and reading progress stay in
+  Audiobookshelf. Audiobookshelf admins read from the own library as soon as a complete
+  first scan has finished; until then, and for all other accounts, each request goes
+  through Audiobookshelf. There is no [management](#management) under `nativ`.
+- **Progress** goes to Audiobookshelf with the caller's own token, because the scanner
+  takes over the Audiobookshelf item ID of each book. A book Audiobookshelf does not
+  know keeps its progress locally in `liber.db` (`fortschritt_lokal`, per account). If
+  Audiobookshelf is down, nothing is written locally.
+- **`LIBER_BACKEND=abs`** is the explicit fallback: everything via Audiobookshelf as up
+  to 0.8.0, management included. With `LIBER_SCHATTEN=1` the own library scans along
+  without serving anything; the comparison report is at `/api/verwaltung/schatten`
+  (admins only).
+- **The scan needs `ABS_ADMIN_TOKEN_FILE`**, under `nativ` and with `LIBER_SCHATTEN=1`.
+  A new installation without it does not scan at all. The file holds the API key of an
+  Audiobookshelf account of type *User*; read access to the book libraries is enough.
+  Switch off Download, Update, Delete and Upload for that account, and make the file
+  readable only by the service user. Liber only reads with it, to match each scanned
+  book to the Audiobookshelf item with the same path.
+- New variables: `BUECHER_DIR`, `HOERBUECHER_DIR`, `LIBER_SCAN_ZEIT`,
+  `LIBER_ABS_WARTEN_H` (see the table above), and `FFPROBE`, `FFMPEG` (program paths;
+  the Nix package sets them). Without Nix, install `ffmpeg`.
+- Liber never changes the media files. Covers and the index live in `STATE_DIR`
+  (`liber.db`, original covers) and `CACHE_DIR` (cover previews).
+
+On NixOS, add this to the module above:
+
+```nix
+systemd.services.liber = {
+  environment = {
+    LIBER_BACKEND = "nativ";
+    STATE_DIR = "/var/lib/liber";
+    ABS_ADMIN_TOKEN_FILE = "/run/credentials/liber.service/abs-token";
+  };
+  serviceConfig = {
+    StateDirectory = "liber";
+    StateDirectoryMode = "0700";
+    LoadCredential = [ "abs-token:/path/to/abs-api-key" ]; # file outside the Nix store
+  };
+};
+```
+
 ## Management
 
-Liber can manage the library without leaving the app or the browser:
+Liber can manage the library without leaving the app or the browser (only with
+`LIBER_BACKEND=abs`):
 
 - start a library scan and see an overview of the library
 - edit details (title, authors, series, description, genres, tags)
@@ -305,9 +363,13 @@ liber.server=https://your-server.example:8924
 ## Tests
 
 ```bash
-./gradlew :shared:test :server:test :app:testDebugUnitTest
+nix shell nixpkgs#ffmpeg-headless -c env LIBER_TESTS_STRENG=1 \
+  ./gradlew :shared:test :server:test :app:testDebugUnitTest
 cd web && npm test && npm run check     # inside nix develop
 ```
+
+The audiobook tests need `ffprobe` and `ffmpeg`. Without them they are skipped; with
+`LIBER_TESTS_STRENG=1` (Nix check, CI) a missing program makes them fail instead.
 
 ## Privacy
 

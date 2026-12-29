@@ -18,7 +18,7 @@
 }:
 stdenv.mkDerivation (finalAttrs: {
   pname = "liber-server-jvm";
-  version = "0.8.0";
+  version = "0.9.0";
 
   # Nur was Gradle für :server braucht; Doku, App und Notizen bleiben draussen.
   src = lib.fileset.toSource {
