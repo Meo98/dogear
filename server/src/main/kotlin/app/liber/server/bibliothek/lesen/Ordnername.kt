@@ -47,8 +47,8 @@ fun ausOrdnername(relPfad: String, istDatei: Boolean): Metadaten {
     }
     return Metadaten(
         titel = titel.trim().takeIf { it.isNotEmpty() },
-        autoren = namenTeilen(autorOrdner),
-        sprecher = namenTeilen(sprecher),
+        autoren = namenZerlegen(autorOrdner),
+        sprecher = namenZerlegen(sprecher),
         reihen = reihen,
         asin = asin,
         jahr = jahr,
@@ -107,21 +107,3 @@ private fun jahrHeraus(ordner: String): Pair<String, String?> {
 /** `01` → `1`, `2,50` → `2.5` (wie ABS `Number(…).toString()`). */
 private fun folgeNormal(roh: String): String =
     runCatching { BigDecimal(roh.replace(',', '.')).stripTrailingZeros().toPlainString() }.getOrDefault(roh)
-
-/**
- * Namen aus einem Ordner- oder Textteil: getrennt an ` & ` und `; `. Ein Name «Nachname, Vorname»
- * (genau ein Komma, je Teil ein Wort) wird zu «Vorname Nachname».
- */
-internal fun namenTeilen(roh: String?): List<String> {
-    if (roh.isNullOrBlank()) return emptyList()
-    return roh.split(" & ", "; ").map { it.trim() }.filter { it.isNotEmpty() }.map { name ->
-        val teile = name.split(',')
-        if (teile.size == 2) {
-            val nach = teile[0].trim()
-            val vor = teile[1].trim()
-            if (nach.isNotEmpty() && vor.isNotEmpty() && ' ' !in nach && ' ' !in vor) "$vor $nach" else name
-        } else {
-            name
-        }
-    }.distinct()
-}

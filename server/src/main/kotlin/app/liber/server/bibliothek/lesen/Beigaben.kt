@@ -173,7 +173,7 @@ internal fun beigabenLesen(dateien: List<GefundeneDatei>): List<Metadaten> {
     val desc = erste { it == "desc.txt" }?.let { textLesen(it, MAX_DESC_BYTES) }?.trim()?.takeIf { it.isNotEmpty() }
     val reader = erste { it == "reader.txt" }?.let { textLesen(it, MAX_READER_BYTES) }?.lineSequence()?.firstOrNull()?.trim()
     if (desc != null || !reader.isNullOrEmpty()) {
-        ergebnis += Metadaten(beschreibungHtml = desc, sprecher = namenTeilen(reader))
+        ergebnis += Metadaten(beschreibungHtml = desc, sprecher = namenZerlegen(reader))
     }
     return ergebnis
 }

@@ -260,7 +260,8 @@ class HoerbuchaufbauTest {
     @Test
     fun sprecherNarratorVorComposerUndAutorTrenner() {
         val meta = metaAusTags(mapOf("artist" to "A Eins/B Zwei & C Drei; A Eins", "composer" to "K", "comment" to "Kommentar"))
-        assertEquals(listOf("A Eins", "B Zwei", "C Drei"), meta.autoren)
+        // Wie ABS `parseNameString` (E26): mit `&` gilt nur `&` (und `,`), `/` und `;` trennen dann nicht.
+        assertEquals(listOf("A Eins/B Zwei", "C Drei; A Eins"), meta.autoren)
         assertEquals(listOf("K"), meta.sprecher)
         assertEquals("Kommentar", meta.beschreibungHtml)
     }

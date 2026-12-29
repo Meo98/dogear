@@ -96,8 +96,8 @@ class OrdnernameTest {
     @Test
     fun nachnameVorname() {
         assertEquals(listOf("Walter Moers"), ausOrdnername("Moers, Walter/Rumo", false).autoren)
-        // Mehr als ein Wort je Teil: kein «Nachname, Vorname», bleibt wie es ist.
-        assertEquals(listOf("Moers, Walter Hans"), ausOrdnername("Moers, Walter Hans/Rumo", false).autoren)
+        // Wie ABS `parseNameString` (E26): erstes Stück ohne Leerschlag ist ein Nachname, auch bei zwei Vornamen.
+        assertEquals(listOf("Walter Hans Moers"), ausOrdnername("Moers, Walter Hans/Rumo", false).autoren)
     }
 
     @Test

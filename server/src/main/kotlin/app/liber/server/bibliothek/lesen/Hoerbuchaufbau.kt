@@ -106,8 +106,8 @@ internal fun metaAusTags(tags: Map<String, String>): Metadaten {
     return Metadaten(
         titel = tag(tags, "album", "talb", "tal") ?: tag(tags, "title", "tit2", "tt2"),
         untertitel = tag(tags, "subtitle", "tit3", "tt3"),
-        autoren = namen(tag(tags, "artist", "tpe1", "tp1") ?: tag(tags, "albumartist", "album_artist", "album artist", "tpe2")),
-        sprecher = namen(tag(tags, *NARRATOR_TAGS) ?: tag(tags, *COMPOSER_TAGS)),
+        autoren = namenZerlegen(tag(tags, "artist", "tpe1", "tp1") ?: tag(tags, "albumartist", "album_artist", "album artist", "tpe2")),
+        sprecher = namenZerlegen(tag(tags, *NARRATOR_TAGS) ?: tag(tags, *COMPOSER_TAGS)),
         reihen = reihen,
         beschreibungHtml = tag(tags, "description", "desc") ?: tag(tags, "comment", "comm", "com"),
         isbn = tag(tags, "isbn"),
@@ -147,16 +147,11 @@ private val COMPOSER_TAGS = arrayOf("composer", "tcom", "tcm")
  * beim Scan und mit `", "` verbunden wie im Schattenbericht. Für den Schattenbericht.
  */
 internal fun sprecherAusNarratorErklaert(tags: Map<String, String>, abs: String?, nativ: String?): Boolean {
-    val eigen = namen(tag(tags, *NARRATOR_TAGS)).takeIf { it.isNotEmpty() } ?: return false
-    val composer = namen(tag(tags, *COMPOSER_TAGS))
+    val eigen = namenZerlegen(tag(tags, *NARRATOR_TAGS)).takeIf { it.isNotEmpty() } ?: return false
+    val composer = namenZerlegen(tag(tags, *COMPOSER_TAGS))
     if (eigen == composer) return false
     return nativ == eigen.joinToString(", ") && abs == composer.joinToString(", ").ifEmpty { null }
 }
-
-/** Getrennt an `;`, `/` und ` & `; getrimmt, leere und doppelte weg. */
-private fun namen(wert: String?): List<String> =
-    wert?.split(';', '/')?.flatMap { it.split(" & ") }
-        ?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
 
 /** Wie ABS `parseGenresString`: am ersten vorkommenden Trenner `/` bzw. `;`. */
 private fun genres(wert: String?): List<String> {
