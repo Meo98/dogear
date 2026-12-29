@@ -21,6 +21,7 @@ import app.liber.server.konten.Anmeldebremse
 import app.liber.server.konten.EigeneKonten
 import app.liber.server.konten.clientIp
 import app.liber.server.konten.geraetName
+import app.liber.server.konten.kontoRouten
 import app.liber.server.konten.sha256Hex
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.anfrage.FALSCHE_VERSION_MELDUNG
@@ -181,6 +182,8 @@ fun Application.liber(
     abs: AbsClient? = null,
     /** Schattenbericht (`/api/verwaltung/schatten`); null = Schattenbetrieb aus (503). */
     schatten: SchattenVergleich? = null,
+    /** Eigene Konten (`nativ`+`eigen`) für `/api/konto/…`; null = `/api/konto/…` antwortet 503. */
+    eigeneKonten: EigeneKonten? = null,
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val bib = backend.bibliothek
@@ -523,7 +526,7 @@ fun Application.liber(
                     val segmente = pubSegmente(call.request.path(), id)
                     val proxy = pubProxy ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(EPUB_WEG))
                     // Nur EPUB; PDF und Comics haben im Web eigene Wege.
-                    val pfad = proxy.pubPfad(a.token, id, einst.medienDir) { bib.dateipfad(a, id) }
+                    val pfad = proxy.pubPfad(a.schluessel, id, einst.medienDir) { bib.dateipfad(a, id) }
                         ?: return@get call.respond(HttpStatusCode.NotFound, Fehler("Nicht gefunden"))
                     proxy.ausliefern(call, pfad, segmente)
                 }
@@ -568,6 +571,7 @@ fun Application.liber(
                     call.respond(HttpStatusCode.NoContent)
                 }
             }
+            kontoRouten(eigeneKonten)
             if (abs != null && verwaltung != null && rechte != null) {
                 verwaltungRouten(bib, backend.konten, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads, schatten)
             } else {

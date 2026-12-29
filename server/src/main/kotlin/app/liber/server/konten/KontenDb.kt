@@ -223,6 +223,35 @@ class KontenDb(
         }
     }
 
+    /**
+     * Passwort ändern: nur wenn das Konto noch aktiv ist, noch [alterHash] hat (geprüft wurde ausserhalb der Sperre)
+     * und der Token [behalten] noch dazugehört. Dann [neuerHash] setzen und alle anderen Tokens des Kontos entfernen,
+     * in einer Transaktion. Liefert die Hashes der entfernten Tokens; null = inzwischen gesperrt, gelöscht, abgemeldet
+     * oder anderes Passwort, dann bleibt alles, wie es ist.
+     */
+    fun passwortWechseln(id: String, alterHash: String, neuerHash: String, behalten: String): Set<String>? = synchronized(db) {
+        transaktion {
+            val passt = verbindung.prepareStatement(
+                "SELECT 1 FROM benutzer b JOIN token t ON t.benutzer = b.id WHERE b.id = ? AND b.pw_hash = ? AND b.aktiv = 1 AND t.hash = ?",
+            ).use { ps ->
+                ps.setString(1, id)
+                ps.setString(2, alterHash)
+                ps.setString(3, behalten)
+                ps.executeQuery().use { it.next() }
+            }
+            if (!passt) return@transaktion null
+            ausfuehren("UPDATE benutzer SET pw_hash = ? WHERE id = ? AND pw_hash = ?", neuerHash, id, alterHash)
+            val weg = tokenHashes(id) - behalten
+            verbindung.prepareStatement("DELETE FROM token WHERE hash = ?").use { ps ->
+                for (h in weg) {
+                    ps.setString(1, h)
+                    ps.executeUpdate()
+                }
+            }
+            weg
+        }
+    }
+
     /** Das Konto zum Token-Hash, auch ein inaktives (die Prüfung macht der Aufrufer); null = unbekannt. */
     fun tokenKonto(hash: String): Konto? = synchronized(db) {
         verbindung.prepareStatement(

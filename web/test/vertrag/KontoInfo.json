@@ -1,0 +1,11 @@
+{
+    "id": "konto-vertrag-1",
+    "name": "leser1",
+    "admin": false,
+    "aendern": true,
+    "loeschen": false,
+    "hochladen": true,
+    "aktiv": true,
+    "erstellt": 1766000700000,
+    "zuletztGesehen": 1766000800000
+}

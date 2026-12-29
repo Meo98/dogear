@@ -1,0 +1,8 @@
+{
+    "name": "leser2",
+    "passwort": "geheim-leser2",
+    "admin": false,
+    "aendern": false,
+    "loeschen": false,
+    "hochladen": true
+}

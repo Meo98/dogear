@@ -2,11 +2,15 @@ package app.liber.server.konten
 
 import app.liber.server.backend.AnmeldungAbgelehnt
 import app.liber.server.backend.Herkunft
+import app.liber.server.backend.KeinZugriff
 import app.liber.server.backend.Konten
 import app.liber.server.backend.NichtAngemeldet
+import app.liber.server.backend.NichtGefunden
+import app.liber.server.backend.UngueltigeEingabe
 import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.Ich
 import app.liber.shared.AnmeldeAntwort
+import app.liber.shared.Geraet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -24,6 +28,13 @@ private val log = LoggerFactory.getLogger("app.liber.server.konten.EigeneKonten"
 
 /** Präfix, das ein Bearer nie tragen darf: so heissen Verweise einer Web-Sitzung (Entscheid 3). */
 const val TOKEN_VERWEIS = "verweis:"
+
+internal const val ALTES_PASSWORT_FALSCH = "Altes Passwort falsch"
+
+/** Länge der Geräte-ID: so viele Hex-Zeichen vom Anfang des Token-Hashes. */
+private const val GERAET_ID_LAENGE = 16
+
+private val GERAET_ID_FORM = Regex("^[0-9a-f]{$GERAET_ID_LAENGE}$")
 
 /** Höchstlänge eines Namens bei der Anmeldung (wie [nameFehler]); länger wird ohne Hashen abgelehnt. */
 private const val MAX_NAME = 64
@@ -176,6 +187,69 @@ class EigeneKonten(
             db.tokenKonto(hash)?.let { db.tokenLoeschen(it.id, hash) }
         }
         widerrufen(setOf(hash))
+    }
+
+    /** Die angemeldeten Geräte (Tokens) des Kontos von [a], neueste zuerst; das von [a] ist markiert. */
+    suspend fun geraete(a: Aufrufer): List<Geraet> {
+        val konto = konto(a)
+        val eigener = if (a.intern) null else a.tokenHash()
+        return withContext(Dispatchers.IO) { db.tokens(konto.id) }.map { t ->
+            Geraet(t.hash.take(GERAET_ID_LAENGE), t.geraet, t.erstellt, t.zuletztGenutzt, t.hash == eigener)
+        }
+    }
+
+    /**
+     * Meldet das Gerät [id] (die ersten 16 Hex-Zeichen seines Token-Hashes) des eigenen Kontos ab; es wirkt sofort
+     * (Cache, Hörer). Ein fremdes oder unbekanntes Gerät wirft [NichtGefunden].
+     */
+    suspend fun geraetAbmelden(a: Aufrufer, id: String) {
+        val konto = konto(a)
+        if (!GERAET_ID_FORM.matches(id)) throw NichtGefunden()
+        val weg = withContext(Dispatchers.IO) {
+            db.tokens(konto.id).map { it.hash }.filter { it.startsWith(id) }.filterTo(HashSet()) { db.tokenLoeschen(konto.id, it) }
+        }
+        if (weg.isEmpty()) throw NichtGefunden()
+        widerrufen(weg)
+    }
+
+    /** Meldet alle Geräte des Kontos von [a] ab, auch das eigene. */
+    suspend fun ueberallAbmelden(a: Aufrufer) {
+        val konto = konto(a)
+        widerrufen(withContext(Dispatchers.IO) { db.tokensLoeschen(konto.id) })
+    }
+
+    /**
+     * Ändert das Passwort des Kontos von [a]. [alt] geht durch dieselbe [Anmeldebremse] (je Name und IP aus
+     * [herkunft]) und dieselbe Rechenbegrenzung wie die Anmeldung, damit ein gestohlener Token das alte Passwort
+     * nicht beliebig oft raten kann. Fehler: [KeinZugriff] mit [ALTES_PASSWORT_FALSCH], [UngueltigeEingabe] mit der
+     * Regel aus [Passwoerter.passwortFehler], [ZuVieleVersuche][app.liber.server.backend.ZuVieleVersuche].
+     * Danach sind alle anderen Tokens des Kontos widerrufen; der von [a] bleibt gültig.
+     */
+    suspend fun passwortAendern(a: Aufrufer, alt: String, neu: String, herkunft: Herkunft = Herkunft.UNBEKANNT) {
+        val konto = konto(a)
+        if (a.intern) throw KeinZugriff(ALTES_PASSWORT_FALSCH)
+        // Unbrauchbare Eingaben kosten weder Hash noch Bremsplatz.
+        Passwoerter.passwortFehler(neu)?.let { throw UngueltigeEingabe(it) }
+        if (alt.isEmpty() || alt.length > Passwoerter.MAX_PASSWORT) throw KeinZugriff(ALTES_PASSWORT_FALSCH)
+        val eigener = a.tokenHash()
+        val versuch = bremse.versuchen(konto.name, herkunft.ip)
+        var gelungen = false
+        try {
+            val alterHash = withContext(Dispatchers.IO) { db.nachName(konto.name) }
+                ?.takeIf { it.first.id == konto.id }?.second ?: throw NichtAngemeldet()
+            if (!passwortRechnen { passwoerter.pruefen(alt, alterHash) }) throw KeinZugriff(ALTES_PASSWORT_FALSCH)
+            val neuerHash = passwortRechnen { passwoerter.hashen(neu) }
+            // Erneut unter der Sperre prüfen: kam während der Rechnung ein anderes Passwort, eine Sperre oder ein
+            // Widerruf dieses Tokens, gilt die Änderung nicht.
+            val weg = withContext(Dispatchers.IO) {
+                db.passwortWechseln(konto.id, alterHash, neuerHash, eigener)
+                    ?: if (db.tokenKonto(eigener)?.aktiv == true) throw KeinZugriff(ALTES_PASSWORT_FALSCH) else throw NichtAngemeldet()
+            }
+            gelungen = true
+            widerrufen(weg)
+        } finally {
+            if (gelungen) versuch.erfolg() else versuch.fehlschlag()
+        }
     }
 
     /** Entfernt [hashes] sofort aus dem Cache und meldet sie den Hörern (die Tokens selbst löscht der Aufrufer). */

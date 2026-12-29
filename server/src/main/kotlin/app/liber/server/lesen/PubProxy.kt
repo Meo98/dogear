@@ -53,6 +53,7 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** Meldung, wenn `readium` fehlt (503) oder nicht antwortet (502). */
 const val EPUB_WEG = "EPUB im Web gerade nicht verfügbar"
@@ -100,20 +101,25 @@ class PubProxy(
 ) {
     constructor(readium: ReadiumDienst) : this({ readium.basis() }, readiumFassung = readium.fassung())
 
-    /** (Token, Buch-ID) → (Publikation oder null = kein EPUB, gültig bis). */
+    /** (Schlüssel des Aufrufers, Buch-ID) → (Publikation oder null = kein EPUB, gültig bis). */
     private val zuordnung = ConcurrentHashMap<Pair<String, String>, Pair<Publikation?, Long>>()
+
+    /** Wächst bei jedem [vergessen]; eine Zuordnung, die davor zu rechnen begann, wird nicht gemerkt. */
+    private val stand = AtomicLong()
 
     /** Eine EPUB-Datei für `readium serve`: [pfad] ist das Pfadsegment ([pubPfad]), [geaendert]/[groesse] der Buchdatei. */
     data class Publikation(val pfad: String, val geaendert: Long, val groesse: Long)
 
     /**
-     * Die Publikation des Buchs, 5 min je (Token, ID) gemerkt; null, wenn es kein EPUB ist.
-     * [datei] liefert den realen Pfad unter `medienDir` (siehe [app.liber.server.abs.buchPfad]).
+     * Die Publikation des Buchs, 5 min je (Schlüssel, ID) gemerkt; null, wenn es kein EPUB ist. [token] ist
+     * `Aufrufer.schluessel` (Bearer oder `v:<hash>` einer Web-Sitzung). [datei] liefert den realen Pfad unter
+     * `medienDir` (siehe [app.liber.server.abs.buchPfad]).
      */
     suspend fun pubPfad(token: String, id: String, medienDir: Path, datei: suspend () -> Path): Publikation? {
         val schluessel = token to id
         val jetzt = uhr()
         zuordnung[schluessel]?.let { (pfad, bis) -> if (bis > jetzt) return pfad }
+        val vorher = stand.get()
         val real = datei()
         val endung = real.fileName.toString().substringAfterLast('.', "")
         val pfad = if (BuchFormat.ausEndung(endung) == BuchFormat.EPUB) {
@@ -128,8 +134,22 @@ class PubProxy(
             if (zuordnung.size >= MAX_EINTRAEGE) zuordnung.clear()
         }
         zuordnung[schluessel] = pfad to (jetzt + DAUER_MS)
+        // Kam während der Rechnung ein Widerruf, könnte der Aufrufer schon ungültig sein: dann nicht merken.
+        if (stand.get() != vorher) zuordnung.remove(schluessel)
         return pfad
     }
+
+    /**
+     * Vergisst sofort alle Zuordnungen, deren Schlüssel [passt] (E24: ein widerrufener Token liest nicht aus dem
+     * Speicher weiter). Main hängt das an `EigeneKonten.beimWiderruf`.
+     */
+    fun vergessen(passt: (token: String) -> Boolean) {
+        stand.incrementAndGet()
+        zuordnung.keys.removeIf { passt(it.first) }
+    }
+
+    /** Nur für Tests: die Schlüssel, für die gerade Zuordnungen gemerkt sind. */
+    internal fun schluesselImSpeicher(): Set<String> = zuordnung.keys.mapTo(HashSet()) { it.first }
 
     /** Holt `<basis>/<pubPfad>/<segmente>` und antwortet geprüft (siehe Klassenbeschreibung). */
     suspend fun ausliefern(call: ApplicationCall, pub: Publikation, segmente: List<String>) {

@@ -461,17 +461,17 @@ private suspend fun ByteReadChannel.hoechstens(max: Long): ByteArray? {
 }
 
 /**
- * Liest den Body als JSON nach [serializer], höchstens [MAX_JSON_BYTES] (auch ohne `Content-Length`: der Rest
+ * Liest den Body als JSON nach [serializer], höchstens [max] Bytes (auch ohne `Content-Length`: der Rest
  * wird nicht gepuffert). Sonst antwortet die Funktion selbst und gibt null: 413 [ANFRAGE_ZU_GROSS],
  * 415 ohne JSON-Inhaltstyp (wie `receive`), 400 [UNGUELTIGE_ANFRAGE] bei kaputtem oder unvollständigem JSON.
  */
-private suspend fun <T> ApplicationCall.jsonLesen(serializer: KSerializer<T>): T? {
+internal suspend fun <T> ApplicationCall.jsonLesen(serializer: KSerializer<T>, max: Long = MAX_JSON_BYTES): T? {
     if (!request.contentType().match(ContentType.Application.Json)) {
         respond(HttpStatusCode.UnsupportedMediaType, Fehler(UNGUELTIGE_ANFRAGE))
         return null
     }
     val laenge = request.contentLength()
-    val bytes = if (laenge != null && laenge > MAX_JSON_BYTES) null else receiveChannel().hoechstens(MAX_JSON_BYTES)
+    val bytes = if (laenge != null && laenge > max) null else receiveChannel().hoechstens(max)
     if (bytes == null) {
         respond(HttpStatusCode.PayloadTooLarge, Fehler(ANFRAGE_ZU_GROSS))
         return null

@@ -17,12 +17,19 @@ import app.liber.shared.Fortschritt
 import app.liber.shared.FortschrittSetzen
 import app.liber.shared.Fund
 import app.liber.shared.GenreAuswahl
+import app.liber.shared.Geraet
 import app.liber.shared.GenreWahl
 import app.liber.shared.HoerbuchInhalt
+import app.liber.shared.IgnoriertInfo
 import app.liber.shared.Kapitel
+import app.liber.shared.KontoAendern
+import app.liber.shared.KontoAnlegen
+import app.liber.shared.KontoInfo
 import app.liber.shared.LiberJson
 import app.liber.shared.MetadatenAendern
 import app.liber.shared.MetadatenStand
+import app.liber.shared.PasswortAendern
+import app.liber.shared.PasswortSetzen
 import app.liber.shared.Spur
 import app.liber.shared.Suchergebnis
 import app.liber.shared.Treffer
@@ -230,6 +237,35 @@ class VertragTest {
         eintrag(
             "TrefferUebernehmen",
             TrefferUebernehmen(trefferId = "t1", felder = listOf(TrefferFeld.TITEL, TrefferFeld.COVER), stand = 1_766_000_600_000),
+        ),
+        eintrag("PasswortAendern", PasswortAendern(alt = "geheim-leser1", neu = "neu-geheim-leser1")),
+        eintrag(
+            "Geraet",
+            Geraet(id = "0123456789abcdef", name = "Testgeraet/1.0", erstellt = 1_766_000_700_000, zuletztGenutzt = null, diesesGeraet = true),
+        ),
+        eintrag(
+            "KontoInfo",
+            KontoInfo(
+                id = "konto-vertrag-1",
+                name = "leser1",
+                admin = false,
+                aendern = true,
+                loeschen = false,
+                hochladen = true,
+                aktiv = true,
+                erstellt = 1_766_000_700_000,
+                zuletztGesehen = 1_766_000_800_000,
+            ),
+        ),
+        eintrag(
+            "KontoAnlegen",
+            KontoAnlegen(name = "leser2", passwort = "geheim-leser2", admin = false, aendern = false, loeschen = false, hochladen = true),
+        ),
+        eintrag("KontoAendern", KontoAendern(admin = false, aendern = true, loeschen = true, hochladen = false, aktiv = false)),
+        eintrag("PasswortSetzen", PasswortSetzen(neu = "neu-geheim-leser2")),
+        eintrag(
+            "IgnoriertInfo",
+            IgnoriertInfo(id = 3, pfad = "Kafka/Die Verwandlung", art = "buch", titel = "Die Verwandlung", grund = "doppelt", seit = 1_766_000_900_000),
         ),
     )
 
