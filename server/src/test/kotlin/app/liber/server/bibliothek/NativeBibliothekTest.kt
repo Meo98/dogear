@@ -5,6 +5,7 @@ import app.liber.server.abs.AbsFehler
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.backend.Backend
 import app.liber.server.backend.BackendArt
+import app.liber.server.backend.Herkunft
 import app.liber.server.backend.Konten
 import app.liber.server.bibliothek.lesen.Extraktion
 import app.liber.server.bibliothek.scan.Scanner
@@ -90,7 +91,7 @@ class NativeBibliothekTest {
 
     /** `TEST-TOKEN` (Admin) und `LESER` (kein Admin) sind angemeldet; alles andere ist «Anmeldung abgelaufen». */
     private class FakeKonten : Konten {
-        override suspend fun anmelden(benutzer: String, passwort: String): AnmeldeAntwort = error("unerwartet")
+        override suspend fun anmelden(benutzer: String, passwort: String, herkunft: Herkunft): AnmeldeAntwort = error("unerwartet")
         override suspend fun ich(token: String): Ich = when (token) {
             "TEST-TOKEN" -> Ich("u1", "leser1")
             "LESER" -> Ich("u2", "leser")

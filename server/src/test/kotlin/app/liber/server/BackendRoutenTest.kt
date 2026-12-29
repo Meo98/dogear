@@ -5,6 +5,7 @@ import app.liber.server.backend.Backend
 import app.liber.server.backend.BackendArt
 import app.liber.server.backend.Bibliothek
 import app.liber.server.backend.Fortschritte
+import app.liber.server.backend.Herkunft
 import app.liber.server.backend.Konten
 import app.liber.server.backend.NichtGefunden
 import app.liber.server.backend.NichtVerfuegbar
@@ -54,7 +55,7 @@ class BackendRoutenTest {
     )
 
     private class FakeKonten(val anmelden: suspend (String, String) -> AnmeldeAntwort = { _, _ -> error("unerwartet") }) : Konten {
-        override suspend fun anmelden(benutzer: String, passwort: String) = anmelden.invoke(benutzer, passwort)
+        override suspend fun anmelden(benutzer: String, passwort: String, herkunft: Herkunft) = anmelden.invoke(benutzer, passwort)
         override suspend fun ich(token: String) = Ich("u1", "leser1")
     }
 

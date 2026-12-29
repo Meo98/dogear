@@ -70,13 +70,42 @@ fun Lesestand.gelesen(): Boolean = anteil > 0 || fertig
 /** Wer hinter einer Anfrage steht. */
 data class Ich(val id: String, val name: String)
 
-/** Der Aufrufer einer Anfrage; `ich()` wird höchstens einmal geladen und dann gemerkt. */
-class Aufrufer(val token: String, private val laden: suspend (String) -> Ich) {
+/**
+ * Der Aufrufer einer Anfrage; `ich()` wird höchstens einmal geladen und dann gemerkt.
+ *
+ * Öffentlich ist nur `Aufrufer(token, laden)` (Bearer oder ABS-Token). [intern] und [verweis] setzen allein die
+ * Fabriken [system] und [webVerweis], damit kein Token von aussen einen internen Aufrufer oder einen Verweis
+ * vortäuschen kann (Entscheid 3).
+ */
+class Aufrufer private constructor(
+    val token: String,
+    private val laden: suspend (String) -> Ich,
+    /** Libers eigener Hintergrund-Aufrufer (Abgleich), nie aus einer Anfrage. */
+    val intern: Boolean,
+    /** sha256-Hex des Tokens, auf den eine Web-Sitzung verweist; sonst null. */
+    val verweis: String?,
+) {
+    constructor(token: String, laden: suspend (String) -> Ich) : this(token, laden, false, null)
+
     private val sperre = Mutex()
     private var gemerkt: Ich? = null
 
+    /** Schlüssel für Caches und PubProxy: `v:<hash>` bei einem Verweis, sonst der Token. */
+    val schluessel: String get() = verweis?.let { "v:$it" } ?: token
+
     suspend fun ich(): Ich = gemerkt ?: sperre.withLock {
-        gemerkt ?: laden(token).also { gemerkt = it }
+        gemerkt ?: laden(verweis ?: token).also { gemerkt = it }
+    }
+
+    companion object {
+        private val SYSTEM = Ich("system", "system")
+
+        /** Hintergrund-Aufrufer ohne Token (Abgleich), mit Admin-Rechten unter eigenen Konten. */
+        fun system(): Aufrufer = Aufrufer("", { SYSTEM }, intern = true, verweis = null)
+
+        /** Aufrufer einer Web-Sitzung, die auf den Token mit sha256-Hex [hash] verweist; [laden] bekommt den Hash. */
+        fun webVerweis(hash: String, laden: suspend (String) -> Ich): Aufrufer =
+            Aufrufer("", laden, intern = false, verweis = hash)
     }
 }
 

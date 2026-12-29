@@ -45,12 +45,34 @@ class ZuVieleVersuche(val bisMs: Long) : Exception(ZU_VIELE_VERSUCHE)
 /** Buch, Datei oder Spur gibt es nicht (404). */
 class NichtGefunden(meldung: String = "Nicht gefunden") : Exception(meldung)
 
+/** Token unbekannt, widerrufen, im falschen Format oder Konto gesperrt (401 «Anmeldung abgelaufen»). */
+class NichtAngemeldet : Exception("Anmeldung abgelaufen")
+
+/**
+ * Woher eine Anmeldung kommt: [ip] für die Anmeldebremse (siehe `clientIp()`), [geraet] als Name des Tokens
+ * (User-Agent, Entscheid 4). Unter ABS ohne Wirkung.
+ */
+data class Herkunft(val ip: String, val geraet: String) {
+    companion object {
+        val UNBEKANNT = Herkunft("", "Unbekanntes Gerät")
+    }
+}
+
 /** Anmeldung und Benutzer zum Token. */
 interface Konten {
     /** Wirft [AnmeldungAbgelehnt] bei falschen Zugangsdaten. */
-    suspend fun anmelden(benutzer: String, passwort: String): AnmeldeAntwort
+    suspend fun anmelden(benutzer: String, passwort: String, herkunft: Herkunft = Herkunft.UNBEKANNT): AnmeldeAntwort
 
     suspend fun ich(token: String): Ich
+
+    /** true, wenn Liber die Tokens selbst ausgibt und widerruft (eigene Konten), false unter ABS. */
+    val eigeneTokens: Boolean get() = false
+
+    /** Widerruft den Token des Aufrufers; unter ABS ohne Wirkung. */
+    suspend fun abmelden(a: Aufrufer) {}
+
+    /** Benutzer zum Token-Hash einer Web-Sitzung (Entscheid 3); ohne eigene Tokens nie angemeldet. */
+    suspend fun ichAusVerweis(hash: String): Ich = throw NichtAngemeldet()
 }
 
 /** Bücher, Dateien und Streams; jede Methode nur im Namen des [Aufrufer]s. */

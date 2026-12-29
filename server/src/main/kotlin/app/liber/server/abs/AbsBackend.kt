@@ -6,6 +6,7 @@ import app.liber.server.anfrage.normalisiert
 import app.liber.server.backend.AnmeldungAbgelehnt
 import app.liber.server.backend.Bibliothek
 import app.liber.server.backend.Fortschritte
+import app.liber.server.backend.Herkunft
 import app.liber.server.backend.Konten
 import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.Buch
@@ -64,7 +65,8 @@ internal suspend fun buchPfad(abs: AbsClient, einst: Einstellungen, token: Strin
 class AbsKonten(private val abs: AbsClient) : Konten {
     private val cache = IchCache(abs)
 
-    override suspend fun anmelden(benutzer: String, passwort: String): AnmeldeAntwort =
+    /** [herkunft] zählt nicht: ABS bremst und benennt Geräte selbst. */
+    override suspend fun anmelden(benutzer: String, passwort: String, herkunft: Herkunft): AnmeldeAntwort =
         try {
             abs.anmelden(benutzer, passwort)
         } catch (e: AbsFehler) {
