@@ -164,7 +164,8 @@ class BremseRoutenTest {
             setBody("""{"benutzer":"leser1","passwort":"$passwort"}""")
         }
         assertEquals(HttpStatusCode.OK, web("geheim-leser1").status)
-        assertEquals("Testbrowser/1.0", db.tokens(leser1.id).single().geraet)
+        // Task 6: Web-Tokens heissen «Web – <User-Agent>».
+        assertEquals("Web – Testbrowser/1.0", db.tokens(leser1.id).single().geraet)
         repeat(5) { assertEquals(HttpStatusCode.Unauthorized, web("falsch").status) }
         val r = web("geheim-leser1")
         assertEquals(HttpStatusCode.TooManyRequests, r.status)

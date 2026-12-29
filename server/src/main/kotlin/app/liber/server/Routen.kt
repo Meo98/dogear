@@ -18,6 +18,7 @@ import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.Buch
 import app.liber.server.bibliothek.zuKurz
 import app.liber.server.konten.Anmeldebremse
+import app.liber.server.konten.EigeneKonten
 import app.liber.server.konten.clientIp
 import app.liber.server.konten.geraetName
 import app.liber.server.konten.sha256Hex
@@ -51,6 +52,7 @@ import app.liber.server.web.WebSitzungen
 import app.liber.server.web.bearerToken
 import app.liber.server.web.sicherheitsHeader
 import app.liber.server.web.webAuslieferung
+import app.liber.server.web.sitzungsAufrufer
 import app.liber.server.web.webRouten
 import app.liber.server.web.webToken
 import app.liber.shared.GenreAuswahl
@@ -186,6 +188,14 @@ fun Application.liber(
     /** Metadaten-Treffer der Verwaltung (Ruling 7): einmal je Server, nur im Speicher. */
     val trefferRegister = TrefferRegister()
     webSitzungen?.let { attributes.put(WEB_SITZUNGEN, it) }
+    // Eigene Konten (Ruling P7): Tokens, die mit einer Web-Sitzung enden, gehen durch den Widerruf (Konto-Cache,
+    // PubProxy); ein Widerruf von anderswo (Gerät abmelden, Sperren) vergisst die gemerkte Sitzung sofort.
+    (backend.konten as? EigeneKonten)?.let { konten ->
+        webSitzungen?.let { s ->
+            s.beimTokenEnde(konten::widerrufen)
+            konten.beimWiderruf(s::tokenWiderrufen)
+        }
+    }
     sicherheitsHeader()
     install(ContentNegotiation) { json(LiberJson) }
     install(StatusPages) {
@@ -267,6 +277,11 @@ fun Application.liber(
                 val a = call.receive<AnmeldeAnfrage>()
                 // Falsche Zugangsdaten: AnmeldungAbgelehnt, 401 über StatusPages; Bremse: ZuVieleVersuche, 429.
                 call.respond(backend.konten.anmelden(a.benutzer, a.passwort, call.herkunft()))
+            }
+            post("/abmelden") {
+                // Bearer oder Web-Sitzung; unter ABS ohne Wirkung. Ohne Anmeldung ebenfalls 204.
+                call.aufrufer(backend.konten)?.let { backend.konten.abmelden(it) }
+                call.respond(HttpStatusCode.NoContent)
             }
             get("/bibliothek") {
                 val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
@@ -607,12 +622,13 @@ private suspend fun ausAnfrage(a: Aufrufer, anfragenDb: AnfrageDb?, id: String):
 
 private fun artAus(text: String?): Art? = Art.entries.firstOrNull { it.name.equals(text, ignoreCase = true) }
 
-/** ABS-Token: zuerst `Authorization: Bearer` (App), sonst die Web-Sitzung im Cookie. */
+/** ABS-Token: zuerst `Authorization: Bearer` (App), sonst die Web-Sitzung im Cookie (nie bei Token-Verweis). */
 internal suspend fun ApplicationCall.token(): String? =
     request.bearerToken() ?: webToken()
 
 /**
  * Aufrufer zum Token der Anfrage; `ich()` lädt [konten] erst bei Bedarf. null = nicht angemeldet.
+ * Ein Bearer geht vor; sonst gilt die Web-Sitzung im Cookie ([sitzungsAufrufer]: Verweis oder ABS-Token).
  *
  * Mit [ANMELDEBREMSE] (nur `nativ`+`eigen`) wird ein Bearer zuerst nachgeschlagen; erst wenn er unbekannt ist und
  * die IP schon zu viele fremde Tokens geschickt hat, heisst es [ZuVieleVersuche] statt [NichtAngemeldet]. Ein
@@ -621,7 +637,8 @@ internal suspend fun ApplicationCall.token(): String? =
 internal suspend fun ApplicationCall.aufrufer(konten: Konten): Aufrufer? {
     val bremse = application.attributes.getOrNull(ANMELDEBREMSE)
     val bearer = request.bearerToken()
-    if (bremse == null || bearer == null) return token()?.let { Aufrufer(it, konten::ich) }
+    if (bearer == null) return sitzungsAufrufer(konten)
+    if (bremse == null) return Aufrufer(bearer, konten::ich)
     val ip = clientIp()
     return Aufrufer(bearer) { t ->
         try {

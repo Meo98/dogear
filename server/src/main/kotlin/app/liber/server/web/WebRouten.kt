@@ -2,8 +2,11 @@ package app.liber.server.web
 
 import app.liber.server.backend.AnmeldungAbgelehnt
 import app.liber.server.backend.Konten
+import app.liber.server.backend.NichtAngemeldet
+import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.herkunft
 import app.liber.server.konten.TOKEN_VERWEIS
+import app.liber.server.konten.sha256Hex
 import app.liber.shared.AnmeldeAnfrage
 import app.liber.shared.Fehler
 import app.liber.shared.WebIch
@@ -51,11 +54,29 @@ internal fun ApplicationRequest.bearerToken(): String? =
 /** Rohe Sitzungs-ID aus dem Cookie (ungeprüft). */
 internal fun ApplicationRequest.sitzungsId(): String? = cookies.rawCookies[SITZUNG_COOKIE]
 
-/** Das ABS-Token der Web-Sitzung im Cookie; null ohne Cookie, ohne Sitzungen oder bei ungültiger Sitzung. */
-internal suspend fun ApplicationCall.webToken(): String? {
+/** Die Web-Sitzung im Cookie; null ohne Cookie, ohne Sitzungen oder bei ungültiger Sitzung. */
+internal suspend fun ApplicationCall.webSitzung(): WebSitzung? {
     val id = request.sitzungsId() ?: return null
     val sitzungen = application.attributes.getOrNull(WEB_SITZUNGEN) ?: return null
-    return withContext(Dispatchers.IO) { sitzungen.aufloesen(id) }?.absToken
+    return withContext(Dispatchers.IO) { sitzungen.aufloesen(id) }
+}
+
+/**
+ * Das ABS-Token der Web-Sitzung im Cookie; null ohne Cookie, ohne Sitzungen, bei ungültiger Sitzung und für
+ * Sitzungen mit Token-Verweis (eigene Konten: dort gibt es kein ABS-Token, nur ABS-Pfade fragen danach).
+ */
+internal suspend fun ApplicationCall.webToken(): String? =
+    webSitzung()?.takeIf { it.tokenHash == null }?.absToken
+
+/**
+ * Aufrufer der Web-Sitzung im Cookie (ohne Bearer); null ohne gültige Sitzung. Eine Sitzung mit Token-Verweis
+ * wird zu [Aufrufer.webVerweis]. Unter eigenen Konten gilt eine alte ABS-Sitzung nicht mehr (Entscheid 3).
+ */
+internal suspend fun ApplicationCall.sitzungsAufrufer(konten: Konten): Aufrufer? {
+    val s = webSitzung() ?: return null
+    s.tokenHash?.let { return Aufrufer.webVerweis(it, konten::ichAusVerweis) }
+    if (konten.eigeneTokens) return null
+    return Aufrufer(s.absToken, konten::ich)
 }
 
 /** Einstellungen für [CsrfSchutz]. */
@@ -107,25 +128,40 @@ fun Route.webRouten(konten: Konten, sitzungen: WebSitzungen?) {
             val s = sitzungen
                 ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, Fehler("Web-Anmeldung gerade nicht verfügbar"))
             val a = call.receive<AnmeldeAnfrage>()
+            // Unter eigenen Konten heisst der Token in der Geräteliste «Web – <User-Agent>»; ABS übergeht die Herkunft.
+            val herkunft = call.herkunft().let { it.copy(geraet = "Web – " + it.geraet) }
             val antwort = try {
-                konten.anmelden(a.benutzer, a.passwort, call.herkunft())
+                konten.anmelden(a.benutzer, a.passwort, herkunft)
             } catch (e: AnmeldungAbgelehnt) {
                 return@post call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
             }
+            // Eigene Konten: die Sitzung bekommt nur den Hash, der rohe Token wird hier verworfen.
+            val tokenHash = if (konten.eigeneTokens) sha256Hex(antwort.token) else null
             val alt = call.request.sitzungsId()
-            val id = withContext(Dispatchers.IO) {
-                // Eine schon vorhandene Sitzung dieses Browsers endet: das alte Cookie wird sonst nie mehr abgemeldet.
-                alt?.let(s::beenden)
-                s.anlegen(antwort.token, antwort.benutzer)
+            val id = try {
+                withContext(Dispatchers.IO) {
+                    // Eine schon vorhandene Sitzung dieses Browsers endet samt ihrem Token: das alte Cookie wird
+                    // sonst nie mehr abgemeldet.
+                    alt?.let(s::beenden)
+                    s.anlegen(antwort.token, antwort.benutzer, tokenHash)
+                }
+            } catch (e: Exception) {
+                // Ohne Sitzung kennt niemand den Token: nicht als Leiche in der Geräteliste stehen lassen.
+                if (tokenHash != null) konten.abmelden(Aufrufer.webVerweis(tokenHash, konten::ichAusVerweis))
+                throw e
             }
             call.response.header(HttpHeaders.SetCookie, sitzungsCookie(id, COOKIE_MAX_AGE))
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            // Das ABS-Token bleibt im Server.
+            // Der Token (ABS oder eigener) bleibt im Server.
             call.respond(WebIch(antwort.benutzer))
         }
         post("/abmelden") {
             val id = call.request.sitzungsId()
-            if (id != null && sitzungen != null) withContext(Dispatchers.IO) { sitzungen.beenden(id) }
+            if (id != null && sitzungen != null) {
+                // Zuerst den Token widerrufen (eigene Konten; leert Konto-Cache und PubProxy-Zuordnung), dann die Sitzung.
+                call.sitzungsAufrufer(konten)?.let { konten.abmelden(it) }
+                withContext(Dispatchers.IO) { sitzungen.beenden(id) }
+            }
             call.response.header(HttpHeaders.SetCookie, sitzungsCookie("", 0))
             call.respond(HttpStatusCode.NoContent)
         }
@@ -133,8 +169,19 @@ fun Route.webRouten(konten: Konten, sitzungen: WebSitzungen?) {
             val id = call.request.sitzungsId()
             val sitzung = (if (id == null || sitzungen == null) null else withContext(Dispatchers.IO) { sitzungen.aufloesen(id) })
                 ?: return@get call.respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))
+            // Eigene Konten: der Token entscheidet (widerrufen oder gesperrt heisst abgemeldet), nicht die Sitzungszeile.
+            val name = if (!konten.eigeneTokens) {
+                sitzung.benutzer
+            } else {
+                val hash = sitzung.tokenHash ?: return@get call.respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))
+                try {
+                    konten.ichAusVerweis(hash).name
+                } catch (e: NichtAngemeldet) {
+                    return@get call.respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))
+                }
+            }
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(WebIch(sitzung.benutzer))
+            call.respond(WebIch(name))
         }
     }
 }
