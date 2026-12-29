@@ -196,7 +196,7 @@ class BibliothekDbTest {
             val version = wieder.verbindung.createStatement().use { st ->
                 st.executeQuery("PRAGMA user_version").use { it.getInt(1) }
             }
-            assertEquals(11, version)
+            assertEquals(12, version)
             val zweite = BibliothekDb(wieder)
             assertEquals(z, zweite.zeile("b1"))
             assertEquals(spuren, zweite.spuren("b1"))
@@ -207,6 +207,8 @@ class BibliothekDbTest {
 
     @Test
     fun ignorierListe() {
+        // Ab Schema 12 gehört jeder Eintrag zu einer Wurzel; ein relativer Pfad gilt für jede vorhandene.
+        hoerbuecher()
         db.ignorieren("Autor/Buch", 2049, 77, "entfernt", 10)
         db.ignorieren("Datei.epub", null, null, "doppelt", 11)
         // Derselbe Pfad nochmals: ersetzt den Eintrag statt einen zweiten anzulegen.

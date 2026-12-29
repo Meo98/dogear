@@ -308,21 +308,44 @@ class BibliothekDb(private val db: AnfrageDb) {
         }
     }
 
+    /**
+     * Ignorierliste nach Etappe-1-Regel: je relpfad ein Eintrag, ohne Wurzel (gilt in jeder Wurzel). Die Tabelle hat
+     * ab Schema 12 eine Wurzel-Spalte; die Wurzel-genauen Regeln kommen mit Task 11 (Etappe 2).
+     */
     fun ignoriert(): List<IgnoriertEintrag> = synchronized(db) {
-        liste("SELECT pfad, dev, ino FROM ignoriert ORDER BY rowid") { rs ->
-            IgnoriertEintrag(rs.getString("pfad"), rs.langOderNull("dev"), rs.langOderNull("ino"))
+        // Nackte Spalten mit MIN(): Werte der ältesten Zeile des relpfads (alle Zeilen eines relpfads schreibt [ignorieren] gleich).
+        liste("SELECT relpfad, dev, ino, MIN(id) FROM ignoriert GROUP BY relpfad ORDER BY MIN(id)") { rs ->
+            IgnoriertEintrag(rs.getString("relpfad"), rs.langOderNull("dev"), rs.langOderNull("ino"))
         }
     }
 
-    /** Setzt [pfad] auf die Ignorierliste; ein schon vorhandener Eintrag zum Pfad wird ersetzt. */
+    /**
+     * Setzt [pfad] auf die Ignorierliste; ein schon vorhandener Eintrag zum Pfad wird ersetzt. Ein absoluter Pfad geht
+     * an die Wurzel mit dem längsten passenden Präfix (ohne passende Wurzel: kein Eintrag), ein relativer an jede
+     * Wurzel – wie die Abbildung alter Zeilen in Schema 12. Übergang bis Task 11.
+     */
     fun ignorieren(pfad: String, dev: Long?, ino: Long?, grund: String, seit: Long) {
         synchronized(db) {
-            verbindung.prepareStatement(
-                "INSERT INTO ignoriert (pfad, dev, ino, grund, seit) VALUES (?, ?, ?, ?, ?) " +
-                    "ON CONFLICT (pfad) DO UPDATE SET dev = excluded.dev, ino = excluded.ino, grund = excluded.grund, seit = excluded.seit",
-            ).use { ps ->
-                ps.setString(1, pfad); ps.langOderNull(2, dev); ps.langOderNull(3, ino); ps.setString(4, grund); ps.setLong(5, seit)
-                ps.executeUpdate()
+            val wurzeln = liste("SELECT id, pfad FROM wurzel ORDER BY id") { rs -> rs.getLong(1) to rs.getString(2).trimEnd('/') }
+            val ziele = if (pfad.startsWith("/")) {
+                wurzeln.filter { (_, w) -> pfad.startsWith("$w/") }.maxByOrNull { it.second.length }
+                    ?.let { (id, w) -> listOf(id to pfad.removePrefix("$w/").trim('/')) }
+                    ?.filter { it.second.isNotEmpty() }
+                    .orEmpty()
+            } else {
+                wurzeln.map { (id, _) -> id to pfad }
+            }
+            transaktion {
+                verbindung.prepareStatement(
+                    "INSERT INTO ignoriert (wurzel, relpfad, dev, ino, grund, seit) VALUES (?, ?, ?, ?, ?, ?) " +
+                        "ON CONFLICT (wurzel, relpfad) DO UPDATE SET dev = excluded.dev, ino = excluded.ino, grund = excluded.grund, seit = excluded.seit",
+                ).use { ps ->
+                    for ((wurzel, rel) in ziele) {
+                        ps.setLong(1, wurzel); ps.setString(2, rel); ps.langOderNull(3, dev); ps.langOderNull(4, ino)
+                        ps.setString(5, grund); ps.setLong(6, seit)
+                        ps.executeUpdate()
+                    }
+                }
             }
         }
     }

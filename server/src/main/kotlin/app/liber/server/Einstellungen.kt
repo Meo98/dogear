@@ -1,6 +1,7 @@
 package app.liber.server
 
 import app.liber.server.backend.BackendArt
+import app.liber.server.backend.KontenArt
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.nio.file.Path
@@ -59,6 +60,18 @@ data class Einstellungen(
      * (LIBER_ABS_WARTEN_H, ganze Stunden ≥ 0; Fix-Welle C, I1).
      */
     val absWartenMs: Long = ABS_WARTEN_VORGABE_MS,
+    /**
+     * Konten und Fortschritt unter `nativ` (LIBER_KONTEN=abs|eigen, E22): `abs` ist der Hybrid wie 0.9.0, `eigen`
+     * die eigenen Konten aus `liber.db`. Unter `LIBER_BACKEND=abs` ohne Wirkung.
+     */
+    val konten: KontenArt = KontenArt.ABS,
+    /**
+     * Datei mit `name:passwort` für einen ersten Admin (LIBER_ERSTER_ADMIN_DATEI), nur für Prüfinstanzen und
+     * Neuinstallationen unter `eigen`; null = keiner. Der Inhalt kommt nie ins Log.
+     */
+    val ersterAdminDatei: Path? = null,
+    /** Datei mit dem Google-Books-API-Key (GOOGLE_BOOKS_KEY_FILE); null = Google Books ohne Key. */
+    val googleBooksKeyDatei: Path? = null,
 ) {
     companion object {
         /** Vorgabe für [scanZeit]. */
@@ -95,6 +108,9 @@ data class Einstellungen(
                     ?: medienDir.resolve("hoerbuecher"),
                 scanZeit = scanZeit(env["LIBER_SCAN_ZEIT"]),
                 absWartenMs = absWarten(env["LIBER_ABS_WARTEN_H"]),
+                konten = kontenArt(env["LIBER_KONTEN"]),
+                ersterAdminDatei = env["LIBER_ERSTER_ADMIN_DATEI"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it.trim()) },
+                googleBooksKeyDatei = env["GOOGLE_BOOKS_KEY_FILE"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it.trim()) },
             )
         }
 
@@ -108,6 +124,16 @@ data class Einstellungen(
             null, "", "nativ" -> BackendArt.NATIV
             "abs" -> BackendArt.ABS
             else -> throw IllegalArgumentException("LIBER_BACKEND «$wert» unbekannt: erlaubt sind nativ oder abs")
+        }
+
+        /**
+         * `abs` oder `eigen` (Gross/Klein egal); fehlt der Wert oder ist er leer: abs (E22). Ein unbekannter Wert
+         * bricht den Start mit [IllegalArgumentException] ab, wie bei [backendArt].
+         */
+        internal fun kontenArt(wert: String?): KontenArt = when (wert?.trim()?.lowercase()) {
+            null, "", "abs" -> KontenArt.ABS
+            "eigen" -> KontenArt.EIGEN
+            else -> throw IllegalArgumentException("LIBER_KONTEN «$wert» unbekannt: erlaubt sind abs oder eigen")
         }
 
         /** Ganze Stunden ≥ 0 in ms; fehlt der Wert: [ABS_WARTEN_VORGABE_MS]; Ungültiges: Vorgabe mit Warnung. */

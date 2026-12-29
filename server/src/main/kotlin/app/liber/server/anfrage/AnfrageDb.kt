@@ -6,6 +6,7 @@ import app.liber.shared.Art
 import app.liber.shared.LiberJson
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import org.slf4j.LoggerFactory
 import java.io.Closeable
 import java.nio.file.Files
 import java.nio.file.Path
@@ -58,6 +59,8 @@ data class AnfrageZeile(
  */
 class AnfrageDb(pfad: Path) : Closeable {
 
+    private val log = LoggerFactory.getLogger(AnfrageDb::class.java)
+
     private val autorenListe = ListSerializer(String.serializer())
     /** Auch für `VorschlagSpeicher`; Zugriffe nur unter `synchronized(this)`. */
     internal val verbindung: Connection
@@ -100,6 +103,7 @@ class AnfrageDb(pfad: Path) : Closeable {
             if (version < 9) migrierenAuf9(st)
             if (version < 10) migrierenAuf10(st)
             if (version < 11) migrierenAuf11(st)
+            if (version < 12) migrierenAuf12(st)
         }
     }
 
@@ -450,6 +454,230 @@ class AnfrageDb(pfad: Path) : Closeable {
             verbindung.autoCommit = true
         }
     }
+
+    /**
+     * Version 12 (Etappe 2): eigene Konten (`benutzer`, `token`), eigener Fortschritt (`fortschritt`), Cache der
+     * Metadaten-Anbieter (`anbieter_cache`), Ignorierliste mit Wurzel und Grösse/Fingerprint, `web_sitzung.token_hash`.
+     *
+     * - `ignoriert` neu: Ein alter absoluter Pfad geht über das Präfix an seine Wurzel, ein relativer gilt für jede
+     *   Wurzel; Zeilen ohne Zuordnung fallen weg (WARN mit Anzahl).
+     * - `buch` wird nach dem SQLite-Ablauf «12 Schritte» neu aufgebaut: dieselben Spalten und `nr` (rowid von
+     *   `buch_fts`/`buch_tri`), aber statt `UNIQUE (wurzel, relpfad)` der Teilindex `buch_pfad … WHERE fehlt_seit IS NULL`
+     *   (Entscheid 14). Die Kindtabellen verweisen über den Namen und bleiben unberührt (samt ON UPDATE CASCADE).
+     *   Dafür sind die Fremdschlüssel während des Umbaus aus (nur ausserhalb einer Transaktion umschaltbar);
+     *   `foreign_key_check` muss vor dem Commit leer sein.
+     * Alles in einer Transaktion; danach sind die Fremdschlüssel wieder an, auch nach einem Fehler. Ein zweiter Lauf
+     * (Version zurückgesetzt) lässt schon umgebaute Tabellen stehen; `buch` wird dann nochmals gleich aufgebaut.
+     */
+    private fun migrierenAuf12(st: java.sql.Statement) {
+        st.execute("PRAGMA foreign_keys = OFF")
+        verbindung.autoCommit = false
+        try {
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS benutzer (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    name_klein TEXT NOT NULL UNIQUE,
+                    pw_hash TEXT NOT NULL,
+                    typ TEXT NOT NULL CHECK (typ IN ('admin','normal')),
+                    darf_aendern INTEGER NOT NULL DEFAULT 0,
+                    darf_loeschen INTEGER NOT NULL DEFAULT 0,
+                    darf_hochladen INTEGER NOT NULL DEFAULT 0,
+                    aktiv INTEGER NOT NULL DEFAULT 1,
+                    erstellt INTEGER NOT NULL,
+                    zuletzt_gesehen INTEGER
+                )
+                """.trimIndent(),
+            )
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS token (
+                    hash TEXT PRIMARY KEY,
+                    benutzer TEXT NOT NULL REFERENCES benutzer(id) ON DELETE CASCADE,
+                    geraet TEXT NOT NULL,
+                    erstellt INTEGER NOT NULL,
+                    zuletzt_genutzt INTEGER
+                )
+                """.trimIndent(),
+            )
+            st.execute("CREATE INDEX IF NOT EXISTS token_benutzer ON token(benutzer)")
+            st.execute(
+                """
+                CREATE TABLE IF NOT EXISTS fortschritt (
+                    benutzer TEXT NOT NULL REFERENCES benutzer(id) ON DELETE CASCADE,
+                    buch TEXT NOT NULL REFERENCES buch(id) ON DELETE CASCADE ON UPDATE CASCADE,
+                    sekunden REAL,
+                    dauer REAL,
+                    anteil REAL NOT NULL,
+                    locator TEXT,
+                    fertig INTEGER NOT NULL DEFAULT 0,
+                    fertig_am INTEGER,
+                    begonnen INTEGER NOT NULL,
+                    aktualisiert INTEGER NOT NULL,
+                    PRIMARY KEY (benutzer, buch)
+                )
+                """.trimIndent(),
+            )
+            st.execute("CREATE INDEX IF NOT EXISTS fortschritt_buch ON fortschritt(buch)")
+            st.execute(
+                "CREATE TABLE IF NOT EXISTS anbieter_cache (anbieter TEXT NOT NULL, schluessel TEXT NOT NULL, " +
+                    "json TEXT NOT NULL, geholt_am INTEGER NOT NULL, PRIMARY KEY (anbieter, schluessel))",
+            )
+            // Wiederholbar wie die früheren Schritte: schon umgebaute Teile bleiben, wie sie sind.
+            fun spalten(tabelle: String) = st.executeQuery("PRAGMA table_info($tabelle)").use { rs ->
+                buildList { while (rs.next()) add(rs.getString("name")) }
+            }
+            if ("wurzel" !in spalten("ignoriert")) ignoriertNeu(st)
+            if ("token_hash" !in spalten("web_sitzung")) {
+                st.execute("ALTER TABLE web_sitzung ADD COLUMN token_hash TEXT REFERENCES token(hash) ON DELETE CASCADE")
+            }
+            buchNeuAufbauen(st)
+            val verwaist = st.executeQuery("PRAGMA foreign_key_check").use { rs ->
+                buildList { while (rs.next()) add("${rs.getString(1)}→${rs.getString(3)}") }
+            }
+            if (verwaist.isNotEmpty()) {
+                throw IllegalStateException("Schema 12: ${verwaist.size} verwaiste Verweise (${verwaist.distinct().take(5)}), nichts geändert")
+            }
+            st.execute("PRAGMA user_version = 12")
+            verbindung.commit()
+        } catch (e: Exception) {
+            verbindung.rollback()
+            throw e
+        } finally {
+            verbindung.autoCommit = true
+            st.execute("PRAGMA foreign_keys = ON")
+        }
+    }
+
+    /** Teil von [migrierenAuf12]: `ignoriert` mit Wurzel-Spalte, alte Zeilen abgebildet. */
+    private fun ignoriertNeu(st: java.sql.Statement) {
+        st.execute(
+            """
+            CREATE TABLE ignoriert_neu (
+                id INTEGER PRIMARY KEY,
+                wurzel INTEGER NOT NULL REFERENCES wurzel(id),
+                relpfad TEXT NOT NULL,
+                dev INTEGER,
+                ino INTEGER,
+                groesse INTEGER,
+                fingerprint TEXT,
+                titel TEXT,
+                grund TEXT NOT NULL,
+                seit INTEGER NOT NULL,
+                UNIQUE (wurzel, relpfad)
+            )
+            """.trimIndent(),
+        )
+        val wurzeln = st.executeQuery("SELECT id, pfad FROM wurzel ORDER BY id").use { rs ->
+            buildList { while (rs.next()) add(rs.getLong(1) to rs.getString(2).trimEnd('/')) }
+        }
+        class Alt(val pfad: String, val dev: Long?, val ino: Long?, val grund: String, val seit: Long)
+        val alte = st.executeQuery("SELECT pfad, dev, ino, grund, seit FROM ignoriert ORDER BY rowid").use { rs ->
+            buildList {
+                while (rs.next()) {
+                    add(Alt(rs.getString(1), langOderNull(rs, 2), langOderNull(rs, 3), rs.getString(4), rs.getLong(5)))
+                }
+            }
+        }
+        var weg = 0
+        verbindung.prepareStatement(
+            "INSERT INTO ignoriert_neu (wurzel, relpfad, dev, ino, grund, seit) VALUES (?, ?, ?, ?, ?, ?) " +
+                "ON CONFLICT (wurzel, relpfad) DO NOTHING",
+        ).use { ps ->
+            for (a in alte) {
+                val ziele: List<Pair<Long, String>> = if (a.pfad.startsWith("/")) {
+                    // Längstes passendes Präfix gewinnt; «/w/bb» gehört nicht zu «/w/b».
+                    wurzeln.filter { (_, w) -> a.pfad.startsWith("$w/") }.maxByOrNull { it.second.length }
+                        ?.let { (id, w) -> listOf(id to a.pfad.removePrefix("$w/").trim('/')) }
+                        ?.filter { it.second.isNotEmpty() }
+                        .orEmpty()
+                } else {
+                    wurzeln.map { (id, _) -> id to a.pfad }
+                }
+                if (ziele.isEmpty()) weg++
+                for ((wurzel, rel) in ziele) {
+                    ps.setLong(1, wurzel); ps.setString(2, rel)
+                    if (a.dev == null) ps.setNull(3, Types.INTEGER) else ps.setLong(3, a.dev)
+                    if (a.ino == null) ps.setNull(4, Types.INTEGER) else ps.setLong(4, a.ino)
+                    ps.setString(5, a.grund); ps.setLong(6, a.seit)
+                    ps.executeUpdate()
+                }
+            }
+        }
+        if (weg > 0) log.warn("Schema 12: {} Einträge der Ignorierliste ohne passende Wurzel fallen weg", weg)
+        st.execute("DROP TABLE ignoriert")
+        st.execute("ALTER TABLE ignoriert_neu RENAME TO ignoriert")
+    }
+
+    /**
+     * Teil von [migrierenAuf12]: `buch` ohne Tabellen-`UNIQUE (wurzel, relpfad)` neu aufbauen (SQLite «12 Schritte»),
+     * Spalten und `nr` gleich; Indizes, Trigger und Teilindex `buch_pfad` neu.
+     */
+    private fun buchNeuAufbauen(st: java.sql.Statement) {
+        st.execute(
+            """
+            CREATE TABLE buch_neu (
+                nr INTEGER PRIMARY KEY,
+                id TEXT NOT NULL UNIQUE,
+                wurzel INTEGER NOT NULL REFERENCES wurzel(id),
+                relpfad TEXT NOT NULL,
+                ist_datei INTEGER NOT NULL,
+                dev INTEGER,
+                ino INTEGER,
+                fingerprint TEXT,
+                groesse INTEGER,
+                format TEXT NOT NULL,
+                titel TEXT NOT NULL,
+                untertitel TEXT,
+                beschreibung_html TEXT,
+                beschreibung TEXT,
+                isbn TEXT,
+                asin TEXT,
+                sprache TEXT,
+                verlag TEXT,
+                jahr TEXT,
+                genres TEXT NOT NULL DEFAULT '[]',
+                tags TEXT NOT NULL DEFAULT '[]',
+                dauer REAL,
+                cover TEXT,
+                cover_hash TEXT,
+                hinzugefuegt INTEGER NOT NULL,
+                geaendert INTEGER NOT NULL,
+                gescannt INTEGER NOT NULL,
+                fehlt_seit INTEGER,
+                ungueltig INTEGER NOT NULL DEFAULT 0,
+                von_hand TEXT NOT NULL DEFAULT '[]',
+                abs_id_offen INTEGER NOT NULL DEFAULT 0,
+                erneut_lesen INTEGER NOT NULL DEFAULT 0,
+                erneut_versuche INTEGER NOT NULL DEFAULT 0,
+                erneut_ab INTEGER
+            )
+            """.trimIndent(),
+        )
+        fun spalten(tabelle: String) = st.executeQuery("PRAGMA table_info($tabelle)").use { rs ->
+            buildList { while (rs.next()) add(rs.getString("name")) }
+        }
+        val neu = spalten("buch_neu")
+        val alt = spalten("buch")
+        // Eine unbekannte Spalte ginge beim Kopieren still verloren: lieber abbrechen (Rollback).
+        check(alt.toSet() == neu.toSet()) { "Schema 12: Spalten von buch unerwartet: ${alt - neu.toSet()} / ${neu - alt.toSet()}" }
+        val liste = neu.joinToString()
+        st.execute("INSERT INTO buch_neu ($liste) SELECT $liste FROM buch")
+        // Mit Fremdschlüsseln aus löscht DROP keine Kindzeilen; der Such-Trigger fällt mit der Tabelle.
+        st.execute("DROP TABLE buch")
+        st.execute("ALTER TABLE buch_neu RENAME TO buch")
+        st.execute("CREATE INDEX buch_dev_ino ON buch(dev, ino)")
+        st.execute("CREATE INDEX buch_fingerprint ON buch(fingerprint)")
+        st.execute("CREATE INDEX buch_fehlt_seit ON buch(fehlt_seit)")
+        st.execute("CREATE UNIQUE INDEX buch_pfad ON buch(wurzel, relpfad) WHERE fehlt_seit IS NULL")
+        st.execute(
+            "CREATE TRIGGER buch_suche_loeschen AFTER DELETE ON buch BEGIN " +
+                "DELETE FROM buch_fts WHERE rowid = old.nr; DELETE FROM buch_tri WHERE rowid = old.nr; END",
+        )
+    }
+
+    private fun langOderNull(rs: ResultSet, spalte: Int): Long? = rs.getLong(spalte).takeUnless { rs.wasNull() }
 
     @Synchronized
     fun anlegen(

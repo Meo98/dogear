@@ -19,6 +19,12 @@ import java.nio.file.Path
 /** Woher Bibliothek und Fortschritt kommen: Audiobookshelf oder Libers eigene Bibliothek. */
 enum class BackendArt { ABS, NATIV }
 
+/**
+ * Woher Konten und Fortschritt unter `LIBER_BACKEND=nativ` kommen (LIBER_KONTEN, E22): [ABS] ist der Hybrid
+ * wie 0.9.0, [EIGEN] nimmt Konten, Tokens und Fortschritt aus `liber.db`. Unter `abs` ohne Wirkung.
+ */
+enum class KontenArt { ABS, EIGEN }
+
 /** Benutzername oder Passwort falsch (nicht: Anmeldung abgelaufen). */
 class AnmeldungAbgelehnt : Exception()
 

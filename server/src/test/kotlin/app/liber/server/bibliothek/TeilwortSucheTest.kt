@@ -194,7 +194,7 @@ class TeilwortSucheTest {
 
         anfrageDb = AnfrageDb(pfad)
         db = BibliothekDb(anfrageDb)
-        assertEquals("11", wert("PRAGMA user_version"))
+        assertEquals("12", wert("PRAGMA user_version"))
         assertEquals("2", wert("SELECT count(*) FROM buch_tri"))
         assertEquals(listOf("l"), suche("feuer"))
         assertEquals(listOf("l"), suche("mueller"))

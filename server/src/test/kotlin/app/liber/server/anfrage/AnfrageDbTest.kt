@@ -55,7 +55,7 @@ class AnfrageDbTest {
         AnfrageDb(pfad).close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
             c.createStatement().use { st ->
-                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(11, rs.getInt(1)) }
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(12, rs.getInt(1)) }
                 val spalten = st.executeQuery("PRAGMA table_info(anfrage)").use { rs ->
                     buildList { while (rs.next()) add(rs.getString("name")) }
                 }
@@ -144,7 +144,7 @@ class AnfrageDbTest {
         assertEquals(NICHT_ZUGEORDNET_MELDUNG, zeilen[2].anfrage.meldung)
         db.close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
-            c.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(11, rs.getInt(1)) } }
+            c.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(12, rs.getInt(1)) } }
         }
     }
 
@@ -165,7 +165,7 @@ class AnfrageDbTest {
         db.close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
             c.createStatement().use { st ->
-                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(11, rs.getInt(1)) }
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(12, rs.getInt(1)) }
                 val tabellen = st.executeQuery("SELECT name FROM sqlite_master WHERE type = 'table'").use { rs ->
                     buildSet { while (rs.next()) add(rs.getString(1)) }
                 }
@@ -221,7 +221,7 @@ class AnfrageDbTest {
         db.close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
             c.createStatement().use { st ->
-                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(11, rs.getInt(1)) }
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(12, rs.getInt(1)) }
                 st.executeQuery("SELECT COUNT(*) FROM lieblingsgenre").use { rs -> assertEquals(1, rs.getInt(1)) }
             }
         }
@@ -285,12 +285,13 @@ class AnfrageDbTest {
         db.close()
         DriverManager.getConnection("jdbc:sqlite:$pfad").use { c ->
             c.createStatement().use { st ->
-                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(11, rs.getInt(1)) }
+                st.executeQuery("PRAGMA user_version").use { rs -> assertEquals(12, rs.getInt(1)) }
                 st.executeQuery("SELECT COUNT(*) FROM cover").use { rs -> assertEquals(1, rs.getInt(1)) }
                 val spalten = st.executeQuery("PRAGMA table_info(web_sitzung)").use { rs ->
                     buildList { while (rs.next()) add(rs.getString("name")) }
                 }
-                assertEquals(listOf("hash", "abs_token", "benutzer", "erstellt", "zuletzt"), spalten)
+                // Schema 12 hängt token_hash an (Verweis der Web-Sitzung auf einen eigenen Token).
+                assertEquals(listOf("hash", "abs_token", "benutzer", "erstellt", "zuletzt", "token_hash"), spalten)
             }
         }
     }
