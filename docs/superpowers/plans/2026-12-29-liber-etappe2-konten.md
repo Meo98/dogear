@@ -12,25 +12,34 @@
 
 ## Entscheide (Claude, vom Betreiber prüfbar)
 
-1. **Betriebsarten** (E22), neu `einst.konten: KontenArt` (`ABS`, `EIGEN`): `abs` ignoriert `LIBER_KONTEN` (WARN bei `eigen`); `nativ`+`abs` ist der unveränderte Hybrid aus Etappe 1; `nativ`+`eigen` baut alles nativ ohne `AbsClient`, `AbsIdQuelle`, Hybrid und `AbsVerwaltung`, der Scanner ist frei (E23). Details Task 15.
+1. **Betriebsarten** (E22), neu `einst.konten: KontenArt` (`ABS`, `EIGEN`): `abs` ignoriert `LIBER_KONTEN` (WARN bei `eigen`); `nativ`+`abs` ist der unveränderte Hybrid aus Etappe 1; `nativ`+`eigen` baut alles nativ ohne `AbsClient`, `AbsIdQuelle`, Hybrid und `AbsVerwaltung`, der Scanner ist frei (E23). Details Task 15b.
 2. **Tokens:** 32 Byte `SecureRandom`, base64url ohne Padding (43 Zeichen); in der DB nur `sha256`-Hex. Ein Bearer ausserhalb `[A-Za-z0-9_-]{43}` ist ohne DB-Zugriff unbekannt.
-3. **Die Web-Sitzung verweist auf einen Token** (Gerät `Web – <User-Agent>`): `web_sitzung.token_hash` statt `abs_token`; intern heisst das Aufrufer-Token `verweis:<hash>` (`TOKEN_VERWEIS`), und `bearerToken()` weist das Präfix ab. Alte ABS-Sitzungen sind unter `eigen` ungültig (einmal neu anmelden). Abgelaufene Sitzungen nehmen ihre Tokens mit. Details Task 6.
+3. **Die Web-Sitzung verweist auf einen Token** (Gerät `Web – <User-Agent>`): `web_sitzung.token_hash` statt `abs_token`. Der Verweis ist ein eigenes Feld im `Aufrufer` (`verweis`), das nur der Sitzungsweg in `aufrufer()` setzt; ein Bearer kann ihn nie erzeugen (zusätzlich weist `bearerToken()` das Präfix `verweis:` ab). Caches schlüsseln über `Aufrufer.schluessel`. Alte ABS-Sitzungen sind unter `eigen` ungültig (einmal neu anmelden). Abgelaufene oder ersetzte Sitzungen nehmen ihre Tokens mit. Details Task 5a/6.
 4. **Gerätename** ist der `User-Agent`, gekürzt auf 100 Zeichen und ohne Steuerzeichen; ohne Header «Unbekanntes Gerät»; kein neues Feld in `AnmeldeAnfrage`.
-5. **Passwörter** (Password4j): neue Hashes Argon2id `m = 19456 KiB, t = 2, p = 1`, 32 Byte (OWASP-Minimum). `brauchtNeuHash` ist true für bcrypt und für Argon2 mit kleineren Parametern (spätere Messung hebt ohne Migration an). Neue Passwörter 8–256 Zeichen; leer ist nie gültig, auch beim Prüfen. Unbekannter Name prüft gegen einen Dummy-Hash (gleiche Laufzeit).
+5. **Passwörter** (Password4j): neue Hashes Argon2id `m = 19456 KiB, t = 2, p = 1`, 32 Byte (OWASP-Minimum). `brauchtNeuHash` ist true für bcrypt und für Argon2 mit kleineren Parametern (spätere Messung hebt ohne Migration an). Neue Passwörter 8–256 Zeichen; leer ist nie gültig, auch beim Prüfen. Gleiche Laufzeit in jedem Fall: unbekannter Name prüft gegen einen Dummy-Hash, ein inaktives Konto prüft sein Passwort trotzdem und wird erst danach abgelehnt. Höchstens 2 Argon2-Rechnungen gleichzeitig (`Semaphore(2)`, Wartende warten).
 6. **Rechte** `Rechte(admin, aendern, loeschen, hochladen)`: Admin hat alle, inaktiv keine. Ein inaktives Konto kann sich nicht anmelden (Meldung wie falsches Passwort); Sperren widerruft alle seine Tokens.
-7. **Rate-Limit** (`Anmeldebremse`): je Name 5 Fehlversuche in 15 min, je IP 20 Fehlschläge (Anmeldung und unbekannte Tokens) in 15 min, dann 429 bis Fensterende; Erfolg löscht den Namenszähler; höchstens 10 000 Schlüssel. IP = letzter Eintrag von `X-Forwarded-For`, nur wenn die Gegenstelle Loopback ist (Tailscale Serve), sonst `remoteHost`.
+7. **Rate-Limit** (`Anmeldebremse`), getrennte Zähler, je mit eigener Obergrenze (10 000 Schlüssel, voll = älteste raus):
+   - Anmeldung je Name: 5 Fehlversuche in 15 min → 429 bis Fensterende; Erfolg löscht den Zähler. Bewusst in Kauf genommen: Wer den Namen eines Admins kennt, kann dessen Anmeldung 15 min sperren (bestehende Tokens laufen weiter); das steht im README.
+   - Anmeldung je IP: 20 Fehlversuche in 15 min → 429 für `/api/anmelden` und `/api/web/anmelden`.
+   - Unbekannte Tokens je IP: gezählt werden nur **verschiedene** unbekannte Token-Hashes (20 in 15 min). Danach antworten nur weitere unbekannte Tokens 429; ein gültiger Token bekommt nie 429, und die Anmeldung zählt diesen Zähler nicht. So sperrt sich eine App mit altem Token (parallele Cover-Abrufe, SyncWorker) nicht selbst aus.
+   - Ein Versuch wird **vor** dem Hashen atomar reserviert (`versuchen()`), damit parallele Anfragen das Limit nicht überholen.
+   - IP: `request.local.remoteAddress` (kein DNS); ist sie Loopback (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.1`), gilt der letzte Eintrag von `X-Forwarded-For` (Tailscale Serve).
 8. **Widerruf wirkt sofort** (E24): `EigeneKonten` hält den einzigen Konto-Cache (Token-Hash → Konto, 60 s); `widerrufen(hashes)` leert ihn und ruft die Hörer (`PubProxy`-Zuordnung). Sperren, Löschen und Passwort setzen widerrufen; Rechte ändern leert den Cache des Kontos.
 9. **Konto löschen** entfernt alle Zeilen des Kontos: `token`, `fortschritt`, `fortschritt_lokal`, `anfrage`, `gesperrt`, `lieblingsgenre`, `vorschlag_cache`, über den Token auch die Web-Sitzungen.
-10. **Fortschritt:** `fortschrittNeu` = Regeln von `lokalNeu` (Etappe 1) plus Auto-Fertig für Hörbücher (Rest < 10 s, nie automatisch wieder unfertig). `aktualisiert` ist Serveruhr und wächst je Zeile streng (`max(jetzt, alt + 1)`). `fortschritt_lokal` (Hybrid, ABS-Benutzer-ID) wird beim Start unter `eigen` nach `fortschritt` nachgetragen, nur für IDs in `benutzer`; neuerer Stand gewinnt, übernommene Zeilen verschwinden. Passt ohne Abbildung, weil die Übernahme (Etappe 3) die ABS-UUID behält.
+10. **Fortschritt:** `fortschrittNeu` = Regeln von `lokalNeu` (Etappe 1) plus Auto-Fertig für Hörbücher (Rest < 10 s, nie automatisch wieder unfertig). `aktualisiert` ist Serveruhr und wächst je Zeile streng (`max(jetzt, alt + 1)`). `fortschritt_lokal` (Hybrid, ABS-Benutzer-ID) wird beim Start unter `eigen` nach `fortschritt` **kopiert** (bleibt bis Etappe 3 stehen, damit ein Rückfall auf den Hybrid nichts verliert), nur für IDs in `benutzer` und nur, wenn die lokale Zeile neuer ist; `begonnen` = `aktualisiert` der lokalen Zeile. Passt ohne Abbildung, weil die Übernahme (Etappe 3) die ABS-UUID behält.
 11. **Uhrabweichung:** Sync-Regel bleibt in der App (Spec-Entscheid 2); sie rechnet den Versatz `Date`-Header minus Geräteuhr der letzten Serverantwort in «ausdrückliche Aktion jünger als Serverstand» ein (ohne Versatz 0, wie heute).
 12. **Verwaltung unter `eigen`:** eigener Routen-Satz unter `/api/verwaltung` (Pfade, Codes, Texte wie unter ABS, plus Konten und Ignorierliste); unter `nativ`+`abs` bleibt 503. `VerwaltungsRechte` behält `coverImBuchordner` (false) und `absWebUrl` (null) bis Etappe 3, weil `abs` sie braucht.
 13. **`von_hand`:** Metadaten bearbeiten sperrt die geänderten Felder (`titel`, `autoren`, `reihen`, `beschreibung`), Cover hochladen/übernehmen sperrt `cover`. `stand` = `buch.geaendert`, jede Änderung setzt `max(jetzt, alt + 1)`.
-14. **Ignorierliste** (E24) speichert Wurzel, relpfad, dev/ino, Grösse, Fingerprint, Titel. Ignoriert ist ein Kandidat mit gleicher Wurzel und relpfad, wenn die gespeicherte Grösse fehlt oder Grösse oder Fingerprint gleich sind; ebenso bei gleichem `(dev, ino)` und gleicher Grösse. Ein anderes Buch am ignorierten Pfad (Grösse und Fingerprint verschieden) wird nicht ignoriert, der Eintrag wird gelöscht (INFO). Pfad-Wiederverwendung: Ein Pfadtreffer auf eine `fehlt_seit`-Zeile mit anderem Fingerprint und anderer Grösse bekommt eine neue ID; die alte Zeile bleibt fehlend samt Fortschritt. Eine ohne Unterbruch ersetzte Datei behält ihre ID.
+14. **Ignorierliste und Pfad-Wiederverwendung** (E24), beides nur unter `EIGEN` (Scanner-Schalter `eigeneRegeln`; unter `nativ`+`abs` gilt die Etappe-1-Regel «Pfad oder `(dev, ino)`» unverändert):
+    - Die Liste speichert Wurzel, relpfad, dev/ino, Grösse, Fingerprint, Titel. Ignoriert ist ein Kandidat mit gleicher Wurzel und relpfad, wenn die gespeicherte Grösse fehlt oder Grösse oder Fingerprint gleich sind; ebenso bei gleichem `(dev, ino)` und gleicher Grösse. Ein anderes Buch am ignorierten Pfad (Grösse und Fingerprint verschieden) wird nicht ignoriert, der Eintrag wird gelöscht (INFO).
+    - Ein Pfadtreffer auf eine `fehlt_seit`-Zeile mit anderem Fingerprint und anderer Grösse bekommt eine neue ID (WARN im Log); die alte Zeile bleibt fehlend samt Fortschritt und erscheint in der Übersicht unter «fehlend». Eine ohne Unterbruch ersetzte Datei behält ihre ID.
+    - Damit beide Zeilen nebeneinander stehen können, ist `UNIQUE (wurzel, relpfad)` in `buch` ab Schema 12 ein Teilindex `… WHERE fehlt_seit IS NULL` (Task 1). Unter einem Pfad steht also höchstens ein vorhandenes Buch, fehlende dürfen sich häufen; Pfadsuchen bevorzugen die vorhandene Zeile.
 15. **Eintrag entfernen** (`fehlt`/`doppelt`): Prüfungen wie unter ABS, dann Ignorierliste, Zeile samt Fortschritt weg, Datei bleibt. Zurücknehmen löscht den Eintrag und stösst einen Scan an.
-16. **Löschen mit Dateien:** Pfad real auflösen, muss unter der realen Wurzel liegen, nie die Wurzel; löschen ohne Symlinks zu folgen (`walkFileTree` ohne `FOLLOW_LINKS`); ohne Schreibrecht 503 `SCHREIBGESCHUETZT`, Zeile bleibt. Hinweis für Etappe 3: `liber.nix` braucht `ReadWritePaths` (nixos-config hier nicht ändern).
-17. **Anbieter** direkt aus dem Server (Open Library, Google Books mit optionalem Key, Audible.de-Katalog ohne Audnexus, iTunes nur als Vorschau; Abfragen in Task 14). `METADATEN_ANBIETER` bleibt (`abs` reicht die Werte an ABS weiter). Cache 30 Tage; Backoff je Anbieter bei 429/403: `Retry-After`, sonst 15 min, verdoppelt bis 6 h, im Speicher. User-Agent `Liber/<version> (+https://github.com/Meo98/liber)`.
+16. **Löschen mit Dateien:** Pfad real auflösen, muss unter der realen Wurzel liegen, nie die Wurzel. Zuerst `Files.move(…, ATOMIC_MOVE)` nach `<wurzel>/.liber-papierkorb/<buchId>-<zeit>` (scheitert das → 503 `SCHREIBGESCHUETZT`, nichts verändert, Zeile bleibt); danach Zeile löschen und den Papierkorb-Eintrag mit `SecureDirectoryStream` bzw. `NOFOLLOW_LINKS` leeren (ein Symlink fällt als Link). Reste im Papierkorb räumt der Start auf. Scanner und Watcher übergehen `.liber-papierkorb` (Punkt-Namen sind schon ausgeschlossen; Test). Hinweis für Etappe 3: `liber.nix` braucht `ReadWritePaths` (nixos-config hier nicht ändern).
+17. **Anbieter** direkt aus dem Server (Open Library, Google Books mit optionalem Key, Audible.de-Katalog ohne Audnexus, iTunes nur als Vorschau; Abfragen in Task 14a). `METADATEN_ANBIETER` bleibt (`abs` reicht die Werte an ABS weiter). Cache 30 Tage; Backoff je Anbieter bei 429/403: `Retry-After`, sonst 15 min, verdoppelt bis 6 h, im Speicher. User-Agent `Liber/<version> (+https://github.com/Meo98/liber)`.
 18. **`faehigkeiten`** (`shared`, `object Faehigkeit`): `konto` (Passwort, Geräte, überall abmelden), `konten` (Benutzerverwaltung, nur Admins sehen sie), `ignorierliste`, `eigene_anbieter` (iTunes-Cover nicht übernehmbar). Unter `abs` und `nativ`+`abs` leer.
 19. **Namen wie ABS** (E26): `namenZerlegen` portiert `parseNameString.parse` samt `parseFullName` (Listen 1:1). Ersetzt `namenTeilen` (Ordnername) und `namen` (Audio-Tags); Genres bleiben.
+20. **Scanner gegen Handänderungen** (K3): Der Scanner schreibt nur über `Speicherung.neuBerechnen`, das in der Schreib-Transaktion die dann gespeicherte Zeile liest und gesperrte Felder (`von_hand`) samt `cover` nie überschreibt. `geaendert` setzt er nur bei inhaltlicher Änderung, und dann auf `max(jetzt, aktuell.geaendert + 1)`. `vonHandAendern` (Task 12) liest und schreibt unter derselben Sperre in einer Transaktion. Ein Test mit Haken zwischen Lesen und Schreiben belegt das.
 
 ## Global Constraints
 
@@ -61,9 +70,9 @@
 
 ## Review Focus
 
-1. **Token-Verweis oder DB-Hash als Bearer** (`verweis:<hash>`, Hash aus gelesener DB) → 401, nie angemeldet. Test: Task 5 `hashAlsTokenAbgelehnt`, Task 6 `verweisAlsBearerAbgelehnt`.
+1. **Token-Verweis oder DB-Hash als Bearer** (`verweis:<hash>`, Hash aus gelesener DB) → 401, nie angemeldet. Test: Task 5a `hashAlsTokenAbgelehnt`, Task 6 `verweisAlsBearerAbgelehnt`.
 2. **Widerrufenes Gerät oder gesperrtes Konto liest weiter** (60-s-Cache, EPUB im Web über die PubProxy-Zuordnung) → nächste Anfrage 401. Test: Task 7 `geraetAbmeldenWirktSofortAuchImPubProxy`, Task 8 `sperrenWirktSofort`.
-3. **Alle Anfragen kommen über Tailscale Serve von 127.0.0.1** → das IP-Limit trifft nur die Gegenstelle aus `X-Forwarded-For`; ein direkter Client kann keine fremde IP vortäuschen. Test: Task 4 `ipAusForwardedNurVonLoopback`, `eineIpSperrtNichtDieAndere`.
+3. **Alle Anfragen kommen über Tailscale Serve von 127.0.0.1, die App hat noch einen alten Token** → das IP-Limit trifft nur die Gegenstelle aus `X-Forwarded-For`; ein direkter Client kann keine fremde IP vortäuschen; derselbe alte Token, 30-mal parallel geschickt, sperrt weder die Anmeldung noch andere Geräte. Test: Task 4 `ipAusForwardedNurVonLoopback`, `eineIpSperrtNichtDieAndere`, Task 5b `alterTokenSperrtAnmeldungNicht`.
 4. **Zwei Admins stufen sich gleichzeitig gegenseitig herab** (oder sperren bzw. löschen sich) → einer gelingt, der andere 409, immer bleibt ein aktiver Admin. Test: Task 3 `letzterAdminAuchBeiGleichzeitigemAendern`.
 5. **Medienordner schreibgeschützt** (heute `ReadOnlyPaths`) → «Löschen» und «Falsches Buch» geben 503 `SCHREIBGESCHUETZT`; Buch, Anfrage, Fortschritt und Dateien bleiben, nichts halb gelöscht. Test: Task 13 `schreibgeschuetztMeldet503UndBehaeltZeile`.
 
@@ -88,6 +97,7 @@
     - `ignoriert` neu: `(id INTEGER PRIMARY KEY, wurzel INTEGER NOT NULL REFERENCES wurzel(id), relpfad TEXT NOT NULL, dev INTEGER, ino INTEGER, groesse INTEGER, fingerprint TEXT, titel TEXT, grund TEXT NOT NULL, seit INTEGER NOT NULL, UNIQUE (wurzel, relpfad))`.
       Alte Zeilen: Ein absoluter Pfad wird über das Präfix der Wurzel zugeordnet. Ein relativer Pfad gilt für jede Wurzel. Zeilen ohne Zuordnung fallen weg (WARN mit Anzahl). Etappe 1 schrieb nie hinein.
     - `ALTER TABLE web_sitzung ADD COLUMN token_hash TEXT REFERENCES token(hash) ON DELETE CASCADE`
+    - `buch` neu aufbauen (SQLite-Ablauf «12 Schritte»): `PRAGMA foreign_keys = OFF` vor der Transaktion; `buch_neu` mit denselben Spalten (`nr` bleibt, wegen `buch_fts`/`buch_tri`) ohne Tabellen-`UNIQUE (wurzel, relpfad)`; Zeilen kopieren, `DROP TABLE buch`, umbenennen; Indizes und Trigger (`buch_suche_loeschen`) neu; `CREATE UNIQUE INDEX buch_pfad ON buch(wurzel, relpfad) WHERE fehlt_seit IS NULL`; `PRAGMA foreign_key_check` muss leer sein, dann Commit und `foreign_keys = ON` (Entscheid 14).
 
 - [ ] **Step 1: Tests schreiben**:
   - `EinstellungenBackendTest`:
@@ -101,6 +111,8 @@
     - `fortschrittFolgtBuch`: Nach `UPDATE buch SET id = 'neu'` steht `fortschritt.buch` auf `'neu'`.
     - `ignoriertAltWirdAbgebildet`: Eine v11-DB mit `"/w/b/Autor/Buch"` und `"Datei.epub"` ergibt die Zeile `(id von /w/b, "Autor/Buch")` und je Wurzel eine Zeile `"Datei.epub"`.
     - `nameKleinEindeutig`: Ein zweites `name_klein = "leser1"` wirft `SQLException`.
+    - `pfadNurFuerVorhandeneEindeutig`: Zwei vorhandene Bücher am selben Pfad → `SQLException`; ein fehlendes plus ein vorhandenes → geht.
+    - `umbauBehaeltAlles`: v11-DB mit Buch, Personen, Spuren, `fortschritt_lokal`, FTS → nach dem Öffnen gleiche Zeilenzahlen, `nr` gleich, Suche findet das Buch, Löschen kaskadiert noch.
   - `DatenbankUmzugTest`: Nur die `user_version`-Erwartung wird 12 (E2a).
 - [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*EinstellungenBackendTest*' --tests '*Schema12Test*'` → FAIL.
 - [ ] **Step 3: Umsetzen**: `ausUmgebung` liest `LIBER_KONTEN`, `LIBER_ERSTER_ADMIN_DATEI` und `GOOGLE_BOOKS_KEY_FILE`; ein leerer Wert ergibt null.
@@ -187,58 +199,85 @@
 - Test: `T/konten/AnmeldebremseTest.kt`
 
 **Interfaces:**
-- Produces:
-  - `class Anmeldebremse(uhr = System::currentTimeMillis, maxJeName = 5, maxJeIp = 20, fensterMs = 15 * 60_000L, maxSchluessel = 10_000)` mit:
-    - `gesperrtBis(name: String?, ip: String): Long?`
-    - `fehlschlag(name: String?, ip: String)`; der Name läuft durch `nameKlein`.
-    - `erfolg(name: String)`.
-  - `fun ApplicationCall.clientIp(): String` (Entscheid 7).
+- Produces (Entscheid 7):
+  - `class Anmeldebremse(uhr = System::currentTimeMillis, maxJeName = 5, maxJeIp = 20, maxTokensJeIp = 20, fensterMs = 15 * 60_000L, maxSchluessel = 10_000)` mit drei getrennten Maps (Name, IP-Anmeldung, IP-Tokens), jede auf `maxSchluessel` begrenzt:
+    - `fun versuchen(name: String, ip: String): Versuch` reserviert atomar einen Anmeldeversuch oder wirft `ZuVieleVersuche`; `Versuch.erfolg()` löscht den Namenszähler und gibt die Reservierung frei, `Versuch.fehlschlag()` zählt sie für Name und IP. Der Name läuft durch `nameKlein`.
+    - `fun tokenGesperrtBis(ip: String): Long?` und `fun tokenUnbekannt(ip: String, hash: String)` (zählt nur verschiedene Hashes).
+  - `fun ApplicationCall.clientIp(): String` aus `request.local.remoteAddress`; bei Loopback (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.1`) der letzte Eintrag von `X-Forwarded-For`, falls vorhanden.
   - In `backend/Backend.kt`: `class ZuVieleVersuche(val bisMs: Long) : Exception(ZU_VIELE_VERSUCHE)`.
 
 - [ ] **Step 1: Tests schreiben** (`AnmeldebremseTest`, feste Uhr):
-  - `nameNachFuenfGesperrt`: 5 Fehlschläge für `leser1` von `192.0.2.1` sperren `"Leser1"` auch von `192.0.2.9`. Nach 15 min ist die Sperre weg.
+  - `nameNachFuenfGesperrt`: 5 Fehlschläge für `leser1` von `192.0.2.1` sperren `"Leser1"` auch von `192.0.2.9`; nach 15 min frei.
   - `erfolgLoeschtName`: 4 Fehlschläge, Erfolg, 4 Fehlschläge → frei.
   - `ipNachZwanzigGesperrt` und `eineIpSperrtNichtDieAndere`.
-  - `speicherBegrenzt`: Mit `maxSchluessel = 3` und 5 Namen bleiben 3; der älteste ist weg.
-  - `ipAusForwardedNurVonLoopback` (Review Focus 3), mit einer Testroute im Testhost: `X-Forwarded-For: 198.51.100.7, 192.0.2.5` von `127.0.0.1` → `"192.0.2.5"`. Kommt derselbe Header nicht von Loopback (eigener `RequestConnectionPoint`), gilt `remoteHost`.
+  - `parallelNichtUeberLimit`: 50 Coroutinen rufen gleichzeitig `versuchen("leser1", ip)` und melden `fehlschlag()` → höchstens 5 bekommen einen `Versuch`.
+  - `tokenZaehltNurVerschiedene`: 30× derselbe unbekannte Hash → nicht gesperrt; 20 verschiedene → `tokenGesperrtBis` gesetzt, `versuchen` für eine Anmeldung von derselben IP geht weiter.
+  - `speicherBegrenzt`: je Map mit `maxSchluessel = 3` und 5 Schlüsseln bleiben 3; der älteste ist weg.
+  - `ipAusForwardedNurVonLoopback` (Review Focus 3), Testhost-Route mit `clientIp()`: `X-Forwarded-For: 198.51.100.7, 192.0.2.5` von `127.0.0.1` → `"192.0.2.5"`; ebenso von `::1` und `::ffff:127.0.0.1`; derselbe Header von `192.0.2.8` (eigener `RequestConnectionPoint`) → `"192.0.2.8"`.
 - [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*AnmeldebremseTest*'` → FAIL.
-- [ ] **Step 3: Umsetzen**: Zeitstempel je Schlüssel in einer `LinkedHashMap` mit `accessOrder`, unter einer Sperre.
+- [ ] **Step 3: Umsetzen**: Zeitstempel je Schlüssel in `LinkedHashMap` mit `accessOrder`, alles unter einer Sperre; Token-Zähler als Menge der Hashes mit Zeitstempel.
 - [ ] **Step 4: Grün prüfen**: `./gradlew :server:test` → PASS.
 - [ ] **Step 5: Commit**: `git commit -m "Server: Anmeldebremse je Name und IP (hinter Tailscale Serve)" -- <pfade>`
 
-### Task 5: `EigeneKonten` – Anmelden, Token prüfen, Widerruf, erster Admin
+### Task 5a: `EigeneKonten` – Anmelden, Token prüfen, Widerruf
 
 **Files:**
-- Create: `S/konten/EigeneKonten.kt`, `S/konten/ErsterAdmin.kt`
-- Modify: `backend/Backend.kt`, `bibliothek/Buch.kt`, `Routen.kt` (StatusPages, `/api/anmelden`, `aufrufer`), `web/WebRouten.kt` (`bearerToken`), `Main.kt` (`geheimDateiLesen`), alle unter `S/`
-- Test: `T/konten/EigeneKontenTest.kt`, `T/konten/ErsterAdminTest.kt`
+- Create: `S/konten/EigeneKonten.kt`
+- Modify: `S/backend/Backend.kt`, `S/bibliothek/Buch.kt`
+- Test: `T/konten/EigeneKontenTest.kt`
 
 **Interfaces:**
 - Consumes: `KontenDb`, `Passwoerter`, `Anmeldebremse`.
-- Produces `Backend.kt`: `data class Herkunft(val ip: String, val geraet: String)` mit `Herkunft.UNBEKANNT = Herkunft("", "Unbekanntes Gerät")`; `Konten.anmelden(benutzer, passwort, herkunft: Herkunft = Herkunft.UNBEKANNT)` (`AbsKonten` ignoriert sie); in `Konten` `val eigeneTokens: Boolean` (Vorgabe false) und `suspend fun abmelden(token: String)` (Vorgabe leer); `class NichtAngemeldet : Exception("Anmeldung abgelaufen")`.
-- Produces `Buch.kt`: `Aufrufer(token, laden, val intern: Boolean = false)` und `Aufrufer.system()` (Token `""`, `Ich("system", "system")`, für den Abgleich im Hintergrund).
-- Produces `EigeneKonten.kt`: `const val TOKEN_VERWEIS = "verweis:"`; `fun tokenHash(aufruferToken: String): String` (Präfix → Rest, sonst sha256-Hex); `internal fun neuesToken(zufall: SecureRandom): String`; `class EigeneKonten(db: KontenDb, bremse: Anmeldebremse, uhr = System::currentTimeMillis, zufall = SecureRandom(), cacheMs = 60_000L) : Konten`:
-  - `anmelden`: erst Bremse (`ZuVieleVersuche`); unbekannter Name → `dummyPruefen` + `AnmeldungAbgelehnt`; falsches Passwort oder inaktiv → `fehlschlag` + `AnmeldungAbgelehnt`; Erfolg → Token anlegen, bei `brauchtNeuHash` neu hashen, `erfolg`, `AnmeldeAntwort(token, konto.name)`.
-  - `ich(token)`: unbekannt, inaktiv oder falsches Format → `NichtAngemeldet`.
-  - `suspend fun konto(a: Aufrufer): Konto` (`a.intern` → Systemkonto mit Admin-Rechten, nie in der DB); `eigeneTokens = true`; `abmelden(token)` widerruft genau diesen Token; `widerrufen(hashes: Set<String>)`, `kontoVergessen(benutzerId: String)`, `beimWiderruf(hoerer: (Set<String>) -> Unit)`.
+- Produces `Backend.kt`: `data class Herkunft(val ip: String, val geraet: String)` mit `Herkunft.UNBEKANNT = Herkunft("", "Unbekanntes Gerät")`; `Konten.anmelden(benutzer, passwort, herkunft: Herkunft = Herkunft.UNBEKANNT)` (`AbsKonten` ignoriert sie); in `Konten` mit Vorgaben: `val eigeneTokens: Boolean = false`, `suspend fun abmelden(a: Aufrufer) {}`, `suspend fun ichAusVerweis(hash: String): Ich = throw NichtAngemeldet()`; `class NichtAngemeldet : Exception("Anmeldung abgelaufen")`.
+- Produces `Buch.kt` (`Aufrufer`): öffentlicher Konstruktor bleibt `Aufrufer(token, laden)`; der Hauptkonstruktor mit `intern: Boolean` und `verweis: String?` ist privat. Fabriken `Aufrufer.system()` (Token `""`, `Ich("system", "system")`, `intern = true`, für den Abgleich im Hintergrund) und `Aufrufer.webVerweis(hash: String, laden: suspend (String) -> Ich)` (`verweis = hash`, `ich()` lädt über den Hash). `val schluessel: String` = `"v:" + verweis` bzw. `token` (für PubProxy und Caches).
+- Produces `EigeneKonten.kt`: `const val TOKEN_VERWEIS = "verweis:"`; `fun Aufrufer.tokenHash(): String` (`verweis` oder sha256-Hex von `token`) und `fun schluesselHash(schluessel: String): String` dazu; `internal fun neuesToken(zufall: SecureRandom): String`; `class EigeneKonten(db: KontenDb, bremse: Anmeldebremse, uhr = System::currentTimeMillis, zufall = SecureRandom(), cacheMs = 60_000L) : Konten`:
+  - `anmelden`: `bremse.versuchen(name, herkunft.ip)` (wirft `ZuVieleVersuche`), dann Prüfung unter `Semaphore(2)`: unbekannter Name → `dummyPruefen`; sonst immer `pruefen` (auch inaktiv). Falsch oder inaktiv → `fehlschlag()` + `AnmeldungAbgelehnt`; Erfolg → Token anlegen, bei `brauchtNeuHash` neu hashen, `erfolg()`, `AnmeldeAntwort(token, konto.name)`.
+  - `ich(token)`: unbekannt, inaktiv oder falsches Format → `NichtAngemeldet`. `ichAusVerweis(hash)`: über `tokenKonto(hash)`, sonst `NichtAngemeldet`.
+  - `suspend fun konto(a: Aufrufer): Konto` (`a.intern` → Systemkonto mit Admin-Rechten, nie in der DB); `eigeneTokens = true`; `abmelden(a)` widerruft genau `a.tokenHash()`; `widerrufen(hashes: Set<String>)`, `kontoVergessen(benutzerId: String)`, `beimWiderruf(hoerer: (Set<String>) -> Unit)`.
+
+- [ ] **Step 1: Tests schreiben** (`EigeneKontenTest`, Temp-DB, feste Uhr):
+  - `anmeldenUndIch`: `anmelden("Leser1", "geheim-leser1")` → `benutzer == "leser1"`, Token 43 Zeichen, `ich(token).name == "leser1"`; der rohe Token steht nie in `token`.
+  - `falschesPasswortUndInaktiv`: beides `AnmeldungAbgelehnt`; ein inaktives Konto ruft `pruefen` trotzdem auf (zählender Passwort-Prüfer als Testhilfe); nach Sperren + `kontoVergessen` wirft `ich(alterToken)` `NichtAngemeldet`.
+  - `bcryptWirdArgon`: mit dem bcrypt-Hash aus Task 2 angemeldet → `pw_hash` beginnt mit `$argon2id$`, zweite Anmeldung gelingt.
+  - `hashAlsTokenAbgelehnt` (Review Focus 1): `ich(sha256(token))` und `ich("verweis:" + hash)` → `NichtAngemeldet`; nur `Aufrufer.webVerweis(hash, konten::ichAusVerweis).ich()` gelingt. Müll falscher Länge → `NichtAngemeldet` ohne DB-Abfrage (Zähler als Testhilfe).
+  - `systemNurUeberFabrik`: `Aufrufer.system().intern` ist true; `Aufrufer("x", …)` ist nie `intern` (der Konstruktor mit `intern` ist nicht aufrufbar, Kompilierung).
+  - `widerrufLeertCacheSofort`: `ich(t)` füllt den Cache, `tokenLoeschen` + `widerrufen(setOf(h))` → `ich(t)` wirft ohne Uhrvorlauf; der Hörer bekam `setOf(h)`.
+  - `bremseBeimAnmelden`: nach 5 Fehlversuchen wirft auch das richtige Passwort `ZuVieleVersuche`.
+  - `hoechstensZweiArgon`: 6 gleichzeitige Anmeldungen → nie mehr als 2 Prüfungen zugleich (Zähler im Test-Prüfer).
+- [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*EigeneKontenTest*'` → FAIL.
+- [ ] **Step 3: Umsetzen**: Hashen läuft auf `Dispatchers.Default`, nie unter `synchronized(db)`.
+- [ ] **Step 4: Grün prüfen**: `./gradlew :server:test` → PASS, Gate E2 leer.
+- [ ] **Step 5: Commit**: `git commit -m "Server: eigene Konten – Anmeldung, Tokens (SHA-256), Widerruf" -- <pfade>`
+
+### Task 5b: Erster Admin, Geheimdateien, Bremse in den Routen
+
+**Files:**
+- Create: `S/konten/ErsterAdmin.kt`
+- Modify: `S/Main.kt` (`geheimDateiLesen`), `S/Routen.kt` (StatusPages, `/api/anmelden`, `aufrufer`), `S/web/WebRouten.kt` (`bearerToken`)
+- Test: `T/konten/ErsterAdminTest.kt`, `T/konten/BremseRoutenTest.kt`
+
+**Interfaces:**
+- Consumes: `EigeneKonten`, `Anmeldebremse` (Tasks 4, 5a).
 - Produces `ErsterAdmin.kt`: `fun ersterAdminAnlegen(db: KontenDb, datei: Path?, log: Logger)`. Mit Konten: nichts (INFO, falls die Datei noch gesetzt ist). Sonst `name:passwort` (erster `:`) über `geheimDateiLesen`, `nameFehler`/`passwortFehler`, Admin anlegen. Ohne Konto und gültige Datei: `IllegalStateException("LIBER_KONTEN=eigen, aber kein Konto in liber.db: Übernahme (Etappe 3) oder LIBER_ERSTER_ADMIN_DATEI")`.
 - Produces `Main.kt`: `internal fun geheimDateiLesen(datei: Path, name: String): String?` (Kern von `adminTokenLesen`); keine Rechte-Warnung unter `$CREDENTIALS_DIRECTORY` bzw. `/run/credentials/` (E24).
-- Produces `Routen.kt`: StatusPages `NichtAngemeldet` → 401 «Anmeldung abgelaufen» plus `bremse.fehlschlag(null, clientIp())`, wenn das Application-Attribut `ANMELDEBREMSE` gesetzt ist; `ZuVieleVersuche` → 429 mit `Retry-After`. `/api/anmelden` übergibt `Herkunft(clientIp(), geraetName(UA))` mit `internal fun geraetName(ua: String?): String` (Entscheid 4). `aufrufer()` wirft `ZuVieleVersuche` bei gesperrter IP.
+- Produces `Routen.kt` – alles Folgende nur, wenn das Application-Attribut `ANMELDEBREMSE` gesetzt ist (unter `abs` und im Hybrid nie, dort bleibt alles wie 0.9.0):
+  - `aufrufer()`: Kommt ein Bearer, dessen Hash nicht bekannt ist, prüft es zuerst `tokenGesperrtBis(ip)` → `ZuVieleVersuche`. Ein gültiger Token wird nie gebremst.
+  - StatusPages: `NichtAngemeldet` → 401 «Anmeldung abgelaufen» plus `tokenUnbekannt(ip, hash)`; `ZuVieleVersuche` → 429 mit `Retry-After` (Sekunden).
+  - `/api/anmelden` übergibt `Herkunft(clientIp(), geraetName(UA))` mit `internal fun geraetName(ua: String?): String` (Entscheid 4).
 - Produces `WebRouten.kt`: `bearerToken()` liefert null für das Präfix `TOKEN_VERWEIS`.
 
 - [ ] **Step 1: Tests schreiben**:
-  - `EigeneKontenTest` (Temp-DB, feste Uhr):
-    - `anmeldenUndIch`: `anmelden("Leser1", "geheim-leser1")` → `benutzer == "leser1"`, Token 43 Zeichen, `ich(token).name == "leser1"`; der rohe Token steht nie in `token`.
-    - `falschesPasswortUndInaktiv`: beides `AnmeldungAbgelehnt`; nach Sperren + `kontoVergessen` wirft `ich(alterToken)` `NichtAngemeldet`.
-    - `bcryptWirdArgon`: mit dem bcrypt-Hash aus Task 2 angemeldet → `pw_hash` beginnt mit `$argon2id$`, zweite Anmeldung gelingt.
-    - `hashAlsTokenAbgelehnt` (Review Focus 1): `ich(sha256(token))` und `ich("verweis:x")` → `NichtAngemeldet` (den Verweis löst erst Task 6 auf, nur aus der Sitzung); Müll falscher Länge → `NichtAngemeldet` ohne DB-Abfrage (Zähler als Testhilfe).
-    - `widerrufLeertCacheSofort`: `ich(t)` füllt den Cache, `tokenLoeschen` + `widerrufen(setOf(h))` → `ich(t)` wirft ohne Uhrvorlauf; der Hörer bekam `setOf(h)`.
-    - `bremseBeimAnmelden`: nach 5 Fehlversuchen wirft auch das richtige Passwort `ZuVieleVersuche`. Testhost: 6 falsche `/api/anmelden` → 429 mit `Retry-After`; `Bearer verweis:<hash>` → 401.
   - `ErsterAdminTest`: leere DB + `admin1:geheim-admin1` → ein Admin, zweiter Start bleibt bei einem; ohne Datei bzw. mit `admin1:kurz` → `IllegalStateException`; Datei 0644 unter `CREDENTIALS_DIRECTORY` → keine Warnung (Logback-`ListAppender`), ausserhalb → Warnung.
-- [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*EigeneKontenTest*' --tests '*ErsterAdminTest*'` → FAIL.
-- [ ] **Step 3: Umsetzen**: Hashen läuft auf `Dispatchers.Default`, nie unter `synchronized(db)`.
+  - `BremseRoutenTest` (Testhost mit `EigeneKonten` und `ANMELDEBREMSE`):
+    - `sechsFalscheAnmeldungen429`: die sechste → 429 mit `Retry-After`.
+    - `alterTokenSperrtAnmeldungNicht` (Review Focus 3): 30 parallele Anfragen mit demselben alten Bearer → je 401, nie 429; danach `/api/anmelden` mit richtigem Passwort → 200.
+    - `vieleFremdeTokens429NurFuerUnbekannte`: 20 verschiedene unbekannte Bearer → der 21. bekommt 429; ein gültiger Bearer von derselben IP bekommt 200.
+    - `verweisAlsBearer401`: `Bearer verweis:<hash>` → 401.
+    - `ohneBremseWie090`: ohne Attribut gibt der sechste Fehlversuch 401 (neuer Test, ABS-Aufbau unverändert).
+- [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*ErsterAdminTest*' --tests '*BremseRoutenTest*'` → FAIL.
+- [ ] **Step 3: Umsetzen** wie unter Interfaces.
 - [ ] **Step 4: Grün prüfen**: `./gradlew :server:test` → PASS, Gate E2 leer.
-- [ ] **Step 5: Commit**: `git commit -m "Server: eigene Konten – Anmeldung, Tokens (SHA-256), Widerruf, erster Admin" -- <pfade>`
+- [ ] **Step 5: Commit**: `git commit -m "Server: erster Admin, Geheimdateien, Anmeldebremse in den Routen" -- <pfade>`
 
 ### Task 6: Web-Sitzung mit Token-Verweis, Abmelden widerruft
 
@@ -247,21 +286,20 @@
 - Test: `T/web/WebSitzungTokenTest.kt`
 
 **Interfaces:**
-- Consumes: `EigeneKonten`, `TOKEN_VERWEIS`, `tokenHash`.
+- Consumes: `EigeneKonten`, `Aufrufer.webVerweis`, `Aufrufer.tokenHash()` (Task 5a).
 - Produces:
-  - `WebSitzung(absToken, benutzer, tokenHash: String? = null)` und `fun WebSitzung.aufruferToken() = tokenHash?.let { TOKEN_VERWEIS + it } ?: absToken`.
-  - `WebSitzungen.anlegen(absToken, benutzer, tokenHash: String? = null)`. Mit `tokenHash` ist `abs_token` leer.
-  - `aufraeumen()` löscht mit den abgelaufenen Sitzungen auch ihre Tokens.
-  - `webToken()` liefert `aufruferToken()`.
-  - `EigeneKonten.ich("verweis:<hash>")` löst den Hash über `tokenKonto` auf. Das ist sicher, weil `bearerToken()` das Präfix abweist.
-  - `/web/anmelden` unter `konten.eigeneTokens`: Die Sitzung bekommt `tokenHash(antwort.token)`, der rohe Token wird verworfen. Gerät `"Web – " + geraetName(UA)`.
-  - `/web/abmelden` ruft zuerst `konten.abmelden(verweis)` auf.
-  - `POST /api/abmelden` (Bearer oder Sitzung) → `konten.abmelden(token)`, 204. Ohne Anmeldung ebenfalls 204.
+  - `WebSitzung(absToken, benutzer, tokenHash: String? = null)`; `WebSitzungen.anlegen(absToken, benutzer, tokenHash: String? = null)`, mit `tokenHash` ist `abs_token` leer.
+  - `WebSitzungen.beenden(id)` und `aufraeumen()` löschen den Token der Sitzung mit (abgelaufen, abgemeldet oder durch eine neue Anmeldung im selben Browser ersetzt).
+  - `ApplicationCall.aufrufer(konten)`: Bearer → `Aufrufer(token, konten::ich)`; sonst Sitzung mit `tokenHash` → `Aufrufer.webVerweis(hash, konten::ichAusVerweis)`, mit `absToken` → wie bisher. `token()`/`webToken()` liefern für Verweis-Sitzungen null (nur ABS-Pfade nutzen sie).
+  - `/web/anmelden` unter `konten.eigeneTokens`: Die Sitzung bekommt `sha256(antwort.token)`, der rohe Token wird verworfen. Gerät `"Web – " + geraetName(UA)`.
+  - `/web/abmelden` ruft zuerst `konten.abmelden(aufrufer)` auf.
+  - `POST /api/abmelden` (Bearer oder Sitzung) → `konten.abmelden(aufrufer)`, 204. Ohne Anmeldung ebenfalls 204.
 
 - [ ] **Step 1: Tests schreiben** (`WebSitzungTokenTest`, Testhost mit `EigeneKonten`):
   - `webAnmeldungSpeichertNurHash`: `abs_token == ""`, `token_hash` hat 64 Hex-Zeichen, und `/api/bibliothek` mit Cookie gibt 200.
-  - `verweisAlsBearerAbgelehnt` (Review Focus 1): `Bearer verweis:<token_hash aus der DB>` → 401 «Anmeldung fehlt».
+  - `verweisAlsBearerAbgelehnt` (Review Focus 1): `Bearer verweis:<token_hash aus der DB>` und `Bearer <token_hash>` → 401.
   - `abmeldenWiderruftToken`: Nach `/api/web/abmelden` ist die `token`-Zeile weg. Nach `POST /api/abmelden` gibt derselbe Bearer 401.
+  - `neueAnmeldungWiderruftAlteSitzung`: zweite Web-Anmeldung im selben Browser → der Token der ersten Sitzung ist weg.
   - `alteAbsSitzungUnterEigenUngueltig`: `abs_token = "jwt…"` ohne `token_hash` → 401.
   - `aufraeumenNimmtTokenMit`: Uhr + 31 Tage → der Token ist weg.
 - [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*WebSitzungTokenTest*'` → FAIL.
@@ -294,7 +332,7 @@
 - Produces (Routen): `fun Route.kontoRouten(konten: EigeneKonten?)` unter `/konto`:
   - `GET /geraete`, `DELETE /geraete/{id}` (204), `POST /ueberall-abmelden` (204), `PUT /passwort` (204, Body ≤ 4 KB).
   - Mit `null` antwortet jeder Pfad 503 `NUR_EIGENE_KONTEN`.
-- Produces (PubProxy): `PubProxy.vergessen(passt: (token: String) -> Boolean)`. Main hängt das mit `konten.beimWiderruf { hs -> pubProxy.vergessen { tokenHash(it) in hs } }` an.
+- Produces (PubProxy): `PubProxy.vergessen(passt: (token: String) -> Boolean)`. Der PubProxy schlüsselt künftig mit `Aufrufer.schluessel`; Main hängt den Widerruf mit `konten.beimWiderruf { hs -> pubProxy.vergessen { schluesselHash(it) in hs } }` an.
 
 - [ ] **Step 1: Tests schreiben** (`KontoRoutenTest`):
   - `geraeteListe`: Zwei Anmeldungen mit verschiedenem User-Agent ergeben zwei Geräte. Das eigene hat `diesesGeraet`; jede `id` hat 16 Zeichen.
@@ -319,7 +357,7 @@
 - Consumes: `EigeneKonten`, `Konto.rechte()`, `Bibliothek`, `fehlend`, `doppelteGruppen`, `dateinamenTitel`, `zuEintrag`.
 - Produces:
   - `class EigeneVerwaltung(val konten: EigeneKonten, val bibliothek: Bibliothek)`. Tasks 11–14 hängen weitere Felder mit Vorgabe an.
-  - `fun Route.eigeneVerwaltungRouten(e: EigeneVerwaltung, einst: Einstellungen, anfragenDb: AnfrageDb?, vorschlaege: VorschlagDienst?)` unter `/verwaltung`: Prüfmodus: Jede nicht lesende Methode gibt 503 `NUR_LESEN`. `GET /rechte` (für jedes Konto): `VerwaltungsRechte(r.admin, r.aendern, r.loeschen, r.hochladen, false, null, faehigkeiten = listOf(KONTO, KONTEN, IGNORIERLISTE, EIGENE_ANBIETER))`.
+  - `fun Route.eigeneVerwaltungRouten(e: EigeneVerwaltung, einst: Einstellungen, anfragenDb: AnfrageDb?, vorschlaege: VorschlagDienst?)` unter `/verwaltung`: Prüfmodus über ein eigenes Plugin `EigenerVerwaltungKontext` (nur `nurLesen`, ohne `RechteCache`/`AbsRechte`): jede nicht lesende Methode gibt 503 `NUR_LESEN`, bevor etwas gelesen wird. `GET /rechte` (für jedes Konto): `VerwaltungsRechte(r.admin, r.aendern, r.loeschen, r.hochladen, false, null, faehigkeiten = listOf(KONTO, KONTEN, IGNORIERLISTE, EIGENE_ANBIETER))`.
     - `GET /uebersicht` braucht `admin || aendern || loeschen`.
     - `POST /scan` ist nur für Admins und gibt 202.
     - Nur Admin: `GET /konten` → `List<KontoInfo>`, `POST /konten` → 201 `KontoInfo`. `PUT /konten/{id}` (`KontoAendern`) → `KontoInfo`, `PUT /konten/{id}/passwort` → 204, `DELETE /konten/{id}` → 204.
@@ -353,7 +391,7 @@
 - Produces (`app.liber.server.fortschritt`):
   - `const val HOERBUCH_SCHLUSS_S = 10.0`
   - `internal fun fortschrittNeu(alt: Lesestand?, id: String, f: FortschrittSetzen, jetzt: Long): Lesestand`: Grundlage ist `lokalNeu`. Ausser bei `vonVorn`: Ist `f.sekunden != null`, `f.dauer > 0` und `f.dauer - f.sekunden < 10`, dann gelten `fertig = true`, `anteil = 1` und `fertigAm = alt?.fertigAm ?: jetzt`. `aktualisiert = max(jetzt, (alt?.aktualisiert ?: 0) + 1)`.
-  - `class FortschrittDb(db: AnfrageDb)`: `von(benutzer, buch): Lesestand?` und `alle(benutzer): List<Lesestand>` (neueste zuerst). `aendern(benutzer, buch, dauer: Double?, neu: (Lesestand?) -> Lesestand): Lesestand` in einer Transaktion; `begonnen` wird einmal gesetzt. `lokaleNachtragen(): Int` (Entscheid 10).
+  - `class FortschrittDb(db: AnfrageDb)`: `von(benutzer, buch): Lesestand?` und `alle(benutzer): List<Lesestand>` (neueste zuerst). `aendern(benutzer, buch, dauer: Double?, neu: (Lesestand?) -> Lesestand): Lesestand` in einer Transaktion; `begonnen` wird einmal gesetzt. `lokaleNachtragen(): Int` kopiert nach Entscheid 10 (Quelle bleibt stehen, idempotent).
   - `class EigeneFortschritte(db: FortschrittDb, bib: BibliothekDb, uhr = System::currentTimeMillis) : Fortschritte`: Jede Methode ruft zuerst `a.ich()` auf. `weiter`: nicht fertig und (Sekunden > 0 oder Anteil > 0), nach `aktualisiert` absteigend, nur Bücher, die in `buch` stehen. `setzen` schreibt direkt durch, auch rückwärts; ein unbekanntes Buch gibt `NichtGefunden`.
 
 - [ ] **Step 1: Tests schreiben** (`EigeneFortschritteTest`, 2 Bücher über `BibliothekDb.speichern`, Konten `leser1`/`leser2`):
@@ -361,10 +399,10 @@
   - `hoerbuchAutoFertigAmEnde`: 995/1000 → fertig. Danach 10/1000 → bleibt fertig. Ein frisches Buch mit 989/1000 → nicht fertig.
   - `onlineRueckwaertsGehtDurch`: 0.8, dann 0.3 → 0.3.
   - `serveruhrUndMonoton`: Gleiche Uhrzeit zweimal → das zweite `aktualisiert` ist um 1 grösser.
-  - `uhrabweichungEinsStunde` (Spec-Entscheid 2, Serverseite): Zwei Geräte schreiben; die Gerätezeit (±1 h) steckt nur im Testablauf, nicht im Protokoll. `aktualisiert` folgt allein der Serveruhr. Die App-Seite prüft Task 17.
+  - `uhrabweichungEinsStunde` (Spec-Entscheid 2, Serverseite): Zwei Geräte schreiben; die Gerätezeit (±1 h) steckt nur im Testablauf, nicht im Protokoll. `aktualisiert` folgt allein der Serveruhr. Die App-Seite prüft Task 17a.
   - `weiterUndVerlauf`: «Weiter» enthält nur das angefangene, nicht fertige Buch, das neueste zuerst. Die bestehende Funktion `verlauf(…)` zeigt das fertige Buch mit `fertigAm`.
   - `andererBenutzerSiehtNichts`.
-  - `lokaleNachtragen`: Eine Zeile für `leser1` wandert nach `fortschritt`, eine für `fremd-uuid` bleibt in `fortschritt_lokal`. Bei einem Konflikt gewinnt das neuere `aktualisiert`; die Rückgabe ist 1.
+  - `lokaleNachtragen`: Eine Zeile für `leser1` steht danach in `fortschritt` (`begonnen == aktualisiert`) **und** weiter in `fortschritt_lokal`; eine für `fremd-uuid` wird nicht kopiert. Ist `fortschritt` neuer, bleibt er; Rückgabe 1. Ein zweiter Aufruf kopiert nichts (Rückgabe 0).
   - `locatorZuLang422`: Ein Locator über 4096 Bytes wirft `UngueltigeEingabe`.
 - [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*EigeneFortschritteTest*'` → FAIL.
 - [ ] **Step 3: Umsetzen** wie unter Interfaces.
@@ -408,7 +446,7 @@
 | `"A. B. Muster"` | `["A. B. Muster"]` |
 
   - `orakelVergleich`: Mit `ABS_PARSE_NAME` (Pfad zur JS-Datei) und `node` im PATH vergleicht er 200 Namen aus einem festen Wortvorrat (fester Seed) mit `node -e`. Ohne beides wird er übersprungen (`assumeTrue`), auch unter `LIBER_TESTS_STRENG`; er ist nur lokal.
-  - Bestehende Namens-Erwartungen, die ABS anders sieht, ändern sich. Jede geänderte Zeile steht mit ABS-Ergebnis im Bericht (Gate-Ausnahme E26).
+  - Bestehende Namens-Erwartungen, die ABS anders sieht, ändern sich. Jede geänderte Zeile steht mit ABS-Ergebnis im Bericht (Gate-Ausnahme E26). Der Bericht vermerkt auch, dass der nächste Rescan im Live-Hybrid Autoren und Sprecher bestehender Bücher ändern kann (nur ohne `von_hand`).
 - [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*NamenTest*'` → FAIL.
 - [ ] **Step 3: Umsetzen**: `parseFullName` Schritt für Schritt (Spitzname, Suffix, Titel, Präfix, Komma-Form). Gebraucht werden nur `first`, `middle` und `last`.
 - [ ] **Step 4: Grün prüfen**: `./gradlew :server:test` → PASS; zusätzlich `ABS_PARSE_NAME=<pfad> nix shell nixpkgs#nodejs -c ./gradlew :server:test --tests '*NamenTest*'` → PASS.
@@ -428,8 +466,9 @@
   - `ignorieren(z: BuchZeile, grund: String, seit: Long): Long`, ersetzt die alte Signatur.
   - `ignoriertEntfernen(id: Long): Ignoriert?` und `buchLoeschen(id: String)`.
 - Produces im Scan:
-  - `Bestand(zeilen, ignoriert: List<Ignoriert>, …)` nach Entscheid 14. Veraltete Einträge kommen über `Bestand.veralteteIgnorierte: Set<Long>` heraus, und der Scanner löscht sie.
-  - Identität: Ein Pfadtreffer auf eine `fehltSeit`-Zeile, bei der Fingerprint und Grösse verschieden sind, zählt nicht als Treffer.
+  - `Scanner(…, eigeneRegeln: Boolean = false)`; `NativeDienst` setzt es bei `einst.konten == EIGEN`. Ohne Schalter: Ignorieren nach Pfad oder `(dev, ino)` und keine Pfad-Wiederverwendung (Etappe 1).
+  - `Bestand(zeilen, ignoriert: List<Ignoriert>, eigeneRegeln, …)` nach Entscheid 14; `nachPfad` bevorzugt die Zeile ohne `fehlt_seit`. Veraltete Einträge kommen über `Bestand.veralteteIgnorierte: Set<Long>` heraus, und der Scanner löscht sie.
+  - Identität: Ein Pfadtreffer auf eine `fehltSeit`-Zeile, bei der Fingerprint und Grösse verschieden sind, zählt nicht als Treffer (neue ID, WARN mit relpfad).
 - Produces in `NativeVerwaltung`:
   - `class NativeVerwaltung(db: BibliothekDb, cover: CoverAblage, scanner: Scanner?, uhr = System::currentTimeMillis)`.
   - `suspend fun eintragEntfernen(id, grund: EntfernGrund, alle: List<Buch>)` (shared `EntfernGrund`):
@@ -441,20 +480,21 @@
 - Produces als Routen:
   - `DELETE /eintrag/{id}?grund=fehlt|doppelt`: Recht `loeschen`, 204. Danach `buchGeloescht` und `veraltet` wie unter ABS.
   - `GET /ignoriert` (Recht `loeschen` oder Admin).
-  - `DELETE /ignoriert/{id}` → 204, ein unbekannter Eintrag 404.
+  - `DELETE /ignoriert/{id}` (Recht `loeschen` oder Admin) → 204, ein unbekannter Eintrag 404.
 - Produces in `EigeneVerwaltung`: neues Feld `val verwaltung: NativeVerwaltung? = null`.
 
 - [ ] **Step 1: Tests schreiben**:
   - `IgnorierlisteTest` (Scanner, Temp-Wurzel mit `TestMedien`):
     - `entferntBleibtNachRescanWeg` (Prüfliste der Spec): `ignorieren` + `buchLoeschen`, dann Vollscan → das Buch fehlt in `alle()`.
     - `anderesBuchAmIgnoriertenPfad`: Andere Grösse und anderer Inhalt → das Buch ist da (neue ID), der Eintrag ist weg. `inodeNurMitGleicherGroesse`.
-    - `wiederverwendeterPfadNachFehlen`: Buch A mit Fortschritt. Datei löschen, scannen → A fehlt. Buch B am selben Pfad, scannen → B hat eine neue ID, A ist weiter fehlend und hat seinen Fortschritt.
+    - `wiederverwendeterPfadNachFehlen`: Buch A mit Fortschritt. Datei löschen, scannen → A fehlt. Buch B am selben Pfad, scannen → B hat eine neue ID, der Stapel schreibt ohne Fehler, A ist weiter fehlend mit Fortschritt und steht in `fehlend(…)`; das Log hat eine WARN.
+    - `hybridUnveraendert` (neuer Test, `eigeneRegeln = false`): dieselben Abläufe ergeben das Etappe-1-Verhalten (B übernimmt A per Pfad; Ignorieren nur nach Pfad/ino).
     - `ersetzteDateiBehaeltId`: Datei ersetzen ohne Scan dazwischen → gleiche ID.
   - `EintragEntfernenTest` (Testhost):
     - `fehltNurWennFehlt`: Ein vorhandenes Buch → 409. Ein fehlendes → 204, danach steht es in `GET /ignoriert`.
     - `doppeltNurInGruppe`: Ohne Doppel → 409. Mit Doppel → 204, die Datei existiert weiter.
     - `zuruecknehmen`: 204; nach dem angestossenen Scan ist das Buch wieder da.
-    - `rechte`: Ohne `loeschen` → 403.
+    - `rechte`: Ohne `loeschen` → 403 für `DELETE /eintrag` und `DELETE /ignoriert/{id}`; Admin ohne `loeschen`-Haken darf (Admin hat alle Rechte).
 - [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*IgnorierlisteTest*' --tests '*EintragEntfernenTest*'` → FAIL.
 - [ ] **Step 3: Umsetzen** wie unter Interfaces; bestehende Tests ändern sich nur im Aufbau.
 - [ ] **Step 4: Grün prüfen**: `./gradlew :server:test` → PASS, Gate E2 leer.
@@ -475,10 +515,12 @@
   - `NativeVerwaltung.coverSetzen(id, bytes, quelle)` mit `quelle` = `hochgeladen` oder `abgleich`: Es speichert das Bild über `CoverAblage.speichern`. Danach setzt es `von_hand += "cover"`, `cover` und `cover_hash` und erhöht `geaendert`.
   - Routen wie unter ABS: `GET`/`PUT /buch/{id}/metadaten` (Recht `aendern`, 400 `"Ungültig: <feld>"`). `PUT /buch/{id}/cover` (Recht `aendern && hochladen`; 411/413/415/429/408 wie unter ABS).
   - `EigeneVerwaltung`: neues Feld `coverUploads: CoverUploads = CoverUploads()`.
+  - Scanner (Entscheid 20): prüfen, dass jeder Schreibweg über `neuBerechnen` geht und `geaendert` nur bei Inhaltsänderung wächst; Testhaken `Scanner.vorSchreiben: (() -> Unit)?` (nur Tests) zwischen Extraktion und Stapel-Schreiben.
 
 - [ ] **Step 1: Tests schreiben** (`MetadatenNativTest`, gescanntes EPUB):
   - `bearbeitenUeberstehtRescan` (Anti-Ziel der Spec): Titel per `PUT` → 200 mit neuem `stand`. Ein Rescan ohne Änderung und einer mit neuem OPF-Titel behalten den Titel von Hand. `von_hand` enthält `"titel"`, aber nicht `"autoren"`; der Autor folgt der Datei.
   - `standKonflikt`: Ein alter `stand` → 409.
+  - `keinVerlorenesUpdate` (K3): `vorSchreiben` setzt während eines Rescans per `PUT` einen neuen Titel und ein Cover → nach dem Scan stehen beide, `von_hand` hat `titel` und `cover`. Rot-Nachweis: ohne `neuBerechnen` (alte Zeile geschrieben) wird der Test rot.
   - `sucheFolgt`: Das neue Wort findet das Buch, das alte nicht mehr.
   - `coverUploadUeberstehtRescan`: PNG → 204, die Cover-Route liefert den neuen Hash, und ein Rescan ändert nichts.
   - `coverNurBilder`: SVG → 415, ohne Länge → 411, über 10 MB → 413.
@@ -501,38 +543,38 @@
 - Produces:
   - `interface Zugang { suspend fun lesen(a: Aufrufer); suspend fun rechte(a: Aufrufer): Rechte }`: `AdminZugang(istAdmin)`: wie `nurAdmin` (E18); ein Admin hat alle Rechte, sonst gilt `KEINE`. `KontoZugang(konten: EigeneKonten)`: `lesen` = `konto(a)`, `rechte` = `konto.rechte()`.
   - `NativeBibliothek(db, wurzeln, cover, scanner, zugang: Zugang)` wird der Hauptkonstruktor. Die alte Signatur mit `istAdmin` bleibt als zweiter Konstruktor, damit bestehende Tests unverändert bauen.
-  - `loeschen(a, id)`: Ohne Recht `loeschen` → false. Mit `AdminZugang` weiter 503 «Im Probebetrieb nicht verfügbar» (Hybrid). Mit `KontoZugang`: `buchDateienLoeschen`, `buchLoeschen`, `cover.entfernen`, dann true.
+  - `loeschen(a, id)`: Ohne Recht `loeschen` → false. Mit `AdminZugang` weiter 503 «Im Probebetrieb nicht verfügbar» (Hybrid). Mit `KontoZugang`: Ablauf wie unten (Papierkorb), dann true.
   - `scanAnstossen` braucht `admin`.
-  - `internal fun buchDateienLoeschen(wurzel: Path, buchPfad: Path)` (Entscheid 16): Wirft `PfadVerboten`, `NichtGefunden` oder `NichtVerfuegbar(SCHREIBGESCHUETZT)`. Vorher prüft es die Schreibbarkeit des Elternordners, damit bei 503 nichts verändert ist.
+  - `internal fun inPapierkorb(wurzel: Path, buchPfad: Path, buchId: String): Path` (Entscheid 16): prüft real, verschiebt mit `ATOMIC_MOVE` nach `<wurzel>/.liber-papierkorb/<buchId>-<zeit>`; wirft `PfadVerboten`, `NichtGefunden` oder `NichtVerfuegbar(SCHREIBGESCHUETZT)` (dann ist nichts verändert).
+  - `internal fun papierkorbLeeren(eintrag: Path)` löscht mit `SecureDirectoryStream` (sonst `walkFileTree` ohne `FOLLOW_LINKS`), Symlinks als Link; `fun papierkorbAufraeumen(wurzeln)` beim Start von `NativeDienst`.
+  - Ablauf in `loeschen`: `inPapierkorb` → `buchLoeschen` + `cover.entfernen` → `papierkorbLeeren` (Fehler dort nur WARN).
   - `NativeDienst(…, zugang: Zugang? = null)`; null heisst `AdminZugang(istAdmin)`.
 
 - [ ] **Step 1: Tests schreiben**:
   - `LoeschenTest` (Temp-Wurzel):
-    - `einzeldateiUndOrdner`: Ein EPUB und ein Hörbuch-Ordner mit `CD 1` sind weg, die Wurzel steht.
+    - `einzeldateiUndOrdner`: Ein EPUB und ein Hörbuch-Ordner mit `CD 1` sind weg, die Wurzel steht, `.liber-papierkorb` ist leer.
+    - `papierkorbWirdNichtGescannt`: ein Rest in `.liber-papierkorb/…` (Start ohne Aufräumen) erscheint nach einem Vollscan und im Watcher nicht als Buch; `papierkorbAufraeumen` leert ihn.
     - `symlinkImOrdnerFolgtNicht`: Ein Link nach `<tmp>/aussen/wichtig.txt` → die Datei existiert weiter, der Link ist weg. Rot-Nachweis mit `FOLLOW_LINKS` im Bericht. `buchpfadIstSymlinkNachAussen`, `relpfadMitPunktPunkt`, `wurzelSelbst` → je `PfadVerboten`, und das Ziel bleibt.
-    - `schreibgeschuetztMeldet503UndBehaeltZeile` (Review Focus 5): Elternordner auf `chmod 555`; als root mit `assumeFalse` überspringen. `DELETE /api/buch/{id}` → 503. Zeile, Fortschritt, Anfrage und Dateien bleiben.
+    - `schreibgeschuetztMeldet503UndBehaeltZeile` (Review Focus 5): Wurzel auf `chmod 555` (Verschieben scheitert); als root mit `assumeFalse` überspringen. `DELETE /api/buch/{id}` → 503. Zeile, Fortschritt, Anfrage und Dateien bleiben.
   - `ZugangTest` (Testhost, `KontoZugang`):
     - `normaleKontenLesen`: `leser1` ohne Rechte bekommt 200 (kein 403 aus E18).
     - `loeschenNurMitRecht`: Ohne Recht 403 «Keine Berechtigung zum Löschen». Mit Recht 204, die Dateien sind weg, und `GET` gibt 404.
     - `falschesBuchLoeschtDateien`: Mit einer eigenen Anfrage gibt `POST /falsch` 200, die Dateien sind weg, und das Release ist gesperrt.
     - `hybridUnveraendert` (neuer Test): Mit `AdminZugang` bleibt es beim 503.
 - [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*LoeschenTest*' --tests '*ZugangTest*'` → FAIL.
-- [ ] **Step 3: Umsetzen** mit `toRealPath` beider Pfade, dann `Files.walkFileTree(real, emptySet(), Int.MAX_VALUE, …)` mit `deleteIfExists` (Ordner in `postVisitDirectory`).
+- [ ] **Step 3: Umsetzen** wie unter Interfaces; `toRealPath` beider Pfade vor dem Verschieben.
 - [ ] **Step 4: Grün prüfen**: `./gradlew :server:test` → PASS.
 - [ ] **Step 5: Commit**: `git commit -m "Server: Zugang je Konto, Löschen mit Dateien (Pfadprüfung, keine Symlinks, schreibgeschützt = 503)" -- <pfade>`
 
-### Task 14: Anbieter – Open Library, Google Books, Audible, iTunes
+### Task 14a: Anbieter – Open Library, Google Books, Audible, iTunes; Cache und Backoff
 
 **Files:**
 - Create (`S/verwaltung/anbieter/`): `Anbieter.kt`, `AnbieterCache.kt`, `AnbieterDienst.kt`, `OpenLibraryAnbieter.kt`, `GoogleBooksAnbieter.kt`, `AudibleAnbieter.kt`, `ItunesAnbieter.kt`
-- Modify (`S/verwaltung/`):
-  - `TrefferRegister.kt` wird generisch; `VerwaltungRouten.kt` nutzt im Aufbau `TrefferRegister<AbsTreffer>`.
-  - `eigen/EigeneVerwaltungRouten.kt`, `eigen/NativeVerwaltung.kt`.
-- Test: `T/verwaltung/anbieter/AnbieterTest.kt`, `T/verwaltung/eigen/AbgleichNativTest.kt`, Fixtures `server/src/test/resources/anbieter/{openlibrary,google,audible,itunes}.json` (je ≤ 5 KB, erfundene Bücher)
+- Test: `T/verwaltung/anbieter/AnbieterTest.kt`, Fixtures `server/src/test/resources/anbieter/{openlibrary,google,audible,itunes}.json` (je ≤ 5 KB, erfundene Bücher)
 
 **Interfaces:**
 - Produces (`app.liber.server.verwaltung.anbieter`):
-  - `@Serializable data class AnbieterTreffer(titel: String, untertitel: String? = null, autoren: List<String> = emptyList(), sprecher: List<String> = emptyList(), jahr: String? = null, beschreibung: String? = null, isbn: String? = null, asin: String? = null, reihe: String? = null, reihenNummer: String? = null, coverUrl: String? = null, coverSpeicherbar: Boolean = true)`. `beschreibung` ist Text (`htmlZuText`, Grenzen E8).
+  - `@Serializable data class AnbieterTreffer(titel: String, untertitel: String? = null, autoren: List<String> = emptyList(), sprecher: List<String> = emptyList(), jahr: String? = null, beschreibung: String? = null, isbn: String? = null, asin: String? = null, reihe: String? = null, reihenNummer: String? = null, coverUrl: String? = null, coverSpeicherbar: Boolean = true)` mit `fun gekappt(): AnbieterTreffer` (Grenzen E8). `beschreibung` ist Text (`htmlZuText`).
   - `interface Anbieter { val name: String; suspend fun suchen(titel: String, autor: String): List<AnbieterTreffer> }`; `name` ist ein Wert aus `METADATEN_ANBIETER`.
   - `class AnbieterFehler(val status: Int?) : Exception()`
   - Die vier Anbieter, je mit Konstruktor `(http, …, basis)`:
@@ -545,44 +587,75 @@
 | `ItunesAnbieter(http, basis = "https://itunes.apple.com")` | `/search?term=…&entity=audiobook&media=audiobook&country=de&limit=20` | Cover `artworkUrl100`, `coverSpeicherbar = false` |
 
   - `class AnbieterCache(db: AnfrageDb, uhr)`: `holen(anbieter, schluessel)` (nur jünger als 30 Tage), `ablegen`, `aufraeumen`; Schlüssel `normalisiert(titel) + "\u0000" + normalisiert(autor)`.
-  - `class AnbieterDienst(anbieter: List<Anbieter>, cache: AnbieterCache, uhr)`, `suspend fun suchen(name, titel, autor)`: Cache, sonst Anbieter (10 s, ≤ 2 MB); 429/403 → Backoff + `NichtVerfuegbar(ANBIETER_BREMST)`; Netz, 5xx, kaputtes JSON → `AnbieterFehler` → 502 `ANBIETER_WEG`.
-  - `TrefferRegister<T>(kappen: (T) -> T, …)`: `ablegen(benutzerId, buchId, t: T): String`, `holen(…): T?`.
+  - `class AnbieterDienst(anbieter: List<Anbieter>, cache: AnbieterCache, uhr)`, `suspend fun suchen(name, titel, autor)`: Cache, sonst Anbieter (10 s, ≤ 2 MB); 429/403 → Backoff (Entscheid 17) + `NichtVerfuegbar(ANBIETER_BREMST)`; Netz, 5xx, kaputtes JSON → `AnbieterFehler`.
+  - `fun anbieterHttp(): HttpClient` ohne Weiterleitungen, mit dem User-Agent aus Entscheid 17.
+
+- [ ] **Step 1: Tests schreiben** (`AnbieterTest`, MockEngine, Fixtures):
+  - `openLibraryFelder`.
+  - `googleOhneUndMitKey` (Key im Query, in keiner Fehlermeldung und keinem Log).
+  - `audibleFelder` (Sprecher, Reihe mit Nummer, HTML → Text).
+  - `itunesCoverNichtSpeicherbar`.
+  - `cacheDreissigTage` (zweiter Aufruf ohne HTTP, nach 31 Tagen wieder).
+  - `backoffBei429` (`Retry-After: 120` → `ANBIETER_BREMST`, nach 60 s ohne HTTP, nach 121 s wieder; ohne Header 15 min, dann 30 min).
+  - `kaputteAntwortWirdFehler` (HTML, 3 MB, 500 → `AnbieterFehler`; 200-KB-Beschreibung mit Steuerzeichen gekürzt und bereinigt).
+- [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*AnbieterTest*'` → FAIL.
+- [ ] **Step 3: Umsetzen** wie unter Interfaces.
+- [ ] **Step 4: Grün prüfen**: `./gradlew :server:test` → PASS.
+- [ ] **Step 5: Commit**: `git commit -m "Server: eigene Metadaten-Anbieter mit Cache und Backoff" -- <pfade>`
+
+### Task 14b: Treffer suchen und übernehmen nativ
+
+**Files:**
+- Modify (`S/verwaltung/`): `TrefferRegister.kt` (generisch), `VerwaltungRouten.kt` (Aufbau: `TrefferRegister<AbsTreffer>`), `eigen/EigeneVerwaltungRouten.kt`, `eigen/NativeVerwaltung.kt`
+- Test: `T/verwaltung/eigen/AbgleichNativTest.kt`
+
+**Interfaces:**
+- Consumes: `AnbieterDienst`, `AnbieterTreffer` (Task 14a), `CoverVorschau`, `NativeVerwaltung.coverSetzen`, `metadatenPruefen`.
+- Produces:
+  - `TrefferRegister<T>(kappen: (T) -> T, …)`: `ablegen(benutzerId, buchId, t: T): String`, `holen(…): T?`. ABS nutzt `TrefferRegister<AbsTreffer>(kappen = <bisherige Kappung>)`.
   - `NativeVerwaltung.trefferUebernehmen(id, t, felder: Set<TrefferFeld>, stand: Long, coverBytes: ByteArray?): MetadatenStand`; bei `!t.coverSpeicherbar` wird `COVER` still übergangen.
-  - Routen: `GET /buch/{id}/treffer` (Recht `aendern`, ≤ 20); `GET /treffer/{trefferId}/cover` über `CoverVorschau`; `POST /buch/{id}/abgleich` (Cover nur mit `hochladen`, geholt über `CoverVorschau` ≤ `MAX_COVER_BYTES`, misslingt es → 502 `COVER_NICHT_GELADEN` ohne Änderung; 422, wenn das Ergebnis `metadatenPruefen` nicht besteht).
-  - `EigeneVerwaltung`: neu `anbieter: AnbieterDienst? = null`, `coverVorschau: CoverVorschau? = null`, `treffer: TrefferRegister<AnbieterTreffer>`.
+  - Routen (alle Recht `aendern`): `GET /buch/{id}/treffer` (≤ 20; `AnbieterFehler` → 502 `ANBIETER_WEG`); `GET /treffer/{trefferId}/cover` über `CoverVorschau` (Recht `aendern` wie unter ABS, nur eigene Treffer); `POST /buch/{id}/abgleich` (Cover nur zusätzlich mit `hochladen`, geholt über `CoverVorschau` ≤ `MAX_COVER_BYTES`, misslingt es → 502 `COVER_NICHT_GELADEN` ohne Änderung; 422, wenn das Ergebnis `metadatenPruefen` nicht besteht).
+  - `EigeneVerwaltung`: neu `anbieter: AnbieterDienst? = null` (null → 503 `ANBIETER_WEG`), `coverVorschau: CoverVorschau? = null`, `treffer: TrefferRegister<AnbieterTreffer> = TrefferRegister(kappen = AnbieterTreffer::gekappt)`.
 
-- [ ] **Step 1: Tests schreiben**:
-  - `AnbieterTest` (MockEngine, Fixtures):
-    - `openLibraryFelder`.
-    - `googleOhneUndMitKey` (Key im Query, in keiner Fehlermeldung).
-    - `audibleFelder` (Sprecher, Reihe mit Nummer, HTML → Text).
-    - `itunesCoverNichtSpeicherbar`.
-    - `cacheDreissigTage` (zweiter Aufruf ohne HTTP, nach 31 Tagen wieder).
-    - `backoffBei429` (`Retry-After: 120` → `ANBIETER_BREMST`, nach 60 s ohne HTTP, nach 121 s wieder).
-    - `kaputteAntwortWird502` (HTML, 3 MB, 500 → `AnbieterFehler`; 200-KB-Beschreibung mit Steuerzeichen gekürzt und bereinigt).
-  - `AbgleichNativTest` (Testhost): `trefferUndUebernehmen` (`von_hand` hat Titel und Autoren); `coverUebernehmen` (Vorschau-MockEngine `covers.openlibrary.org`, Bild gespeichert); `itunesNurText` (`[TITEL, COVER]` → nur Titel, Cover-Hash gleich, kein Download); `keineUrlVomClient`; `abgelaufenerTreffer404`.
-- [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*AnbieterTest*' --tests '*AbgleichNativTest*'` → FAIL.
-- [ ] **Step 3: Umsetzen**: eigener HttpClient ohne Weiterleitungen, mit dem User-Agent aus Entscheid 17. Die Cover-Hosts stehen schon in `VORSCHAU_HOSTS` bzw. `VORSCHAU_ENDUNGEN`.
+- [ ] **Step 1: Tests schreiben** (`AbgleichNativTest`, Testhost):
+  - `trefferUndUebernehmen` (`von_hand` hat Titel und Autoren).
+  - `coverUebernehmen` (Vorschau-MockEngine `covers.openlibrary.org`, Bild gespeichert).
+  - `itunesNurText` (`[TITEL, COVER]` → nur Titel, Cover-Hash gleich, kein Download).
+  - `coverVorschauNurMitRecht` (`leser1` ohne `aendern` → 403).
+  - `keineUrlVomClient`; `abgelaufenerTreffer404`; `anbieterWeg502`.
+- [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*AbgleichNativTest*'` → FAIL.
+- [ ] **Step 3: Umsetzen** wie unter Interfaces.
 - [ ] **Step 4: Grün prüfen**: `./gradlew :server:test` → PASS, Gate E2 leer.
-- [ ] **Step 5: Commit**: `git commit -m "Server: eigene Metadaten-Anbieter (Open Library, Google Books, Audible, iTunes-Vorschau) mit Cache und Backoff" -- <pfade>`
+- [ ] **Step 5: Commit**: `git commit -m "Server: Treffer der eigenen Anbieter suchen und übernehmen (iTunes nur Text)" -- <pfade>`
 
-### Task 15: Verdrahtung `nativ`+`eigen`, E24-Altlasten, Nachweis «kein ABS-Aufruf»
+### Task 15a: `ServerTeile` – Main ohne Verhaltensänderung zerlegen
+
+**Files:**
+- Modify: `S/Main.kt`
+- Test: `T/ServerTeileTest.kt`
+
+**Interfaces:**
+- Produces in `Main.kt`: `data class ServerHttp(val abs: HttpClient, val shelfmark: HttpClient, val anbieter: HttpClient, val coverVorschau: HttpClient, val openLibrary: HttpClient)` (Vorgaben = heutige Fabriken); `class ServerTeile(…)` mit allem, was `liber` braucht, plus `nativ: NativeDienst?`; `internal fun serverTeileBauen(einst: Einstellungen, http: ServerHttp): ServerTeile`; `fun Application.liber(teile: ServerTeile)`; `main()` ruft nur noch diese beiden. Nur Umbau: `abs` und `nativ`+`abs` bauen genau dasselbe wie heute.
+
+- [ ] **Step 1: Tests schreiben** (`ServerTeileTest`):
+  - `absWie090`: `LIBER_BACKEND=abs` → `backend.art == ABS`, Verwaltung vorhanden, kein `NativeDienst`; `/api/status` 200, `/api/bibliothek` geht an die ABS-MockEngine.
+  - `hybridWie090`: `nativ` ohne `LIBER_KONTEN` → `konten` ist `AbsKonten`, Bibliothek ist `HybridBibliothek`, `/api/verwaltung/rechte` → 503.
+- [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*ServerTeileTest*'` → FAIL.
+- [ ] **Step 3: Umsetzen**: Code aus `main()` unverändert verschieben.
+- [ ] **Step 4: Grün prüfen**: `./gradlew :server:test` → PASS, Gate E2 leer.
+- [ ] **Step 5: Commit**: `git commit -m "Server: Main in ServerTeile zerlegt (ohne Verhaltensänderung)" -- <pfade>`
+
+### Task 15b: Verdrahtung `nativ`+`eigen`, E24-Altlasten, Nachweis «kein ABS-Aufruf»
 
 **Files:**
 - Modify: `S/Main.kt`, `S/anfrage/Abgleich.kt`, `S/bibliothek/NativeDienst.kt`, dazu alle Texte, die `rg -n "Admin-Token|Admin-Schlüssel" server/src/main` findet
 - Test: `T/EigenerBetriebTest.kt`
 
 **Interfaces:**
-- Consumes: alle vorigen Tasks.
-- Produces in `Main.kt`:
-  - `data class ServerHttp(val abs: HttpClient, val shelfmark: HttpClient, val anbieter: HttpClient, val coverVorschau: HttpClient, val openLibrary: HttpClient)`; die Vorgaben sind die heutigen Fabriken.
-  - `class ServerTeile(…)` mit allem, was `liber` braucht, plus `nativ: NativeDienst?`.
-  - `internal fun serverTeileBauen(einst: Einstellungen, http: ServerHttp): ServerTeile`.
-  - `fun Application.liber(teile: ServerTeile)`.
-  - `main()` ruft nur noch diese beiden.
+- Consumes: alle vorigen Tasks, `serverTeileBauen` (15a).
 - Unter `nativ`+`eigen` baut es:
   - `EigeneKonten`, `ersterAdminAnlegen`, `lokaleNachtragen` (INFO mit Anzahl).
-  - `NativeDienst(…, absIds = null, scanGesperrt = null, zugang = KontoZugang(konten))` und `EigeneFortschritte`.
+  - `NativeDienst(…, absIds = null, scanGesperrt = null, zugang = KontoZugang(konten))` (setzt `eigeneRegeln` im Scanner und räumt den Papierkorb auf) und `EigeneFortschritte`.
   - `EigeneVerwaltung` mit `NativeVerwaltung`, `AnbieterDienst` (Google-Key über `geheimDateiLesen`) und `CoverVorschau`.
   - Den Abgleich mit `Aufrufer.system()` und `idTauglich = { true }`.
   - Den PubProxy-Widerruf und `ANMELDEBREMSE`.
@@ -598,8 +671,7 @@
     - `http.abs` ist eine zählende MockEngine, die 500 antwortet. Shelfmark und die Anbieter liefern leer.
     - Ablauf im Testhost nach dem ersten Scan: App- und Web-Anmeldung. Lesen: `/bibliothek`, `/buch/{id}`, `/datei`, `/hoerbuch`, `/spur/0`, `PUT` und `GET /fortschritt`, `/weiter`, `/verlauf`, `/suche`. Verwaltung: `/verwaltung/rechte`, Konto anlegen, `PUT /metadaten`, `/treffer`, `/scan`. Danach `/konto/geraete`, `DELETE /api/buch/{id}`, `/api/abmelden`.
     - Erwartet: jede Antwort 2xx, `absAufrufe == 0`.
-  - `ohneKontoStartAbbruch`: Es kommt die `IllegalStateException` aus Task 5.
-  - `hybridUnveraendert`: Ohne `LIBER_KONTEN` ist `konten` ein `AbsKonten`, und die Verwaltung antwortet 503.
+  - `ohneKontoStartAbbruch`: Es kommt die `IllegalStateException` aus Task 5b.
   - `absMitEigenWarnt`.
   - `fortschrittLokalBeimStart`: Ein lokaler Stand mit der ID des ersten Admins steht danach in `fortschritt`.
 - [ ] **Step 2: Rot prüfen**: `./gradlew :server:test --tests '*EigenerBetriebTest*'` → FAIL.
@@ -612,7 +684,7 @@
 ### Task 16: Web – Konto, Benutzerverwaltung, Ignorierliste, Fähigkeiten
 
 **Files:**
-- Modify (`web/src/`): `lib/api/modelle.ts`, `lib/api/api.ts`, `lib/router.ts`, `App.svelte`, `lib/ui/KontoMenue.svelte`, `verwaltung/rechte.svelte.ts`, `seiten/Verwaltung.svelte`, `verwaltung/AbgleichBlatt.svelte`, `lib/sitzung.svelte.ts`
+- Modify (`web/src/`): `lib/api/modelle.ts`, `lib/api/api.ts`, `lib/api/fehler.ts`, `seiten/Anmelden.svelte`, `lib/router.ts`, `App.svelte`, `lib/ui/KontoMenue.svelte`, `verwaltung/rechte.svelte.ts`, `seiten/Verwaltung.svelte`, `verwaltung/AbgleichBlatt.svelte`, `lib/sitzung.svelte.ts`
 - Create: `web/src/seiten/Konto.svelte`, `web/src/verwaltung/Konten.svelte`, `web/src/verwaltung/Ignoriert.svelte`
 - Test: neu je `*.test.ts` neben den drei neuen Dateien; erweitert `lib/api/vertrag.test.ts`, `verwaltung/rechte.test.ts`, `verwaltung/AbgleichBlatt.test.ts`, `lib/router.test.ts`
 
@@ -627,6 +699,7 @@
   - `KontoMenue`: Eintrag «Konto» bei `kann(KONTO)`. Abmelden ruft wie heute `/api/web/abmelden` (der Server widerruft).
   - `Verwaltung.svelte`: «Konten» (`Konten.svelte`) bei `admin && kann(KONTEN)`: Liste, anlegen, Rechte und aktiv umschalten, Passwort setzen, löschen mit Bestätigung. Ein 409 wird als Meldung gezeigt. «Ignoriert» (`Ignoriert.svelte`) bei `kann(IGNORIERLISTE) && (admin || loeschen)`, mit «Zurücknehmen».
   - `AbgleichBlatt.svelte`: Bei `kann(EIGENE_ANBIETER)` und iTunes fehlt das Häkchen «Cover»; dafür steht «iTunes-Cover nur als Vorschau».
+  - `seiten/Anmelden.svelte`: Bei 429 zeigt die Seite «Zu viele Versuche – bitte in N min noch einmal» (N aus `Retry-After`, aufgerundet; ohne Header die Servermeldung); `ApiFehler` trägt dafür `retryAfter?: number`.
 
 - [ ] **Step 1: Tests schreiben** (vitest und Testing Library wie die bestehenden Seiten-Tests):
   - `vertrag.test.ts`: die neuen JSON-Dateien.
@@ -636,45 +709,64 @@
   - `Ignoriert.test.ts`: `listeUndZuruecknehmen`.
   - `AbgleichBlatt.test.ts`: `itunesOhneCoverHaekchen`, `openLibraryMitCoverHaekchen` (beide neu).
   - `router.test.ts`: `/konto`.
+  - `Anmelden.test.ts`: `zuVieleVersucheZeigtWartezeit` (429 mit `Retry-After: 600` → «in 10 min»).
 - [ ] **Step 2: Rot prüfen**: `cd web && npm test` → FAIL.
 - [ ] **Step 3: Umsetzen** mit den Bausteinen aus `lib/ui` (Dialog, Blatt, Meldung).
 - [ ] **Step 4: Grün prüfen**: `cd web && npm test && npm run check` → PASS, 0 Fehler.
 - [ ] **Step 5: Commit**: `git commit -m "Web: Konto, Benutzerverwaltung, Ignorierliste, Fähigkeiten" -- web/`
 
-### Task 17: App – Konto, Benutzerverwaltung, Ignorierliste, Uhrversatz
+### Task 17a: App – Uhrversatz im Abgleich
 
 **Files:**
-- Modify (`app/src/main/kotlin/app/liber/app/`): `daten/ServerApi.kt`, `daten/sync/SyncRegel.kt`, den Aufrufer von `syncEntscheid` (`daten/sync/SyncWorker.kt` o. ä.), `verwaltung/VerwaltungRechte.kt`, `verwaltung/RechteViewModel.kt`, `verwaltung/VerwaltungScreen.kt`, `verwaltung/AbgleichBlatt.kt`, `ui/Navigation.kt`, das Abmelden (`daten/Sitzung.kt` bzw. sein Aufrufer)
-- Create (`app/src/main/kotlin/app/liber/app/`): `konto/KontoScreen.kt`, `konto/KontoViewModel.kt`, `verwaltung/KontenViewModel.kt`, `verwaltung/IgnoriertViewModel.kt`, `daten/Uhrversatz.kt`
-- Test (`app/src/test/kotlin/app/liber/app/`): je `…Test.kt` zu den drei ViewModels, `daten/sync/UhrversatzTest.kt`
+- Modify (`app/src/main/kotlin/app/liber/app/`): `daten/ServerApi.kt` (Versatz aus jeder Antwort merken), `daten/sync/SyncRegel.kt`, der Aufrufer von `syncEntscheid` (`daten/sync/SyncWorker.kt` o. ä.)
+- Create: `app/src/main/kotlin/app/liber/app/daten/Uhrversatz.kt`
+- Test: `app/src/test/kotlin/app/liber/app/daten/sync/UhrversatzTest.kt`
+
+**Interfaces:**
+- Produces:
+  - `class Uhrversatz { fun merken(serverUrl: String, dateHeader: String?, geraetJetzt: Long); fun ms(serverUrl: String): Long }`, eine Instanz je App, je Server-URL getrennt, nur im Speicher. Gemerkt wird aus jeder erfolgreichen Antwort (RFC 1123); Werte über 24 h werden verworfen; unbekannt = 0.
+  - `syncEntscheid(lokal, server, versatzMs: Long = 0)`: Die ausdrückliche Aktion gewinnt, wenn `seit + versatzMs > server.aktualisiert`. Der Aufrufer gibt `uhrversatz.ms(<serverUrl des Kontos>)` mit.
+
+- [ ] **Step 1: Tests schreiben** (`UhrversatzTest`):
+  - `handyEineStundeNach`: Die Serveruhr ist 1 h vor. «Von vorn» offline, 5 min nach dem Serverstand → gewinnt mit Versatz, verliert ohne (Rot-Nachweis).
+  - `handyEineStundeVor`: Eine Aktion 5 min vor dem Serverstand verliert mit Versatz.
+  - `weitererStandUhrfrei`: Gleiches Ergebnis bei −1 h, 0 und +1 h.
+  - `dateHeaderMerken`: `"Tue, 29 Dec 2026 10:00:00 GMT"` bei einer Geräteuhr von 09:00 UTC → 3 600 000 ms; ein kaputter Header lässt den alten Wert stehen.
+  - `jeServerGetrennt`: Versatz von Server A gilt nicht für Server B.
+- [ ] **Step 2: Rot prüfen**: `./gradlew :app:testDebugUnitTest` → FAIL.
+- [ ] **Step 3: Umsetzen** wie unter Interfaces.
+- [ ] **Step 4: Grün prüfen**: `./gradlew :app:testDebugUnitTest` → PASS.
+- [ ] **Step 5: Commit**: `git commit -m "App: Uhrversatz je Server im Offline-Abgleich" -- app/`
+
+### Task 17b: App – Konto, Benutzerverwaltung, Ignorierliste
+
+**Files:**
+- Modify (`app/src/main/kotlin/app/liber/app/`): `daten/ServerApi.kt`, `verwaltung/VerwaltungRechte.kt`, `verwaltung/RechteViewModel.kt`, `verwaltung/VerwaltungScreen.kt`, `verwaltung/AbgleichBlatt.kt`, `ui/Navigation.kt`, `anmelden/AnmeldenViewModel.kt`, das Abmelden (`daten/Sitzung.kt` bzw. sein Aufrufer)
+- Create (`app/src/main/kotlin/app/liber/app/`): `konto/KontoScreen.kt`, `konto/KontoViewModel.kt`, `verwaltung/KontenViewModel.kt`, `verwaltung/IgnoriertViewModel.kt`
+- Test (`app/src/test/kotlin/app/liber/app/`): je `…Test.kt` zu den drei neuen ViewModels, Erweiterung `RechteViewModelTest`, `AnmeldenViewModelTest`
 
 **Interfaces:**
 - Consumes: die shared DTOs und `Faehigkeit`.
 - Produces:
-  - `ServerApi`: die Aufrufe wie im Web (Task 16), dazu `abmelden()` (best effort, Fehler verschluckt).
-  - `object Uhrversatz { fun merken(dateHeader: String?, geraetJetzt: Long); val ms: Long }`: Gemerkt wird aus jeder erfolgreichen Antwort (RFC 1123). Werte über 24 h werden verworfen.
-  - `syncEntscheid(lokal, server, versatzMs: Long = 0)`: Die ausdrückliche Aktion gewinnt, wenn `seit + versatzMs > server.aktualisiert`. Der Aufrufer gibt `Uhrversatz.ms` mit.
+  - `ServerApi`: die Aufrufe wie im Web (Task 16), dazu `abmelden()` (best effort, Fehler verschluckt); `ApiFehler.Server` trägt `retryAfterS: Long?`.
   - `VerwaltungRechte` und `RechteViewModel`: `faehigkeiten`, `kann(f)`.
   - `KontoScreen` (Passwort, Geräte, überall abmelden): erreichbar über das Kontomenü in `Navigation`, nur bei `kann(KONTO)`.
   - `VerwaltungScreen` bekommt die Abschnitte «Konten» (Admin + `KONTEN`) und «Ignoriert» (`IGNORIERLISTE`). Die Texte sind die des Webs.
   - `AbgleichBlatt`: Bei iTunes ist «Cover» nicht wählbar.
+  - `AnmeldenViewModel`: 429 → «Zu viele Versuche – bitte in N min noch einmal» (wie im Web).
   - Abmelden: erst `api.abmelden()`, dann lokal wie heute. Offline-Downloads, `stand` und der Konto-Schlüssel `"<serverUrl>|<benutzer>"` bleiben.
   - Sonst ändert sich in der App nichts (E25).
 
 - [ ] **Step 1: Tests schreiben** (JVM-Unit-Tests mit der Fake-API aus `TestHilfe.kt`):
-  - `UhrversatzTest`:
-    - `handyEineStundeNach`: Die Serveruhr ist 1 h vor. «Von vorn» offline, 5 min nach dem Serverstand → gewinnt mit Versatz, verliert ohne (Rot-Nachweis).
-    - `handyEineStundeVor`: Eine Aktion 5 min vor dem Serverstand verliert mit Versatz.
-    - `weitererStandUhrfrei`: Gleiches Ergebnis bei −1 h, 0 und +1 h.
-    - `dateHeaderMerken`: `"Tue, 29 Dec 2026 10:00:00 GMT"` bei einer Geräteuhr von 09:00 UTC → 3 600 000 ms. Ein kaputter Header lässt den alten Wert stehen.
   - `KontoViewModelTest`: `passwortAendernErfolg`, `altesPasswortFalschZeigtMeldung`, `geraetAbmeldenLaedtNeu`, `ueberallAbmeldenMeldetAb`.
   - `KontenViewModelTest`: `anlegen`, `letzterAdminMeldung`, `nurMitFaehigkeit`.
   - `IgnoriertViewModelTest`: `laedtUndNimmtZurueck`.
   - `RechteViewModelTest`: neuer Test `ohneFaehigkeitenNichts`.
+  - `AnmeldenViewModelTest`: neuer Test `zuVieleVersucheZeigtWartezeit`.
 - [ ] **Step 2: Rot prüfen**: `./gradlew :app:testDebugUnitTest` → FAIL.
 - [ ] **Step 3: Umsetzen** wie unter Interfaces.
 - [ ] **Step 4: Grün prüfen**: `./gradlew :app:testDebugUnitTest :app:assembleDebug` → PASS.
-- [ ] **Step 5: Commit**: `git commit -m "App: Konto, Benutzerverwaltung, Ignorierliste, Uhrversatz im Abgleich" -- app/`
+- [ ] **Step 5: Commit**: `git commit -m "App: Konto, Benutzerverwaltung, Ignorierliste" -- app/`
 
 ### Task 18: Abschluss Etappe 2 – Version 0.10.0, README
 
@@ -689,7 +781,7 @@
 - [ ] **Step 2: Versionen** auf 0.10.0: `grep -rn "0\.9\.0" --include=*.kts --include=*.nix --include=package.json .` findet nichts mehr.
 - [ ] **Step 3: README und README.de** inhaltsgleich:
   - Stand-Zeile: «Etappe 2 der Ablösung von Audiobookshelf: eigene Konten, Fortschritt, Verwaltung und Anbieter (gebaut; Version 0.10.0)» mit Link auf Spec und Plan.
-  - Neuer Teil «Eigene Konten (Vorschau)»: `LIBER_KONTEN=eigen` (nur mit `nativ`), `LIBER_ERSTER_ADMIN_DATEI`, `GOOGLE_BOOKS_KEY_FILE`; nur Hashes in `liber.db`, bcrypt wird beim Anmelden Argon2id; Geräte, Benutzerverwaltung, Ignorierliste, Anbieter; Löschen braucht Schreibrecht (`ReadWritePaths`); live bis Etappe 3 `nativ`+`abs`; nach dem Umschalten einmal neu anmelden, Downloads bleiben.
+  - Neuer Teil «Eigene Konten (Vorschau)»: `LIBER_KONTEN=eigen` (nur mit `nativ`), `LIBER_ERSTER_ADMIN_DATEI`, `GOOGLE_BOOKS_KEY_FILE`; nur Hashes in `liber.db`, bcrypt wird beim Anmelden Argon2id; Geräte, Benutzerverwaltung, Ignorierliste, Anbieter; Löschen braucht Schreibrecht (`ReadWritePaths`) und nutzt `.liber-papierkorb` je Wurzel; die Namenssperre kann eine Admin-Anmeldung 15 min aufhalten (Tokens laufen weiter); live bis Etappe 3 `nativ`+`abs`; nach dem Umschalten einmal neu anmelden, Downloads bleiben.
 - [ ] **Step 4: Commit**: `git commit -m "Etappe 2 fertig: eigene Konten, Fortschritt, Verwaltung und Anbieter, Version 0.10.0" -- <pfade>`
 - [ ] **Step 5 (Controller):**
   - Nicht pushen ohne Entscheid des Betreibers; `~/nixos-config` bleibt unberührt.
