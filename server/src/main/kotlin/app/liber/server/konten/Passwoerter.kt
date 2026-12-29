@@ -53,7 +53,10 @@ interface Passwoerter {
     }
 }
 
-/** Umsetzung mit Password4j, ohne `psw4j.properties` (alle Parameter stehen hier). */
+/**
+ * Umsetzung mit Password4j; alle Parameter stehen hier. `psw4j.properties` setzt nur die Vorgaben der Bibliothek
+ * (Salz 64 Byte, kein Banner), damit der Start ohne WARN läuft.
+ */
 class StandardPasswoerter : Passwoerter {
 
     private val argon = Argon2Function.getInstance(

@@ -20,9 +20,14 @@ und nur mit dem eigenen Server dahinter.
 > übernimmt beim ersten Start eine vorhandene `dogear.db` in `STATE_DIR` als `liber.db` und
 > liest weiterhin `DOGEAR_PORT`, wenn `LIBER_PORT` fehlt.
 
-> **Stand: Etappe 1 der Ablösung von Audiobookshelf: eigene Bibliothek (gebaut; Version 0.9.0).**
-> Liber scannt die Medienordner jetzt selbst und liefert die Bibliothek standardmässig aus
-> dem eigenen Index; Anmeldung und Lesestand laufen weiter über Audiobookshelf. Siehe
+> **Stand: Etappe 2 der Ablösung von Audiobookshelf: eigene Konten, Fortschritt, Verwaltung
+> und Anbieter (gebaut; Version 0.10.0).** Mit `LIBER_KONTEN=eigen` läuft Liber ohne einen
+> einzigen Audiobookshelf-Aufruf; live bleibt bis zur Übernahme in Etappe 3 der Hybrid aus
+> Etappe 1. Siehe [Eigene Konten (Vorschau)](#eigene-konten-vorschau), Etappe 2:
+> [Spec](docs/superpowers/specs/2026-12-28-liber-ohne-abs-design.md),
+> [Plan](docs/superpowers/plans/2026-12-29-liber-etappe2-konten.md).
+> Mit Etappe 1 scannt Liber die Medienordner selbst und liefert die Bibliothek standardmässig
+> aus dem eigenen Index; dort laufen Anmeldung und Lesestand weiter über Audiobookshelf. Siehe
 > [Eigene Bibliothek (Vorschau)](#eigene-bibliothek-vorschau). Teil 7 brachte die
 > [Verwaltung](#verwaltung) (scannen, Angaben und Cover bearbeiten, Einträge entfernen,
 > abgleichen; nur mit `LIBER_BACKEND=abs`), Teil 6 die Web-Oberfläche (die Abnahme im Browser über HTTPS steht noch aus). Der Server liefert auch eine Web-Oberfläche aus: die
@@ -122,6 +127,10 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `BUECHER_DIR` | `$MEDIEN_DIR/buecher` | E-Book-Ordner der eigenen Bibliothek; muss in `MEDIEN_DIR` liegen |
 | `HOERBUECHER_DIR` | `$MEDIEN_DIR/hoerbuecher` | Hörbuch-Ordner der eigenen Bibliothek; muss in `MEDIEN_DIR` und nicht in `BUECHER_DIR` liegen |
 | `LIBER_SCAN_ZEIT` | `03:30` | Ortszeit (`HH:mm`) des nächtlichen Vollscans der eigenen Bibliothek; Ungültiges fällt auf `03:30` zurück (mit Log) |
+| `LIBER_KONTEN` | `abs` | Woher die Konten kommen (nur mit `LIBER_BACKEND=nativ`; unter `abs` ignoriert): `abs` = Hybrid wie in 0.9.0 (Anmeldung und Lesestand über Audiobookshelf), `eigen` = eigene Konten, eigener Lesestand und Verwaltung aus `liber.db`, ohne Audiobookshelf. Leer heisst `abs`; ein unbekannter Wert bricht den Start ab. `eigen` ist **noch nicht für den Betrieb**, erst nach der Übernahme in Etappe 3, siehe [Eigene Konten](#eigene-konten-vorschau) |
+| `LIBER_ERSTER_ADMIN_DATEI` | nicht gesetzt | Nur mit `LIBER_KONTEN=eigen`: Datei `name:passwort` (getrennt am ersten `:`), aus der das erste Admin-Konto entsteht, wenn `liber.db` noch kein Konto hat. Nur für Prüfinstanzen und Neuinstallationen; die Datei danach löschen (gibt es Konten, wird sie ignoriert). Ohne Konto und ohne diese Datei bricht der Start ab |
+| `GOOGLE_BOOKS_KEY_FILE` | nicht gesetzt | Nur mit `LIBER_KONTEN=eigen`: Datei mit einem Google-Books-API-Schlüssel für die Metadaten-Suche (höchstens 4 KB, nur für den Dienstbenutzer lesbar); fehlt sie, fragt Liber Google Books mit der anonymen Quote |
+| `AUDIBLE_REGION` | `de` | Nur mit `LIBER_KONTEN=eigen`: Audible-Katalog für die Metadaten-Suche, als Domain-Endung wie `de`, `com` oder `co.uk` |
 | `LIBER_ABS_WARTEN_H` | `24` | So viele Stunden wartet ein neues Buch, das Audiobookshelf noch nicht kennt, auf sein Audiobookshelf-Item, bevor es eine eigene ID bekommt (ganze Stunden ≥ 0). Die Wartezeit zählt nur, solange Audiobookshelf erreichbar ist; ist es nicht erreichbar, kommt gar kein neues Buch dazu. Wartende Bücher prüfen kurze Nach-Scans ihres Ordners erneut (nach 2, 5, 15 und 60 Minuten); ein späterer Vollscan schlüsselt ein Buch auf seine Audiobookshelf-ID um, sobald Audiobookshelf seinen Pfad meldet (solange es keinen lokalen Lesestand hat) |
 
 Das Nix-Paket (`nix build .#server`) belegt `LIBER_WEB_DIR` und `READIUM` vor; selbst
@@ -238,7 +247,8 @@ Etappe 1 auf dem Weg ohne Audiobookshelf: Liber scannt die Medienordner selbst.
 - **Vorgabe `LIBER_BACKEND=nativ` (Hybrid):** Anmeldung und Lesestand bleiben in
   Audiobookshelf. Audiobookshelf-Admins lesen aus der eigenen Bibliothek, sobald ein
   vollständiger Erstscan gelaufen ist; bis dahin, und für alle anderen Konten, geht jede
-  Anfrage über Audiobookshelf. Unter `nativ` gibt es keine [Verwaltung](#verwaltung).
+  Anfrage über Audiobookshelf. Im Hybrid gibt es keine [Verwaltung](#verwaltung); dafür
+  braucht es `abs` oder [eigene Konten](#eigene-konten-vorschau).
 - **Fortschritt** geht mit dem Token des Aufrufers an Audiobookshelf, denn der Scanner
   übernimmt die Audiobookshelf-Item-ID jedes Buchs. Ein Buch, das Audiobookshelf nicht
   kennt, behält seinen Fortschritt lokal in `liber.db` (`fortschritt_lokal`, je Konto).
@@ -276,10 +286,83 @@ systemd.services.liber = {
 };
 ```
 
+## Eigene Konten (Vorschau)
+
+Etappe 2: Mit `LIBER_BACKEND=nativ` und `LIBER_KONTEN=eigen` führt Liber Konten, Anmeldung,
+Lesestand und Verwaltung selbst, in `liber.db`, und ruft Audiobookshelf gar nicht mehr auf
+(`ABS_ADMIN_TOKEN_FILE` wird nicht gelesen; der Scanner vergibt eigene IDs). Live bleibt es
+bei `nativ` mit `LIBER_KONTEN=abs`, bis Etappe 3 Konten und Lesestand aus Audiobookshelf
+übernimmt; einen Betriebsserver vorher nicht auf `eigen` umstellen.
+
+- **Erster Admin:** Bei einer Neuinstallation (oder einer Testkopie) `name:passwort` in eine
+  Datei schreiben, die nur der Dienstbenutzer lesen kann, und `LIBER_ERSTER_ADMIN_DATEI`
+  darauf zeigen lassen. Liber legt das Admin-Konto beim ersten Start an und meldet im Log,
+  dass die Datei weg kann; dann löschen. Name und Passwort stehen nie im Log.
+- **Passwörter:** `liber.db` speichert nur Hashes. Neue sind Argon2id; bcrypt-Hashes (wie
+  aus Audiobookshelf übernommen) gelten weiter und werden beim nächsten Anmelden zu
+  Argon2id. Passwörter haben 8 bis 256 Zeichen.
+- **Tokens und Geräte:** Jede Anmeldung (App oder Browser) ist ein Gerät mit eigenem Token;
+  die Datenbank kennt nur seinen Hash. Unter «Konto» lassen sich das Passwort ändern, die
+  Geräte ansehen, ein Gerät oder alle abmelden. Widerrufen, Sperren oder Löschen eines
+  Kontos wirkt sofort, auch für ein offenes EPUB im Browser.
+- **Benutzerverwaltung** (nur Admins): Konten anlegen, Rechte setzen (ändern, löschen,
+  hochladen; Admins haben alle), Konten sperren und löschen. Das letzte aktive Admin-Konto
+  lässt sich nicht herabstufen, sperren oder löschen (409).
+- **Lesestand** liegt in `liber.db`. Beim ersten Start unter `eigen` wird der lokale
+  Lesestand des Hybrids (`fortschritt_lokal`) übernommen; die Quelle bleibt stehen, ein
+  Zurück zum Hybrid verliert also nichts.
+- **Verwaltung** wie unter `abs` (scannen, Übersicht, Angaben, Cover, Einträge entfernen),
+  dazu eine **Ignorierliste**: Ein entfernter Eintrag kommt mit dem nächsten Scan nicht
+  zurück; ihn von der Liste zu nehmen stösst einen Scan an. Von Hand geänderte Felder
+  überschreibt der Scanner nicht.
+- **Metadaten-Anbieter** fragt der Server selbst: Open Library, Google Books (Schlüssel
+  optional in `GOOGLE_BOOKS_KEY_FILE`), den Audible-Katalog (`AUDIBLE_REGION`) und iTunes
+  (nur Cover-Vorschau, nicht übernehmbar). Antworten bleiben 30 Tage im Cache; ein Anbieter,
+  der mit 429 oder 403 antwortet, hat eine Weile Ruhe.
+- **Löschen mit Dateien** (Buch löschen, «Falsches Buch») braucht Schreibrecht auf die
+  Medienordner. Unter NixOS heisst das `ReadWritePaths` für `BUECHER_DIR` und
+  `HOERBUECHER_DIR` (ein `ReadOnlyPaths` auf den Oberordner darf bleiben); ohne antwortet
+  Liber 503 («Medienordner schreibgeschützt») und ändert nichts. Die Dateien wandern zuerst
+  nach `.liber-papierkorb` im selben Wurzelordner (`BUECHER_DIR` oder `HOERBUECHER_DIR`) und
+  werden dort entfernt; Reste räumt der nächste Start auf.
+- **Anmeldebremse:** je Name sperren 5 Fehlversuche in 15 Minuten diesen Namen, je
+  IP-Adresse 20 Fehlversuche in 15 Minuten. Beides sind feste Fenster ab dem ersten
+  Versuch: Die Sperre gilt bis Fensterende (429 mit `Retry-After`); eine gelungene
+  Anmeldung setzt den Namenszähler zurück. Unbekannte Tokens zählen getrennt (20
+  verschiedene je IP in 15 Minuten); ein gültiger Token wird nie gebremst. Wer den Namen
+  eines Admins kennt, kann dessen Anmeldung also bis zu 15 Minuten aufhalten; schon
+  ausgegebene Tokens laufen weiter. Hinter einem lokalen Proxy (Anfragen von 127.0.0.1)
+  gilt der letzte Eintrag von `X-Forwarded-For` als IP.
+- **Umschalten** von `abs` auf `eigen` verlangt einmal neu anmelden in App und Browser;
+  die Downloads auf dem Handy bleiben.
+
+Eine Prüfinstanz unter NixOS, zusätzlich zum Modul oben:
+
+```nix
+systemd.services.liber = {
+  environment = {
+    LIBER_BACKEND = "nativ";
+    LIBER_KONTEN = "eigen";
+    STATE_DIR = "/var/lib/liber";
+    LIBER_ERSTER_ADMIN_DATEI = "/run/credentials/liber.service/erster-admin"; # nach dem ersten Start entfernen
+    GOOGLE_BOOKS_KEY_FILE = "/run/credentials/liber.service/google-books"; # optional
+  };
+  serviceConfig = {
+    StateDirectory = "liber";
+    StateDirectoryMode = "0700";
+    LoadCredential = [
+      "erster-admin:/pfad/zum/ersten-admin"
+      "google-books:/pfad/zum/google-books-schluessel"
+    ];
+    ReadWritePaths = [ "/srv/books/buecher" "/srv/books/hoerbuecher" ]; # für Löschen mit Dateien
+  };
+};
+```
+
 ## Verwaltung
 
-Liber kann die Bibliothek verwalten, ohne die App oder den Browser zu verlassen (nur mit
-`LIBER_BACKEND=abs`):
+Liber kann die Bibliothek verwalten, ohne die App oder den Browser zu verlassen (mit
+`LIBER_BACKEND=abs` oder mit [eigenen Konten](#eigene-konten-vorschau); nicht im Hybrid):
 
 - Bibliothek scannen und eine Übersicht ansehen
 - Angaben bearbeiten (Titel, Autoren, Serie, Beschreibung, Genres, Tags)
@@ -287,9 +370,10 @@ Liber kann die Bibliothek verwalten, ohne die App oder den Browser zu verlassen 
 - Einträge entfernen
 - Bibliothek abgleichen, nur auf ausdrücklichen Wunsch
 
-Was erlaubt ist, kommt aus dem Audiobookshelf-Konto (Admin, Update, Delete, Upload):
-Liber zeigt nur die Knöpfe, die das Konto nutzen darf, und Audiobookshelf prüft jede
-Änderung nochmals.
+Was erlaubt ist, kommt aus dem Audiobookshelf-Konto (Admin, Update, Delete, Upload), mit
+eigenen Konten aus den Rechten in `liber.db`: Liber zeigt nur die Knöpfe, die das Konto
+nutzen darf, und der Server prüft jede Änderung nochmals. Die Hinweise unten beschreiben
+das Verhalten unter `abs`.
 
 Gut zu wissen:
 

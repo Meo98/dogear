@@ -20,9 +20,14 @@ server behind it.
 > takes over an existing `dogear.db` in `STATE_DIR` as `liber.db` on its first start and
 > still reads `DOGEAR_PORT` if `LIBER_PORT` is not set.
 
-> **Status: Stage 1 of replacing Audiobookshelf: own library (built; version 0.9.0).**
-> Liber now scans the media folders itself and by default serves the library from its own
-> index; sign-in and reading progress still go through Audiobookshelf. See
+> **Status: Stage 2 of replacing Audiobookshelf: own accounts, progress, management and
+> providers (built; version 0.10.0).** With `LIBER_KONTEN=eigen` Liber runs without a single
+> Audiobookshelf call; the live default stays the hybrid of stage 1 until the takeover in
+> stage 3. See [Own accounts (preview)](#own-accounts-preview), stage 2:
+> [spec](docs/superpowers/specs/2026-12-28-liber-ohne-abs-design.md),
+> [plan](docs/superpowers/plans/2026-12-29-liber-etappe2-konten.md).
+> Stage 1 made Liber scan the media folders itself and serve the library from its own
+> index by default; there, sign-in and reading progress still go through Audiobookshelf. See
 > [Own library (preview)](#own-library-preview). Part 7 brought
 > [management](#management) (scan, edit details and covers, remove entries, reconcile;
 > only with `LIBER_BACKEND=abs`), part 6 the web interface (the acceptance test in
@@ -122,6 +127,10 @@ curl http://127.0.0.1:8095/api/status   # {"app":"liber","version":"0.1.0"}
 | `BUECHER_DIR` | `$MEDIEN_DIR/buecher` | E-book folder of the own library; must lie inside `MEDIEN_DIR` |
 | `HOERBUECHER_DIR` | `$MEDIEN_DIR/hoerbuecher` | Audiobook folder of the own library; must lie inside `MEDIEN_DIR` and not inside `BUECHER_DIR` |
 | `LIBER_SCAN_ZEIT` | `03:30` | Local time (`HH:mm`) of the nightly full scan of the own library; invalid values fall back to `03:30` (logged) |
+| `LIBER_KONTEN` | `abs` | Where accounts come from (only with `LIBER_BACKEND=nativ`; ignored under `abs`): `abs` = hybrid as in 0.9.0 (sign-in and progress via Audiobookshelf), `eigen` = own accounts, progress and management from `liber.db`, without Audiobookshelf. Empty means `abs`; an unknown value stops the start. `eigen` is **not for production yet**, only after the takeover in stage 3, see [Own accounts](#own-accounts-preview) |
+| `LIBER_ERSTER_ADMIN_DATEI` | unset | Only with `LIBER_KONTEN=eigen`: file `name:passwort` (split at the first `:`) from which the first admin account is created if `liber.db` has no account yet. Only for test instances and new installations; delete the file afterwards (with accounts present it is ignored). Without an account and without this file the start stops |
+| `GOOGLE_BOOKS_KEY_FILE` | unset | Only with `LIBER_KONTEN=eigen`: file with a Google Books API key for metadata search (at most 4 KB, readable only by the service user); unset = Google Books with the anonymous quota |
+| `AUDIBLE_REGION` | `de` | Only with `LIBER_KONTEN=eigen`: Audible catalogue for metadata search, as a domain ending such as `de`, `com` or `co.uk` |
 | `LIBER_ABS_WARTEN_H` | `24` | Hours a new book that Audiobookshelf does not know yet waits for its Audiobookshelf item before it gets an ID of its own (whole hours ≥ 0). The wait only counts while Audiobookshelf is reachable; while it is unreachable, no new book is added at all. Waiting books are re-checked by short follow-up scans of their folder (after 2, 5, 15 and 60 minutes); a later full scan re-keys a book to its Audiobookshelf ID once Audiobookshelf reports its path (as long as it has no local reading progress) |
 
 The Nix package (`nix build .#server`) presets `LIBER_WEB_DIR` and `READIUM`; values
@@ -236,7 +245,8 @@ Stage 1 of running without Audiobookshelf: Liber scans the media folders itself.
 - **Default `LIBER_BACKEND=nativ` (hybrid):** sign-in and reading progress stay in
   Audiobookshelf. Audiobookshelf admins read from the own library as soon as a complete
   first scan has finished; until then, and for all other accounts, each request goes
-  through Audiobookshelf. There is no [management](#management) under `nativ`.
+  through Audiobookshelf. The hybrid has no [management](#management); that needs
+  `abs` or [own accounts](#own-accounts-preview).
 - **Progress** goes to Audiobookshelf with the caller's own token, because the scanner
   takes over the Audiobookshelf item ID of each book. A book Audiobookshelf does not
   know keeps its progress locally in `liber.db` (`fortschritt_lokal`, per account). If
@@ -274,10 +284,83 @@ systemd.services.liber = {
 };
 ```
 
+## Own accounts (preview)
+
+Stage 2: with `LIBER_BACKEND=nativ` and `LIBER_KONTEN=eigen` Liber keeps accounts, sign-in,
+reading progress and management itself, in `liber.db`, and makes no Audiobookshelf call at
+all (`ABS_ADMIN_TOKEN_FILE` is not read; the scanner gives books IDs of its own). Live this
+stays `nativ` with `LIBER_KONTEN=abs` until stage 3 takes over the accounts and progress
+from Audiobookshelf; do not switch a production server to `eigen` before that.
+
+- **First admin:** on a new installation (or a test copy) put `name:passwort` into a file
+  readable only by the service user and point `LIBER_ERSTER_ADMIN_DATEI` at it. Liber
+  creates the admin account on the first start and logs that the file can go; delete it
+  then. Name and password are never logged.
+- **Passwords:** `liber.db` stores only hashes. New ones are Argon2id; bcrypt hashes
+  (as taken over from Audiobookshelf) still work and become Argon2id at the next sign-in.
+  Passwords have 8 to 256 characters.
+- **Tokens and devices:** each sign-in (app or browser) is a device with its own token;
+  the database keeps only its hash. Under "Account" you can change your password, see your
+  devices, sign out one device or all of them. Revoking, locking or deleting an account
+  works at once, also for an open EPUB in the browser.
+- **User management** (admins only): create accounts, set rights (change, delete,
+  upload; admins have all), lock and delete accounts. The last active admin cannot be
+  demoted, locked or deleted (409).
+- **Reading progress** lives in `liber.db`. On the first start under `eigen` the local
+  progress of the hybrid (`fortschritt_lokal`) is copied over; the source stays, so going
+  back to the hybrid loses nothing.
+- **Management** works as under `abs` (scan, overview, details, covers, remove entries),
+  plus an **ignore list**: a removed entry is not brought back by the next scan; taking it
+  back off the list starts a scan. Fields you edit by hand are not overwritten by the
+  scanner.
+- **Metadata providers** are queried by the server itself: Open Library, Google Books
+  (optional key in `GOOGLE_BOOKS_KEY_FILE`), the Audible catalogue (`AUDIBLE_REGION`) and
+  iTunes (cover preview only, not adoptable). Answers are cached for 30 days; a provider
+  that answers 429 or 403 is left alone for a while.
+- **Deleting with files** (delete a book, "Wrong book") needs write access to the media
+  folders. On NixOS that means `ReadWritePaths` for `BUECHER_DIR` and `HOERBUECHER_DIR`
+  (a `ReadOnlyPaths` on the parent folder may stay); without it Liber answers 503
+  ("Medienordner schreibgeschützt") and changes nothing. The files are first moved into
+  `.liber-papierkorb` inside the same root folder (`BUECHER_DIR` or `HOERBUECHER_DIR`) and
+  removed from there; leftovers are cleaned up on the next start.
+- **Sign-in brake:** per name, 5 failed sign-ins within 15 minutes block that name; per IP
+  address, 20 failed sign-ins within 15 minutes. Both are fixed windows that start with the
+  first attempt: the block lasts until the window ends (429 with `Retry-After`); a
+  successful sign-in resets the name counter. Unknown tokens count separately (20
+  different ones per IP within 15 minutes); a valid token is never blocked. Anyone who knows an admin's name can
+  therefore delay that admin's sign-in by up to 15 minutes; tokens already issued keep
+  working. Behind a local proxy (requests from 127.0.0.1) the last `X-Forwarded-For`
+  entry counts as the IP.
+- **Switching** from `abs` to `eigen` needs one fresh sign-in in the app and the
+  browser; downloads on the phone stay.
+
+A test instance on NixOS, next to the module above:
+
+```nix
+systemd.services.liber = {
+  environment = {
+    LIBER_BACKEND = "nativ";
+    LIBER_KONTEN = "eigen";
+    STATE_DIR = "/var/lib/liber";
+    LIBER_ERSTER_ADMIN_DATEI = "/run/credentials/liber.service/erster-admin"; # remove after the first start
+    GOOGLE_BOOKS_KEY_FILE = "/run/credentials/liber.service/google-books"; # optional
+  };
+  serviceConfig = {
+    StateDirectory = "liber";
+    StateDirectoryMode = "0700";
+    LoadCredential = [
+      "erster-admin:/path/to/first-admin"
+      "google-books:/path/to/google-books-key"
+    ];
+    ReadWritePaths = [ "/srv/books/buecher" "/srv/books/hoerbuecher" ]; # for deleting with files
+  };
+};
+```
+
 ## Management
 
-Liber can manage the library without leaving the app or the browser (only with
-`LIBER_BACKEND=abs`):
+Liber can manage the library without leaving the app or the browser (with
+`LIBER_BACKEND=abs`, or with [own accounts](#own-accounts-preview); not in the hybrid):
 
 - start a library scan and see an overview of the library
 - edit details (title, authors, series, description, genres, tags)
@@ -286,8 +369,9 @@ Liber can manage the library without leaving the app or the browser (only with
 - reconcile the library, only when you ask for it
 
 What you may do comes from your Audiobookshelf account (admin, update, delete,
-upload); Liber only shows the buttons your account is allowed to use, and
-Audiobookshelf checks every change again.
+upload), or with own accounts from the rights in `liber.db`; Liber only shows the
+buttons your account is allowed to use, and the server checks every change again.
+The notes below describe the behaviour under `abs`.
 
 Good to know:
 
