@@ -4,6 +4,9 @@ import app.liber.server.Einstellungen
 import app.liber.server.abs.AbsClient
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.backend.AbsItemQuelle
+import app.liber.server.bibliothek.lesen.AudioLeser
+import app.liber.server.bibliothek.lesen.AudioProbe
+import app.liber.server.bibliothek.lesen.UngueltigeDatei
 import app.liber.server.verwaltung.VerwaltungTestHilfe
 import app.liber.shared.Fehler
 import app.liber.shared.LiberJson
@@ -325,6 +328,74 @@ class SchattenberichtTest {
         assertEquals("Sprecher Zwei", mit.nativ)
         assertEquals(ERWARTET_TAG_VORRANG, mit.erwartet)
         assertNull(b.zeile("sprecher", "hoerbuecher/Stille Nacht.m4b").erwartet)
+    }
+
+    /** Ein Hörbuch `<name>.mp3` mit narrator/composer-Tags, als ABS-Item [id] mit dem ABS-Sprecher [absSprecher]. */
+    private fun sprecherbuch(id: String, name: String, narrator: String?, composer: String?, absSprecher: String) {
+        val tags = buildMap {
+            put("album", name)
+            put("artist", "Autor Eins")
+            narrator?.let { put("narrator", it) }
+            composer?.let { put("composer", it) }
+        }
+        val datei = TestMedien.audio(hoer.resolve("$name.mp3"), sekunden = 2.0, tags = tags)
+        abs.items += neuesItem("li_g5", id, datei, name).meta("authorName", JsonPrimitive("Autor Eins"))
+            .meta("narratorName", JsonPrimitive(absSprecher))
+        abs.spuren[id] = JsonArray(listOf(spur(id, datei, 0.0, 2.0, "audio/mpeg")))
+    }
+
+    @Test
+    fun sprecherNurErwartetWennRangfolgeDieAbweichungErklaert() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        // narrator ≠ composer, aber ABS hat weder den composer noch Liber etwas anderes als narrator: echt.
+        sprecherbuch("li_s1", "Fremdsprecher", "Sprecher Zwei", "Sprecher Drei", absSprecher = "Sprecher Vier")
+        // narrator == composer: die Rangfolge kann nichts erklären.
+        sprecherbuch("li_s2", "Gleichsprecher", "Sprecher Zwei", "Sprecher Zwei", absSprecher = "Sprecher Vier")
+        // Kein composer: ABS hat dann keinen Sprecher, Liber den narrator: erwartet.
+        sprecherbuch("li_s3", "Nurnarrator", "Sprecher Zwei", null, absSprecher = "")
+        val b = bericht(gescannt())
+        assertNull(b.zeile("sprecher", "hoerbuecher/Fremdsprecher.mp3").erwartet)
+        assertNull(b.zeile("sprecher", "hoerbuecher/Gleichsprecher.mp3").erwartet)
+        assertEquals(ERWARTET_TAG_VORRANG, b.zeile("sprecher", "hoerbuecher/Nurnarrator.mp3").erwartet)
+    }
+
+    @Test
+    fun ffprobeFehlerImBerichtIstEcht() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        sprecherbuch("li_s1", "Sprecherbuch", "Sprecher Zwei", "Sprecher Drei", absSprecher = "Sprecher Drei")
+        val d = gescannt()
+        val kaputt = object : AudioLeser() {
+            override fun proben(pfad: Path): AudioProbe = throw UngueltigeDatei("ffprobe kaputt")
+        }
+        val b = runBlocking { SchattenVergleich(abs.client, d.db, d.wurzeln, d.scanner, kaputt).bericht("TEST-TOKEN") }
+        assertNull(b.zeile("sprecher", "hoerbuecher/Sprecherbuch.mp3").erwartet)
+    }
+
+    @Test
+    fun ffprobeImBerichtHoechstensZweiGleichzeitig() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        for (i in 1..5) sprecherbuch("li_s$i", "Buch $i", "Sprecher Zwei", "Sprecher Drei", absSprecher = "Sprecher Drei")
+        val d = gescannt()
+        val echt = d.extraktion.audio!!
+        val jetzt = AtomicInteger()
+        val hoechstens = AtomicInteger()
+        val zaehlend = object : AudioLeser() {
+            override fun proben(pfad: Path): AudioProbe {
+                hoechstens.accumulateAndGet(jetzt.incrementAndGet(), ::maxOf)
+                try {
+                    Thread.sleep(150)
+                    return echt.proben(pfad)
+                } finally {
+                    jetzt.decrementAndGet()
+                }
+            }
+        }
+        val b = runBlocking { SchattenVergleich(abs.client, d.db, d.wurzeln, d.scanner, zaehlend).bericht("TEST-TOKEN") }
+        assertEquals(5, b.abweichungen.count { it.feld == "sprecher" && it.erwartet == ERWARTET_TAG_VORRANG })
+        assertTrue(hoechstens.get() in 1..2, "gleichzeitig: ${hoechstens.get()}")
     }
 
     @Test

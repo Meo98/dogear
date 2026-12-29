@@ -7,7 +7,7 @@ import app.liber.server.abs.AbsMedia
 import app.liber.server.abs.zuBuch
 import app.liber.server.backend.pfadSchluessel
 import app.liber.server.bibliothek.lesen.AudioLeser
-import app.liber.server.bibliothek.lesen.hatEigenenSprecherTag
+import app.liber.server.bibliothek.lesen.sprecherAusNarratorErklaert
 import app.liber.server.bibliothek.scan.Scanner
 import app.liber.shared.BuchFormat
 import kotlinx.coroutines.CancellationException
@@ -91,6 +91,9 @@ class SchattenBerichtLaeuft : Exception("Schattenbericht läuft schon")
 /** Höchstens so viele `GET /api/items/{id}` laufen gleichzeitig. */
 internal const val MAX_ITEM_ABRUFE = 4
 
+/** Höchstens so viele ffprobe-Aufrufe gleichzeitig im Bericht (je bis 30 s). */
+internal const val MAX_FFPROBE = 2
+
 /** Höchstens so viele Zeilen je Liste im Bericht. */
 internal const val MAX_ZEILEN = 5000
 
@@ -140,6 +143,7 @@ class SchattenVergleich(
     private class Paar(val wurzel: Wurzel, val zeile: BuchZeile, val item: AbsItem)
 
     private val laufend = Mutex()
+    private val ffprobeSperre = Semaphore(MAX_FFPROBE)
 
     /** Eindeutige Anzeigenamen der Wurzeln (gleicher Ordnername: mit `~<id>`). */
     private val wurzelNamen: Map<Long, String> = run {
@@ -284,15 +288,26 @@ class SchattenVergleich(
         val beigabe = alleDateien.any { it.art == "beigabe" }
         val rel = nativRel(p.wurzel, p.zeile)
         val ordnerName = n.relPfad.substringAfterLast('/').let { if (p.zeile.istDatei) it.substringBeforeLast('.') else it }
-        // Tag-Vorrang nur, wenn die erste Spur wirklich einen eigenen narrator-Tag hat (sonst liest Liber wie ABS).
-        val sprecherAusNarrator = audio != null && n.format == BuchFormat.HOERBUCH && !beigabe && "reader.txt" !in namen &&
-            roh.any { it.feld == "sprecher" } && spuren.isNotEmpty() && withContext(Dispatchers.IO) {
+        // Tags der ersten Spur, nur wenn eine Sprecher-Abweichung noch durch die Tag-Rangfolge erklärt werden könnte.
+        // ffprobe-Fehler: keine Tags, also nie erwartet.
+        val ersteSpurTags: Map<String, String>? =
+            if (audio == null || n.format != BuchFormat.HOERBUCH || beigabe || "reader.txt" in namen ||
+                roh.none { it.feld == "sprecher" } || spuren.isEmpty()
+            ) {
+                null
+            } else {
                 val buchPfad = p.wurzel.pfad.resolve(n.relPfad)
                 val pfad = if (p.zeile.istDatei) buchPfad else buchPfad.resolve(spuren.first().datei)
-                try {
-                    hatEigenenSprecherTag(audio.proben(pfad).tags)
-                } catch (e: Exception) {
-                    false
+                ffprobeSperre.withPermit {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            audio.proben(pfad).tags
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
                 }
             }
         return roh.map { r ->
@@ -303,7 +318,8 @@ class SchattenVergleich(
                 r.feld !in RANGFOLGE_FELDER -> null
                 r.feld == "sprecher" && "reader.txt" in namen -> Erwartet.READER_TXT
                 beigabe -> Erwartet.BEIGABE
-                r.feld == "sprecher" && sprecherAusNarrator -> Erwartet.TAG_VORRANG
+                r.feld == "sprecher" && ersteSpurTags != null && sprecherAusNarratorErklaert(ersteSpurTags, r.abs, r.nativ) ->
+                    Erwartet.TAG_VORRANG
                 else -> null
             }
             SchattenAbweichung(rel, r.feld, r.abs, r.nativ, grund)

@@ -97,7 +97,7 @@ private fun kapitelBauen(probes: List<AudioProbe>): List<KapitelZeile> {
  * `series`/`show`/`mvnm` mit Teil aus `series-part`/`episode_id`/`mvin`/`part`, sonst `grouping`
  * (`"Name #2; Andere #3"`); beschreibung `description` vor `comment`; jahr aus `date`; sprache `language`;
  * genres `genre`. Bewusste Abweichungen: jahr ersatzweise aus `year` (ABS nur `date`) und sprecher
- * `narrator` vor `composer` (ABS kennt nur `composer`, siehe [hatEigenenSprecherTag]).
+ * `narrator` vor `composer` (ABS kennt nur `composer`, siehe [sprecherAusNarratorErklaert]).
  * Werte sind schon getrimmt ([probeAusJson]).
  * Die Beschreibung ist roh und wird vor dem Speichern mit `htmlZuText` gewandelt (E4).
  */
@@ -142,12 +142,15 @@ private val NARRATOR_TAGS = arrayOf("narrator", "narratedby")
 private val COMPOSER_TAGS = arrayOf("composer", "tcom", "tcm")
 
 /**
- * Ob die Sprecher dieser Tags aus `narrator` kommen und sich von denen aus `composer` unterscheiden, also
- * Liber hier bewusst anders liest als ABS (das nur `composer` kennt). Für den Schattenbericht.
+ * Ob die Rangfolge `narrator` vor `composer` eine Sprecher-Abweichung erklärt: Liber hat genau die
+ * narrator-Namen ([nativ]), ABS genau die composer-Namen ([abs], null = kein composer). Namen zerlegt wie
+ * beim Scan und mit `", "` verbunden wie im Schattenbericht. Für den Schattenbericht.
  */
-internal fun hatEigenenSprecherTag(tags: Map<String, String>): Boolean {
-    val eigen = tag(tags, *NARRATOR_TAGS) ?: return false
-    return namen(eigen) != namen(tag(tags, *COMPOSER_TAGS))
+internal fun sprecherAusNarratorErklaert(tags: Map<String, String>, abs: String?, nativ: String?): Boolean {
+    val eigen = namen(tag(tags, *NARRATOR_TAGS)).takeIf { it.isNotEmpty() } ?: return false
+    val composer = namen(tag(tags, *COMPOSER_TAGS))
+    if (eigen == composer) return false
+    return nativ == eigen.joinToString(", ") && abs == composer.joinToString(", ").ifEmpty { null }
 }
 
 /** Getrennt an `;`, `/` und ` & `; getrimmt, leere und doppelte weg. */
