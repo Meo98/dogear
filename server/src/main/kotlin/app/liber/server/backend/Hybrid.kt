@@ -22,7 +22,7 @@ private val log = LoggerFactory.getLogger("app.liber.server.backend.Hybrid")
  * gecachte Rechte), bekommt die eigene Bibliothek; alle anderen Konten lesen unverändert über ABS weiter.
  * Zuerst wird das Token geprüft ([Aufrufer.ich], sonst 401), erst dann das Recht.
  *
- * Solange die eigene Bibliothek nicht bereit ist ([nativBereit] false: kein Admin-Token für die ID-Übernahme oder
+ * Solange die eigene Bibliothek nicht bereit ist ([nativBereit] false: kein Lese-Schlüssel für die ID-Übernahme oder
  * erster Vollscan noch nicht fertig), bekommen auch Admins den ABS-Weg (Fix-Welle C, I3). Das steht einmal je Wechsel im Log
  * (WARN beim Ausweichen, INFO zurück), nicht bei jeder Anfrage.
  */

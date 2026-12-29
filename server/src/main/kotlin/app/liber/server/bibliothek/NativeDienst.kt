@@ -3,7 +3,6 @@ package app.liber.server.bibliothek
 import app.liber.server.Einstellungen
 import app.liber.server.backend.AbsIdQuelle
 import app.liber.server.backend.AdminZugang
-import app.liber.server.backend.KontenArt
 import app.liber.server.backend.Zugang
 import app.liber.server.bibliothek.lesen.AudioLeser
 import app.liber.server.bibliothek.lesen.Extraktion
@@ -22,7 +21,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.ZoneId
 
-/** Grund, aus dem ohne Admin-Token kein Scan läuft (Review 19b, I1); auch die 503-Meldung beim Anstossen. */
+/** Grund, aus dem ohne Lese-Schlüssel kein Scan läuft (Review 19b, I1); auch die 503-Meldung beim Anstossen. */
 internal const val ERSTSCAN_BRAUCHT_TOKEN = "Erstscan braucht ABS_ADMIN_TOKEN_FILE"
 
 /**
@@ -35,7 +34,7 @@ internal const val ERSTSCAN_BRAUCHT_TOKEN = "Erstscan braucht ABS_ADMIN_TOKEN_FI
  * im Web (`pubPfad`) liefert nur Dateien unter `MEDIEN_DIR` aus.
  *
  * [istAdmin] entscheidet, wer die eigene Bibliothek sehen darf (E18/E19), solange kein [zugang] gesetzt ist
- * (null = [AdminZugang] mit [istAdmin], der Hybrid); unter eigenen Konten kommt `KontoZugang` (Task 13). [absIds] liefert dem Scanner die
+ * (null = [AdminZugang] mit [istAdmin], der Hybrid); unter eigenen Konten setzt Main `KontoZugang`. [absIds] liefert dem Scanner die
  * ABS-Items für die ID-Übernahme (E19, nur lesend); null = immer neue IDs. Ist [scanGesperrt] gesetzt (Grund),
  * läuft kein Scan: Scanner und Anstossen lehnen ab (503), Watcher und Zeitplan starten nicht; Lesen geht weiter.
  * [ffprobe] nur für Tests. [starten] räumt zuerst die Papierkörbe auf ([papierkorbAufraeumen]). [stoppen] bricht
@@ -67,7 +66,7 @@ class NativeDienst(
     val scanner: Scanner = Scanner(db, wurzeln, extraktion, cover, absIds = absIds, gesperrt = scanGesperrt, absWartenMs = einst.absWartenMs,
         nachlaufScope = scope,
         // Ignorierliste nach Wurzel und Grösse, Pfad-Wiederverwendung: nur unter eigenen Konten (Entscheid 14).
-        eigeneRegeln = einst.konten == KontenArt.EIGEN,
+        eigeneRegeln = einst.eigeneKonten,
     )
 
     val bibliothek: NativeBibliothek = NativeBibliothek(db, wurzeln, cover, scanner, zugang ?: AdminZugang(istAdmin))

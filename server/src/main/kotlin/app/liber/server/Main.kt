@@ -35,6 +35,25 @@ import app.liber.server.verwaltung.CoverVorschau
 import app.liber.server.verwaltung.RechteCache
 import app.liber.server.verwaltung.anbieter.anbieterHttp
 import app.liber.server.web.WebSitzungen
+import app.liber.server.konten.Anmeldebremse
+import app.liber.server.konten.KontenDb
+import app.liber.server.konten.ersterAdminAnlegen
+import app.liber.server.konten.schluesselHash
+import app.liber.server.backend.KontenArt
+import app.liber.server.backend.KontoZugang
+import app.liber.server.backend.Zugang
+import app.liber.server.fortschritt.EigeneFortschritte
+import app.liber.server.fortschritt.FortschrittDb
+import app.liber.server.verwaltung.anbieter.Anbieter
+import app.liber.server.verwaltung.anbieter.AnbieterDienst
+import app.liber.server.verwaltung.anbieter.AudibleAnbieter
+import app.liber.server.verwaltung.anbieter.GoogleBooksAnbieter
+import app.liber.server.verwaltung.anbieter.ItunesAnbieter
+import app.liber.server.verwaltung.anbieter.OpenLibraryAnbieter
+import app.liber.server.verwaltung.eigen.NativeVerwaltung
+import app.liber.server.konten.EigeneKonten
+import app.liber.server.verwaltung.anbieter.AnbieterCache
+import app.liber.server.verwaltung.eigen.EigeneVerwaltung
 import io.ktor.client.HttpClient
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationStopping
@@ -87,9 +106,22 @@ class ServerTeile(
     val coverVorschau: CoverVorschau,
     val schatten: SchattenVergleich?,
     val nativ: NativeDienst?,
+    /** Nur unter `nativ`+`eigen`: eigene Konten, Bremse, Verwaltung und Anbieter-Cache; sonst null. */
+    val eigen: EigeneTeile? = null,
 ) {
-    /** Startet die Hintergrundarbeit wie bis 0.9.0: eigene Bibliothek, Abgleich, `readium`. */
+    /**
+     * Startet die Hintergrundarbeit wie bis 0.9.0: eigene Bibliothek, Abgleich, `readium`. Unter `nativ`+`eigen`
+     * räumt es zuerst den Anbieter-Cache auf (Antworten älter als 30 Tage).
+     */
     fun starten() {
+        eigen?.let { e ->
+            try {
+                val weg = e.anbieterCache.aufraeumen()
+                if (weg > 0) LoggerFactory.getLogger("app.liber.server.Main").info("Anbieter-Cache: {} alte Antwort(en) entfernt", weg)
+            } catch (ex: Exception) {
+                LoggerFactory.getLogger("app.liber.server.Main").warn("Anbieter-Cache nicht aufgeräumt: {}", ex.toString())
+            }
+        }
         nativ?.starten()
         abgleich?.starten()
         readium?.let { r ->
@@ -99,6 +131,14 @@ class ServerTeile(
         }
     }
 }
+
+/** Was nur unter `nativ`+`eigen` entsteht (Task 15b). */
+class EigeneTeile(
+    val konten: EigeneKonten,
+    val bremse: Anmeldebremse,
+    val verwaltung: EigeneVerwaltung,
+    val anbieterCache: AnbieterCache,
+)
 
 fun main() {
     val einst = Einstellungen.ausUmgebung(System.getenv())
@@ -113,23 +153,41 @@ fun Application.liber(teile: ServerTeile) {
     // Der Shutdown-Hook von Ktor stoppt den Server und meldet ApplicationStopping (kein Coroutine-Kontext):
     // Watcher und Zeitplan enden dort, bevor die Datenbank zugeht.
     teile.nativ?.let { nativ -> monitor.subscribe(ApplicationStopping) { nativ.stoppen() } }
+    teile.eigen?.let { e ->
+        // Dieselbe Bremse wie in EigeneKonten: zählt unbekannte Tokens je IP. Unter `abs` und im Hybrid nie gesetzt.
+        attributes.put(ANMELDEBREMSE, e.bremse)
+        // Angestossene Scans der Verwaltung (nach «Ignorierliste zurücknehmen») enden mit der Anwendung.
+        monitor.subscribe(ApplicationStopping) { e.verwaltung.verwaltung?.scansBeenden() }
+    }
     liber(
         teile.backend, teile.einst, teile.shelfmark, teile.anfragen, teile.abgleich, teile.vorschlaege,
         teile.webSitzungen, teile.pubProxy,
         verwaltung = teile.verwaltung, rechte = teile.rechte,
         coverVorschau = teile.coverVorschau, abs = teile.abs, schatten = teile.schatten,
+        eigeneKonten = teile.eigen?.konten, eigeneVerwaltung = teile.eigen?.verwaltung,
     )
 }
 
 /**
  * Baut die Teile des Servers nach [einst] (ohne zu starten): unter `abs` alles über Audiobookshelf samt
- * Verwaltung (und Schatten mit `LIBER_SCHATTEN=1`), unter `nativ` den Hybrid ohne Verwaltung.
+ * Verwaltung (und Schatten mit `LIBER_SCHATTEN=1`), unter `nativ` den Hybrid ohne Verwaltung, unter `nativ`+`eigen`
+ * alles aus `liber.db` ohne ABS ([eigeneTeileBauen]). `abs` mit `LIBER_KONTEN=eigen` warnt und bleibt `abs`.
+ * [pubProxyBauen] macht aus `readium` den PubProxy (nur Tests setzen einen ohne Kindprozess ein).
  */
-internal fun serverTeileBauen(einst: Einstellungen, http: ServerHttp): ServerTeile {
+internal fun serverTeileBauen(
+    einst: Einstellungen,
+    http: ServerHttp,
+    pubProxyBauen: (ReadiumDienst?) -> PubProxy? = { it?.let(::PubProxy) },
+): ServerTeile {
     val log = LoggerFactory.getLogger("app.liber.server.Main")
+    // E22: unter `abs` hat LIBER_KONTEN keine Wirkung (alles über ABS wie 0.8.0).
+    if (einst.backend == BackendArt.ABS && einst.konten == KontenArt.EIGEN) {
+        log.warn("LIBER_KONTEN=eigen wirkt nur mit LIBER_BACKEND=nativ")
+    }
+    if (einst.eigeneKonten) return eigeneTeileBauen(einst, http, pubProxyBauen, log)
     val absHttp = http.abs
     val abs = AbsClient(einst.absUrl, absHttp)
-    // Verwaltung: Rechte je Aufrufer aus ABS, nie mit dem Admin-Schlüssel.
+    // Verwaltung: Rechte je Aufrufer aus ABS, nie mit dem Lese-Schlüssel.
     val verwaltung = AbsVerwaltung(einst.absUrl, absHttp)
     val rechte = RechteCache(verwaltung)
     // Cover-Vorschau der Treffer: eigener Client ohne automatische Weiterleitungen, nur Anbieter-Hosts.
@@ -138,7 +196,7 @@ internal fun serverTeileBauen(einst: Einstellungen, http: ServerHttp): ServerTei
     val anfragen = anfragenDbPfad(einst.stateDir)?.let { anfragenOeffnen(it) }
     // Lese-Schlüssel (ABS_ADMIN_TOKEN_FILE) nur aus Datei (nie aus dem Repo); fehlt sie, bleibt es beim ABS-Ordner-Watcher.
     val adminToken = einst.absAdminTokenDatei?.let { adminTokenLesen(it) }
-    // Der Scanner übernimmt die ABS-Item-IDs (E19): nur lesend, mit dem Admin-Token. Ohne Token läuft kein Scan.
+    // Der Scanner übernimmt die ABS-Item-IDs (E19): nur lesend, mit dem Lese-Schlüssel. Ohne ihn läuft kein Scan.
     val absIds: AbsIdQuelle? = adminToken?.let { AbsItemQuelle(abs, it) }
     val istAdmin: suspend (String) -> Boolean = { token -> rechte.von(token).admin }
     // Eigene Bibliothek nur unter `nativ` oder im Schatten (LIBER_SCHATTEN=1), und nur mit liber.db.
@@ -146,7 +204,7 @@ internal fun serverTeileBauen(einst: Einstellungen, http: ServerHttp): ServerTei
     // Bibliothek, Fortschritt und Anmeldung der Routen: die eigene Bibliothek (Vorgabe) oder Audiobookshelf (`abs`).
     // Unter `nativ` als Hybrid (E19): ABS-Admins lesen aus der eigenen Bibliothek, Fortschritt über ABS (lokal
     // für Bücher ohne ABS-Gegenstück); alle anderen Konten bekommen je Anfrage den ABS-Weg.
-    // Ohne Admin-Token oder solange `buch` leer ist, auch Admins über ABS (Fix-Welle C, I3).
+    // Ohne Lese-Schlüssel oder solange `buch` leer ist, auch Admins über ABS (Fix-Welle C, I3).
     val backend = hybridBauen(
         backendBauen(einst, abs, nativ) { dienst -> NativFortschritte(abs, dienst.db) },
         abs, einst, istAdmin, nativBereitFuer(absIds != null, nativ?.db),
@@ -158,41 +216,15 @@ internal fun serverTeileBauen(einst: Einstellungen, http: ServerHttp): ServerTei
     }
     // Schattenbericht nur mit eigener Bibliothek und Verwaltung (also unter `abs` mit LIBER_SCHATTEN=1).
     val schatten = nativ?.takeIf { mitVerwaltung }?.let { SchattenVergleich(abs, it.db, it.wurzeln, it.scanner, it.extraktion.audio) }
-    // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
-    val cover = CoverRegister(coverSchluessel(einst.stateDir), anfragen?.let { CoverDb(it) })
-    // Angebote ohne eigene Sprachangabe gelten als in der Vorschlagssprache gesucht (ger → de).
-    val shelfmark = ShelfmarkClient(
-        einst.shelfmarkUrl,
-        http.shelfmark,
-        cover = cover,
-        standardSprache = sprachCode(einst.vorschlagSprache),
-    )
-    // Der Abgleich läuft im Hintergrund im Namen des Admin-Kontos (Scan nach «fertig»).
+    val shelfmark = shelfmarkBauen(einst, http, anfragen)
+    // Der Abgleich läuft im Hintergrund im Namen des Lese-Schlüssels (Scan nach «fertig»).
     val hintergrund = adminToken?.let { Aufrufer(it, backend.konten::ich) }
     val abgleich = anfragen?.let { Abgleich(it, shelfmark, backend.bibliothek, hintergrund, idTauglich = idTauglichFuer(backend.art, nativ?.db)) }
-    val speicher = anfragen?.let { VorschlagSpeicher(it) }
-    val vorschlaege = VorschlagDienst(
-        shelfmark,
-        vorschlagQuellen(einst, shelfmark, http.openLibrary),
-        Aufloeser(shelfmark, speicher ?: FluechtigerAufloesungsCache()),
-        backend.bibliothek,
-        backend.fortschritte,
-        speicher,
-        anfragen,
-        einst.vorschlagSprache,
-    )
+    val vorschlaege = vorschlaegeBauen(einst, http, shelfmark, backend, anfragen)
     // Web-Sitzungen liegen in derselben Datenbank; ohne sie bleibt nur die App (Bearer).
     val webSitzungen = anfragen?.let { WebSitzungen(it) }
-    // Web-Oberfläche nur mit einem Build samt index.html; sonst bleibt `/` 404 und die API läuft weiter.
-    when {
-        einst.webDir == null -> log.info("LIBER_WEB_DIR nicht gesetzt: keine Web-Oberfläche")
-        !Files.isRegularFile(einst.webDir.resolve("index.html")) ->
-            log.warn("LIBER_WEB_DIR {} enthält keine index.html: keine Web-Oberfläche", einst.webDir)
-        else -> log.info("Web-Oberfläche aus {}", einst.webDir)
-    }
-    // EPUB/PDF fürs Web: readium als Kindprozess, nur 127.0.0.1, nur MEDIEN_DIR; beim Beenden mit stoppen.
-    val readium = einst.readium?.let { ReadiumDienst(it, einst.medienDir) }
-    if (readium == null) log.info("READIUM nicht gesetzt: kein Lesen von EPUB/PDF im Browser")
+    webOberflaecheMelden(einst, log)
+    val readium = readiumBauen(einst, log)
     return ServerTeile(
         einst = einst,
         backend = backend,
@@ -203,13 +235,154 @@ internal fun serverTeileBauen(einst: Einstellungen, http: ServerHttp): ServerTei
         vorschlaege = vorschlaege,
         webSitzungen = webSitzungen,
         readium = readium,
-        pubProxy = readium?.let { PubProxy(it) },
+        pubProxy = pubProxyBauen(readium),
         verwaltung = verwaltung.takeIf { mitVerwaltung },
         rechte = rechte.takeIf { mitVerwaltung },
         coverVorschau = coverVorschau,
         schatten = schatten,
         nativ = nativ,
     )
+}
+
+/**
+ * `nativ`+`eigen` (E22/E23): Konten, Tokens, Fortschritt, Verwaltung und Anbieter aus `liber.db`, kein ABS-Aufruf
+ * (`http.abs` bleibt unbenutzt, kein Hybrid, kein [AbsIdQuelle], keine [AbsVerwaltung]). Ohne Konto und ohne
+ * `LIBER_ERSTER_ADMIN_DATEI` bricht der Start ab ([ersterAdminAnlegen]); ohne `liber.db` ebenso. Der Scanner
+ * scannt frei und vergibt eigene IDs; `ABS_ADMIN_TOKEN_FILE` wird nicht gelesen.
+ */
+private fun eigeneTeileBauen(
+    einst: Einstellungen,
+    http: ServerHttp,
+    pubProxyBauen: (ReadiumDienst?) -> PubProxy?,
+    log: Logger,
+): ServerTeile {
+    val coverVorschau = CoverVorschau(http.coverVorschau)
+    if (einst.verwaltungNurLesen) log.info("VERWALTUNG_NUR_LESEN=1: Verwaltung nur lesend (Prüfmodus)")
+    val anfragen = anfragenDbPfad(einst.stateDir)?.let { anfragenOeffnen(it) }
+        ?: throw IllegalStateException("LIBER_KONTEN=eigen braucht liber.db")
+    var nativ: NativeDienst? = null
+    try {
+        val kontenDb = KontenDb(anfragen)
+        ersterAdminAnlegen(kontenDb, einst.ersterAdminDatei, log)
+        // Eine Bremse für Anmeldung und unbekannte Tokens; dieselbe Instanz kommt in die Anwendung (ANMELDEBREMSE).
+        val bremse = Anmeldebremse()
+        val konten = EigeneKonten(kontenDb, bremse)
+        // Jedes aktive Konto liest; Rechte je Konto (KontoZugang). Kein Lese-Schlüssel, kein gesperrter Scan (E23).
+        val dienst = nativOeffnen(einst, anfragen, istAdmin = { false }, zugang = KontoZugang(konten))
+            ?: throw IllegalStateException("LIBER_BACKEND=nativ braucht liber.db")
+        nativ = dienst
+        val fortschrittDb = FortschrittDb(anfragen)
+        // Einmal je Start: Stände aus dem Hybrid übernehmen (Entscheid 10); die Quelle bleibt stehen.
+        log.info("Fortschritt aus fortschritt_lokal übernommen: {} Zeile(n)", fortschrittDb.lokaleNachtragen())
+        val backend = Backend(BackendArt.NATIV, konten, dienst.bibliothek, EigeneFortschritte(fortschrittDb, dienst.db))
+        val shelfmark = shelfmarkBauen(einst, http, anfragen)
+        // Nach «fertig» stösst der interne Aufrufer den eigenen Scan an; jede eigene ID taugt (kein ABS-Weg mehr).
+        val abgleich = Abgleich(anfragen, shelfmark, backend.bibliothek, Aufrufer.system(), idTauglich = { true })
+        val vorschlaege = vorschlaegeBauen(einst, http, shelfmark, backend, anfragen)
+        val webSitzungen = WebSitzungen(anfragen)
+        webOberflaecheMelden(einst, log)
+        val readium = readiumBauen(einst, log)
+        val pubProxy = pubProxyBauen(readium)
+        // E24: Ein widerrufener Token (Gerät abgemeldet, Konto gesperrt) liest auch aus dem PubProxy nicht weiter.
+        pubProxy?.let { p -> konten.beimWiderruf { hashes -> p.vergessen { schluesselHash(it) in hashes } } }
+        val anbieterCache = AnbieterCache(anfragen)
+        val verwaltung = EigeneVerwaltung(
+            konten = konten,
+            bibliothek = backend.bibliothek,
+            verwaltung = NativeVerwaltung(dienst.db, dienst.cover, dienst.scanner),
+            anbieter = AnbieterDienst(anbieterBauen(einst, http.anbieter, log), anbieterCache),
+            coverVorschau = coverVorschau,
+        )
+        log.info("LIBER_BACKEND=nativ, LIBER_KONTEN=eigen: Konten, Fortschritt und Verwaltung aus liber.db, ohne ABS")
+        return ServerTeile(
+            einst = einst,
+            backend = backend,
+            abs = AbsClient(einst.absUrl, http.abs),
+            shelfmark = shelfmark,
+            anfragen = anfragen,
+            abgleich = abgleich,
+            vorschlaege = vorschlaege,
+            webSitzungen = webSitzungen,
+            readium = readium,
+            pubProxy = pubProxy,
+            verwaltung = null,
+            rechte = null,
+            coverVorschau = coverVorschau,
+            schatten = null,
+            nativ = dienst,
+            eigen = EigeneTeile(konten, bremse, verwaltung, anbieterCache),
+        )
+    } catch (e: Exception) {
+        // Start bricht ab: nichts offen lassen (Tests bauen mehrmals im selben Prozess).
+        nativ?.stoppen()
+        anfragen.close()
+        throw e
+    }
+}
+
+/**
+ * Die eigenen Metadaten-Anbieter (Task 14a): Open Library, Google Books (Key optional aus `GOOGLE_BOOKS_KEY_FILE`,
+ * ohne Key mit der anonymen Quote), Audible ([Einstellungen.audibleRegion], unbekannt = `de`) und iTunes.
+ */
+internal fun anbieterBauen(einst: Einstellungen, http: HttpClient, log: Logger): List<Anbieter> {
+    val key = einst.googleBooksKeyDatei?.let { geheimDateiLesen(it, "GOOGLE_BOOKS_KEY_FILE", log) }
+    if (key == null) log.info("Google Books ohne Key (anonyme Quote)")
+    val audible = try {
+        AudibleAnbieter(http, einst.audibleRegion)
+    } catch (e: IllegalArgumentException) {
+        log.warn("AUDIBLE_REGION «{}» unbekannt: Audible.de", einst.audibleRegion)
+        AudibleAnbieter(http)
+    }
+    return listOf(OpenLibraryAnbieter(http), GoogleBooksAnbieter(http, key), audible, ItunesAnbieter(http))
+}
+
+/** Shelfmark samt Cover-Register; Cover-IDs überstehen Neustarts (stabiler Schlüssel aus STATE_DIR, Zuordnung in der DB). */
+private fun shelfmarkBauen(einst: Einstellungen, http: ServerHttp, anfragen: AnfrageDb?): ShelfmarkClient {
+    val cover = CoverRegister(coverSchluessel(einst.stateDir), anfragen?.let { CoverDb(it) })
+    // Angebote ohne eigene Sprachangabe gelten als in der Vorschlagssprache gesucht (ger → de).
+    return ShelfmarkClient(
+        einst.shelfmarkUrl,
+        http.shelfmark,
+        cover = cover,
+        standardSprache = sprachCode(einst.vorschlagSprache),
+    )
+}
+
+private fun vorschlaegeBauen(
+    einst: Einstellungen,
+    http: ServerHttp,
+    shelfmark: ShelfmarkClient,
+    backend: Backend,
+    anfragen: AnfrageDb?,
+): VorschlagDienst {
+    val speicher = anfragen?.let { VorschlagSpeicher(it) }
+    return VorschlagDienst(
+        shelfmark,
+        vorschlagQuellen(einst, shelfmark, http.openLibrary),
+        Aufloeser(shelfmark, speicher ?: FluechtigerAufloesungsCache()),
+        backend.bibliothek,
+        backend.fortschritte,
+        speicher,
+        anfragen,
+        einst.vorschlagSprache,
+    )
+}
+
+/** Web-Oberfläche nur mit einem Build samt index.html; sonst bleibt `/` 404 und die API läuft weiter. */
+private fun webOberflaecheMelden(einst: Einstellungen, log: Logger) {
+    when {
+        einst.webDir == null -> log.info("LIBER_WEB_DIR nicht gesetzt: keine Web-Oberfläche")
+        !Files.isRegularFile(einst.webDir.resolve("index.html")) ->
+            log.warn("LIBER_WEB_DIR {} enthält keine index.html: keine Web-Oberfläche", einst.webDir)
+        else -> log.info("Web-Oberfläche aus {}", einst.webDir)
+    }
+}
+
+/** EPUB/PDF fürs Web: readium als Kindprozess, nur 127.0.0.1, nur MEDIEN_DIR; beim Beenden mit stoppen. */
+private fun readiumBauen(einst: Einstellungen, log: Logger): ReadiumDienst? {
+    val readium = einst.readium?.let { ReadiumDienst(it, einst.medienDir) }
+    if (readium == null) log.info("READIUM nicht gesetzt: kein Lesen von EPUB/PDF im Browser")
+    return readium
 }
 
 /**
@@ -222,6 +395,8 @@ internal fun nativOeffnen(
     anfragen: AnfrageDb?,
     istAdmin: suspend (String) -> Boolean,
     absIds: AbsIdQuelle? = null,
+    /** Unter `nativ`+`eigen` der `KontoZugang`; null = Hybrid bzw. Schatten ([NativeDienst] nimmt `AdminZugang`). */
+    zugang: Zugang? = null,
 ): NativeDienst? {
     if (einst.backend != BackendArt.NATIV && !einst.schatten) return null
     val log = LoggerFactory.getLogger("app.liber.server.Main")
@@ -230,12 +405,13 @@ internal fun nativOeffnen(
         return null
     }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    // Ohne Admin-Token keine ID-Übernahme: dann kein Scan, damit `buch` nicht mit eigenen IDs gefüllt wird
-    // (Review 19b, I1; auch im Schatten, denn dieselbe liber.db dient später unter `nativ`).
-    val gesperrt = if (absIds == null) ERSTSCAN_BRAUCHT_TOKEN else null
+    // Ohne Lese-Schlüssel keine ID-Übernahme: dann kein Scan, damit `buch` nicht mit eigenen IDs gefüllt wird
+    // (Review 19b, I1; auch im Schatten, denn dieselbe liber.db dient später unter `nativ`). Unter eigenen Konten
+    // scannt der Scanner frei und vergibt eigene IDs (E23).
+    val gesperrt = if (absIds == null && !einst.eigeneKonten) ERSTSCAN_BRAUCHT_TOKEN else null
     if (gesperrt != null) log.error("ABS_ADMIN_TOKEN_FILE fehlt oder ist unlesbar: eigene Bibliothek ohne Scan, nur Lesen")
     return try {
-        NativeDienst(BibliothekDb(anfragen), einst, scope, istAdmin, absIds = absIds, scanGesperrt = gesperrt)
+        NativeDienst(BibliothekDb(anfragen), einst, scope, istAdmin, absIds = absIds, scanGesperrt = gesperrt, zugang = zugang)
     } catch (e: Exception) {
         log.error("Eigene Bibliothek nicht nutzbar: {}", e.toString())
         scope.cancel()
@@ -264,7 +440,7 @@ internal fun backendBauen(
 }
 
 /**
- * Ob die eigene Bibliothek Admins bedienen kann (Hybrid-Weiche, I3): nur mit Admin-Token ([mitToken], sonst kein
+ * Ob die eigene Bibliothek Admins bedienen kann (Hybrid-Weiche, I3): nur mit Lese-Schlüssel ([mitToken], sonst kein
  * Scan und keine ID-Übernahme) und erst, wenn ein erster vollständiger Vollscan durchlief (nicht schon beim ersten
  * Buch, sonst sähe ein Admin während des Erstscans eine halbe Bibliothek).
  */

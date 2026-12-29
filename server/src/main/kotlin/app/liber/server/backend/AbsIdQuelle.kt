@@ -28,7 +28,7 @@ fun interface AbsIdQuelle {
 
 /**
  * Über Audiobookshelf: alle Items der Buch-Bibliotheken (`GET /api/libraries`, `GET /api/libraries/{id}/items`)
- * mit dem Admin-Token [token], das zur Laufzeit aus `ABS_ADMIN_TOKEN_FILE` kommt. Nur GET, nie schreibend.
+ * mit dem Lese-Schlüssel [token], das zur Laufzeit aus `ABS_ADMIN_TOKEN_FILE` kommt. Nur GET, nie schreibend.
  */
 class AbsItemQuelle(private val abs: AbsClient, private val token: String) : AbsIdQuelle {
     override suspend fun items(): List<AbsItemPfad> =

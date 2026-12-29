@@ -126,7 +126,7 @@ private object Feld {
  * - Ein Vollscan schlüsselt Bücher mit eigener ID (`abs_id_offen`), ohne lokalen Fortschritt, auf die ABS-ID
  *   um, sobald ABS ihren Pfad eindeutig meldet ([BibliothekDb.umschluesseln], Cover-Ordner zieht mit).
  * Ohne [absIds] (nur Tests; im Betrieb sperrt [gesperrt] dann jeden Scan) gibt es sofort eigene IDs.
- * Wiedererkannte Bücher behalten ihre ID. Ist [gesperrt] gesetzt (Grund, z. B. kein Admin-Token für die
+ * Wiedererkannte Bücher behalten ihre ID. Ist [gesperrt] gesetzt (Grund, z. B. kein Lese-Schlüssel für die
  * ID-Übernahme), läuft kein Scan: jeder Lauf und [anstossen] werfen [NichtVerfuegbar] mit diesem Grund.
  *
  * Mit [eigeneRegeln] gilt die Ignorierliste nur für dasselbe Buch (Wurzel + relpfad mit Grösse oder Fingerprint,
@@ -152,7 +152,7 @@ class Scanner(
      * Eigene Regeln (nur unter eigenen Konten, Entscheid 14): Ignorierliste nach Wurzel und Grösse, Pfad-Wiederverwendung
      * durch ein anderes Buch gibt eine neue ID. Ohne gilt die Etappe-1-Regel (`nativ`+`abs` unverändert).
      */
-    private val eigeneRegeln: Boolean = false,
+    internal val eigeneRegeln: Boolean = false,
 ) {
     init {
         require(parallel >= 1) { "parallel muss mindestens 1 sein" }

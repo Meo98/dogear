@@ -93,9 +93,8 @@ private const val MAX_TREFFER = 20
 private const val MAX_KONTO_BODY = 4L * 1024
 
 /**
- * Die Verwaltung unter eigenen Konten (`nativ`+`eigen`, Entscheid 12). Tasks 13–14 hängen weitere Felder mit
- * Vorgabe an (Anbieter, Löschen mit Dateien). Ohne [verwaltung] antworten Eintrag entfernen, Ignorierliste,
- * Metadaten und Cover 503.
+ * Die Verwaltung unter eigenen Konten (`nativ`+`eigen`, Entscheid 12); Main setzt alle Felder (Task 15b). Ohne
+ * [verwaltung] antworten Eintrag entfernen, Ignorierliste, Metadaten und Cover 503, ohne [anbieter] die Treffersuche.
  */
 class EigeneVerwaltung(
     val konten: EigeneKonten,
@@ -224,7 +223,7 @@ fun Route.eigeneVerwaltungRouten(e: EigeneVerwaltung, einst: Einstellungen, anfr
                 }
                 v.eintragEntfernen(id, grund, e.bibliothek.buecher(a))
                 val benutzer = konten.konto(a).id
-                nachAbsLoeschung("Eintrag entfernen") {
+                nachAbsLoeschung("Eintrag entfernen", inAbs = false) {
                     withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(benutzer, id, GELOESCHT_MELDUNG) }
                     vorschlaege?.veraltet(benutzer)
                 }
@@ -370,7 +369,8 @@ fun Route.eigeneVerwaltungRouten(e: EigeneVerwaltung, einst: Einstellungen, anfr
                 call.respond(st)
             }
         }
-        // Noch nicht nachgebaute Verwaltungswege (Tasks 13–14): wie bisher 503 statt 404.
+        // Alles Übrige unter `/verwaltung` (nur `/schatten` gibt es allein unter ABS, Schattenbetrieb läuft nur dort):
+        // 503 statt 404, wie unter ABS ohne Schatten.
         route("{...}") {
             handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }
         }

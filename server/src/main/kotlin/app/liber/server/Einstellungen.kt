@@ -19,7 +19,7 @@ data class Einstellungen(
     val shelfmarkUrl: String = "http://127.0.0.1:8084",
     /** Hier liegt die Anfragen-DB `liber.db` (systemd StateDirectory); eine alte `dogear.db` wird beim Start übernommen. */
     val stateDir: Path = Paths.get("/var/lib/liber"),
-    /** Datei mit dem ABS-Admin-Token für Bibliotheks-Scans; null = auf den ABS-Ordner-Watcher verlassen. */
+    /** Datei mit dem Lese-Schlüssel (ABS-Token) für Bibliotheks-Scans; null = auf den ABS-Ordner-Watcher verlassen. */
     val absAdminTokenDatei: Path? = null,
     /** Quellen für «Beliebt in <Genre>»; die Reihenfolge ist die Rangfolge (`openlibrary`, `shelfmark`). */
     val vorschlagQuellen: List<String> = listOf("openlibrary", "shelfmark"),
@@ -72,7 +72,12 @@ data class Einstellungen(
     val ersterAdminDatei: Path? = null,
     /** Datei mit dem Google-Books-API-Key (GOOGLE_BOOKS_KEY_FILE); null = Google Books ohne Key. */
     val googleBooksKeyDatei: Path? = null,
+    /** Audible-Katalog der eigenen Anbieter (AUDIBLE_REGION, Länderendung wie `de`, `com`, `co.uk`); Vorgabe `de`. */
+    val audibleRegion: String = "de",
 ) {
+    /** true unter `nativ`+`eigen` (E22): eigene Konten, Fortschritt und Verwaltung. Unter `abs` wirkt `eigen` nicht. */
+    val eigeneKonten: Boolean get() = backend == BackendArt.NATIV && konten == KontenArt.EIGEN
+
     companion object {
         /** Vorgabe für [scanZeit]. */
         val SCAN_ZEIT_VORGABE: LocalTime = LocalTime.of(3, 30)
@@ -111,6 +116,7 @@ data class Einstellungen(
                 konten = kontenArt(env["LIBER_KONTEN"]),
                 ersterAdminDatei = env["LIBER_ERSTER_ADMIN_DATEI"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it.trim()) },
                 googleBooksKeyDatei = env["GOOGLE_BOOKS_KEY_FILE"]?.takeIf { it.isNotBlank() }?.let { Paths.get(it.trim()) },
+                audibleRegion = env["AUDIBLE_REGION"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "de",
             )
         }
 

@@ -70,7 +70,7 @@ internal fun AbsTreffer.reiheVon(): Pair<String, String?>? {
 
 /**
  * Verwaltungsaufrufe an ABS, immer mit dem Token des Aufrufers (Bearer der App oder Web-Sitzung).
- * Der Admin-Schlüssel aus `ABS_ADMIN_TOKEN_FILE` gehört allein dem Abgleich und kommt hier nie vor.
+ * Der Lese-Schlüssel aus `ABS_ADMIN_TOKEN_FILE` gehört allein dem Abgleich und kommt hier nie vor.
  */
 class AbsVerwaltung(basisUrl: String, private val http: HttpClient) {
 

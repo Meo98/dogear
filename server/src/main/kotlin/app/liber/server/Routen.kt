@@ -235,18 +235,19 @@ fun Application.liber(
         }
         // Eigene Konten: Token unbekannt, widerrufen oder Konto gesperrt. Mit Bremse zählt der Bearer als unbekannt.
         exception<NichtAngemeldet> { call, _ ->
-            call.application.attributes.getOrNull(ANMELDEBREMSE)?.let { bremse ->
-                call.request.bearerToken()?.let { bremse.tokenUnbekannt(call.clientIp(), sha256Hex(it)) }
+            val bremse = call.application.attributes.getOrNull(ANMELDEBREMSE)
+            val bearer = call.request.bearerToken()
+            if (bremse != null && bearer != null) {
+                val ip = call.clientIp()
+                // Wege, die das Konto ohne `a.ich()` prüfen (KontoZugang, eigene Verwaltung), bremsen hier wie
+                // [aufrufer]: Hat die IP schon zu viele fremde Tokens geschickt, heisst es 429 (nicht gezählt).
+                val bis = bremse.tokenGesperrtBis(ip)
+                if (bis != null) return@exception call.zuVieleVersuche(bis)
+                bremse.tokenUnbekannt(ip, sha256Hex(bearer))
             }
             call.respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung abgelaufen"))
         }
-        exception<ZuVieleVersuche> { call, e ->
-            // Sekunden bis zum Ende der Sperre, aufgerundet, nach derselben Uhr wie die Bremse.
-            val jetzt = call.application.attributes.getOrNull(ANMELDEBREMSE)?.jetzt() ?: System.currentTimeMillis()
-            val sekunden = maxOf(1L, (e.bisMs - jetzt + 999) / 1000)
-            call.response.header(HttpHeaders.RetryAfter, sekunden.toString())
-            call.respond(HttpStatusCode.TooManyRequests, Fehler(ZU_VIELE_VERSUCHE))
-        }
+        exception<ZuVieleVersuche> { call, e -> call.zuVieleVersuche(e.bisMs) }
         // Beim Login heisst das falsche Zugangsdaten, nicht «Anmeldung abgelaufen».
         exception<AnmeldungAbgelehnt> { call, _ ->
             call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
@@ -494,7 +495,7 @@ fun Application.liber(
                     val id = call.parameters["id"]!!
                     val ich = a.ich()
                     if (!bib.loeschen(a, id)) return@delete call.keinLoeschrecht()
-                    nachAbsLoeschung("Löschen") {
+                    nachAbsLoeschung("Löschen", inAbs = !backend.konten.eigeneTokens) {
                         withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(ich.id, id, GELOESCHT_MELDUNG) }
                         vorschlaege?.veraltet(ich.id)
                     }
@@ -511,7 +512,7 @@ fun Application.liber(
                         ?: return@post call.respond(HttpStatusCode.NotFound, Fehler(NICHT_UEBER_LIBER))
                     if (!bib.loeschen(a, id)) return@post call.keinLoeschrecht()
                     val quelleId = zeile.anfrage.quelleId
-                    nachAbsLoeschung("Falsches Buch") {
+                    nachAbsLoeschung("Falsches Buch", inAbs = !backend.konten.eigeneTokens) {
                         withContext(Dispatchers.IO) {
                             zeile.shelfmarkId?.let { anfragen.sperren(ich.id, quelleId, it) }
                             anfragen.buchGeloescht(ich.id, id, FALSCHE_VERSION_MELDUNG)
@@ -603,16 +604,21 @@ fun Application.liber(
 private val log = LoggerFactory.getLogger("app.liber.server.Routen")
 
 /**
- * Liber-Teil nach einer schon erfolgten ABS-Löschung: Das Buch ist dann weg, also darf ein Fehler hier
+ * Liber-Teil nach einer schon erfolgten Löschung: Das Buch ist dann weg, also darf ein Fehler hier
  * (z. B. SQLite) die Antwort nicht kippen – sonst hielte die App das Löschen für gescheitert. Nur loggen.
+ * [inAbs] false (eigene Bibliothek unter `nativ`+`eigen`): neutraler Logtext ohne ABS.
  */
-internal suspend fun nachAbsLoeschung(was: String, block: suspend () -> Unit) {
+internal suspend fun nachAbsLoeschung(was: String, inAbs: Boolean = true, block: suspend () -> Unit) {
     try {
         block()
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        log.warn("{}: Buch in ABS gelöscht, Liber-Daten nicht nachgeführt: {}", was, e.toString())
+        if (inAbs) {
+            log.warn("{}: Buch in ABS gelöscht, Liber-Daten nicht nachgeführt: {}", was, e.toString())
+        } else {
+            log.warn("{}: Buch entfernt, Liber-Daten nicht nachgeführt: {}", was, e.toString())
+        }
     }
 }
 
@@ -690,6 +696,14 @@ private suspend fun ApplicationCall.keinLoeschrecht() =
 
 private suspend fun ApplicationCall.genresWeg() =
     respond(HttpStatusCode.ServiceUnavailable, Fehler(GENRES_WEG))
+
+/** 429 mit `Retry-After`: Sekunden bis [bisMs], aufgerundet, nach derselben Uhr wie die Bremse. */
+private suspend fun ApplicationCall.zuVieleVersuche(bisMs: Long) {
+    val jetzt = application.attributes.getOrNull(ANMELDEBREMSE)?.jetzt() ?: System.currentTimeMillis()
+    val sekunden = maxOf(1L, (bisMs - jetzt + 999) / 1000)
+    response.header(HttpHeaders.RetryAfter, sekunden.toString())
+    respond(HttpStatusCode.TooManyRequests, Fehler(ZU_VIELE_VERSUCHE))
+}
 
 internal suspend fun ApplicationCall.nichtAngemeldet() =
     respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung fehlt"))

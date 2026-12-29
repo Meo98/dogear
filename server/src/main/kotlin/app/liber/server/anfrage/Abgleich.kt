@@ -1,5 +1,6 @@
 package app.liber.server.anfrage
 
+import app.liber.server.abs.AbsFehler
 import app.liber.server.backend.Bibliothek
 import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.zuKurz
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.text.Normalizer
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Klein, ohne Satzzeichen und Unterstriche, Leerraum zusammengefasst (Umlaute bleiben). */
 fun normalisiert(text: String): String =
@@ -176,6 +178,8 @@ class Abgleich(
                 bibliothek.scanAnstossen(admin)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: AbsFehler) {
+                if (e.status == 403) scanVerweigert() else log.warn("Bibliotheks-Scan fehlgeschlagen: {}", e.message)
             } catch (e: Exception) {
                 log.warn("Bibliotheks-Scan fehlgeschlagen: {}", e.message)
             }
@@ -216,6 +220,18 @@ class Abgleich(
     private fun titelPasst(anfrage: String, abs: String): Boolean {
         val gesucht = normalisiert(anfrage)
         return gesucht.isNotEmpty() && " ${normalisiert(abs)} ".contains(" $gesucht ")
+    }
+
+    /** true, sobald ein 403 beim Scan einmal als INFO gemeldet wurde. */
+    private val scan403Gemeldet = AtomicBoolean(false)
+
+    /**
+     * E24: ABS verweigert den Scan (403), weil der Lese-Schlüssel keinem Admin gehört. Kein Ausfall: Der
+     * ABS-Ordner-Watcher findet das Buch trotzdem. Einmal INFO, danach nur DEBUG.
+     */
+    private fun scanVerweigert() {
+        val text = "Bibliotheks-Scan von ABS verweigert (403, Lese-Schlüssel ohne Admin-Recht): ABS-Ordner-Watcher übernimmt"
+        if (scan403Gemeldet.compareAndSet(false, true)) log.info(text) else log.debug(text)
     }
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
