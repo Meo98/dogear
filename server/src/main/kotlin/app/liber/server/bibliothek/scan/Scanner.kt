@@ -80,8 +80,8 @@ internal val ERNEUT_ABSTAND_MS: List<Long> = listOf(60L * 60 * 1000, 6L * 60 * 6
 /** So viele Bücher schreibt der Scanner je Transaktion (E9). */
 internal const val STAPEL = 100
 
-/** Spalten in `buch.von_hand`, die der Scanner kennt (Ruling 10). */
-private object Feld {
+/** Spalten in `buch.von_hand`, die der Scanner kennt (Ruling 10); die Verwaltung sperrt mit denselben Namen (Entscheid 13). */
+internal object Feld {
     const val TITEL = "titel"
     const val UNTERTITEL = "untertitel"
     const val AUTOREN = "autoren"

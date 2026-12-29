@@ -332,4 +332,23 @@ class LoeschenTest {
         assertEquals(SCHREIBGESCHUETZT, e.message)
         assertTrue(Files.isRegularFile(epub))
     }
+
+    /** Scheitert die Datenbank nach dem Verschieben, kommt das Buch an seinen Ort zurück; der Fehler bleibt. */
+    @Test
+    fun datenbankFehlerNachVerschiebenHoltBuchZurueck() = runBlocking {
+        val a = aufrufer("admin1")
+        val epubId = id("Leuchtfeuer.epub")
+        val hoerId = id("Die Reise")
+        anfrageDb.verbindung.createStatement().use {
+            it.execute("CREATE TRIGGER test_kein_loeschen BEFORE DELETE ON buch BEGIN SELECT RAISE(ABORT, 'test: kein Löschen'); END")
+        }
+        assertFailsWith<Exception> { bibliothek.loeschen(a, epubId) }
+        assertFailsWith<Exception> { bibliothek.loeschen(a, hoerId) }
+        assertTrue(Files.isRegularFile(epub), "Datei wieder am alten Ort")
+        assertTrue(Files.isRegularFile(hoerbuch.resolve("CD 1/01.mp3")), "Ordner wieder am alten Ort")
+        assertNotNull(bibDb.zeile(epubId))
+        assertNotNull(bibDb.zeile(hoerId))
+        assertTrue(leer(korb(buecherPfad)))
+        assertTrue(leer(korb(hoerPfad)))
+    }
 }

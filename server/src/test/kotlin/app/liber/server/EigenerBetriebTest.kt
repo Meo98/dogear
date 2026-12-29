@@ -283,6 +283,12 @@ class EigenerBetriebTest {
             }.ok()
             client.get("/api/verwaltung/buch/$epub/treffer?anbieter=openlibrary&titel=Leuchtfeuer") { bearerAuth(token) }.ok()
             client.post("/api/verwaltung/scan") { bearerAuth(token) }.ok()
+            client.get("/api/verwaltung/uebersicht") { bearerAuth(token) }.ok()
+            // Cover: Das Test-EPUB hat keins (404) oder liefert eins; nie über ABS.
+            val cover = client.get("/api/buch/$epub/cover") { bearerAuth(token) }.status
+            assertTrue(cover == HttpStatusCode.OK || cover == HttpStatusCode.NotFound, "Cover: $cover")
+            client.get("/api/vorschlaege") { bearerAuth(token) }.ok()
+            client.get("/api/anfragen") { bearerAuth(token) }.ok()
 
             // Konto, Löschen, Abmelden.
             client.get("/api/konto/geraete") { bearerAuth(token) }.ok()

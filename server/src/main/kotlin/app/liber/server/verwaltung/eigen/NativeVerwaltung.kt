@@ -8,6 +8,7 @@ import app.liber.server.bibliothek.Buch
 import app.liber.server.bibliothek.BuchZeile
 import app.liber.server.bibliothek.CoverAblage
 import app.liber.server.bibliothek.Reihe
+import app.liber.server.bibliothek.scan.Feld
 import app.liber.server.bibliothek.scan.Scanner
 import app.liber.server.verwaltung.BIBLIOTHEK_NICHT_ERREICHBAR
 import app.liber.server.verwaltung.EINTRAG_GEAENDERT
@@ -34,15 +35,6 @@ import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 
 private val log = LoggerFactory.getLogger("app.liber.server.verwaltung.eigen.NativeVerwaltung")
-
-/** Felder in `buch.von_hand`, die die Verwaltung sperrt (Entscheid 13); dieselben Namen kennt der Scanner. */
-private object Gesperrt {
-    const val TITEL = "titel"
-    const val AUTOREN = "autoren"
-    const val REIHEN = "reihen"
-    const val BESCHREIBUNG = "beschreibung"
-    const val COVER = "cover"
-}
 
 /** Quellen eines Covers von Hand: hochgeladen (Task 12) oder aus einem Treffer übernommen (Task 14b). */
 private val COVER_QUELLEN = setOf("hochgeladen", "abgleich")
@@ -97,10 +89,7 @@ class NativeVerwaltung(
                     if (doppelteGruppen(frisch).none { g -> g.any { it.id == id } }) throw Konflikt(EINTRAG_GEAENDERT)
                 }
             }
-            io {
-                db.ignorieren(z, grund.name.lowercase(), uhr())
-                db.buchLoeschen(id)
-            }
+            io { db.ignorierenUndLoeschen(z, grund.name.lowercase(), uhr()) }
             log.info("Eintrag {} entfernt ({}), steht auf der Ignorierliste", id, grund.name.lowercase())
         }
         try {
@@ -135,7 +124,7 @@ class NativeVerwaltung(
         val info = io { cover.speichern(id, bytes, quelle) } ?: throw IllegalArgumentException("Kein gültiges Bild")
         io {
             db.vonHandAendern(id, null, uhr()) { alt ->
-                alt.copy(cover = info.datei, coverHash = info.hash, vonHand = alt.vonHand + Gesperrt.COVER)
+                alt.copy(cover = info.datei, coverHash = info.hash, vonHand = alt.vonHand + Feld.COVER)
             }
         }
         log.info("Cover von {} von Hand gesetzt ({})", id, quelle)
@@ -167,7 +156,7 @@ class NativeVerwaltung(
                 if (bild == null) return@vonHandAendern text
                 // Unter der Sperre der Datenbank, aber höchstens MAX_COVER_BYTES: kurz genug.
                 val info = cover.speichern(id, bild, "abgleich") ?: throw IllegalArgumentException("Kein gültiges Bild")
-                text.copy(cover = info.datei, coverHash = info.hash, vonHand = text.vonHand + Gesperrt.COVER)
+                text.copy(cover = info.datei, coverHash = info.hash, vonHand = text.vonHand + Feld.COVER)
             }
         } ?: throw Konflikt(INZWISCHEN_GEAENDERT)
         log.info("Treffer für {} übernommen ({})", id, felder.joinToString(",") { it.name.lowercase() })
@@ -248,12 +237,12 @@ private fun BuchZeile.mit(neu: MetadatenAendern): BuchZeile {
     val titel = neu.titel.trim()
     if (titel != b.titel.trim()) {
         b = b.copy(titel = titel)
-        hand += Gesperrt.TITEL
+        hand += Feld.TITEL
     }
     val autoren = neu.autoren.map { it.trim() }
     if (autoren != b.autoren) {
         b = b.copy(autoren = autoren)
-        hand += Gesperrt.AUTOREN
+        hand += Feld.AUTOREN
     }
     val reihe = neu.reihe?.trim().orEmpty()
     val nummer = neu.reihenNummer?.trim()?.takeIf { it.isNotEmpty() }
@@ -265,7 +254,7 @@ private fun BuchZeile.mit(neu: MetadatenAendern): BuchZeile {
     }
     if (reihen != null) {
         b = b.copy(reihen = reihen)
-        hand += Gesperrt.REIHEN
+        hand += Feld.REIHEN
     }
     val text = neu.beschreibung.orEmpty().replace("\r\n", "\n").trim()
     val bisher = b.beschreibung.orEmpty()
@@ -278,7 +267,7 @@ private fun BuchZeile.mit(neu: MetadatenAendern): BuchZeile {
             b = b.copy(beschreibung = angezeigt)
             html = beschreibungAlsHtml(text)
         }
-        hand += Gesperrt.BESCHREIBUNG
+        hand += Feld.BESCHREIBUNG
     }
     if (b == buch && html == beschreibungHtml) return this
     return copy(buch = b, beschreibungHtml = html, vonHand = hand)

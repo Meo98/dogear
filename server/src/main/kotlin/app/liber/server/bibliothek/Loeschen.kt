@@ -39,7 +39,13 @@ private val NOFOLLOW = LinkOption.NOFOLLOW_LINKS
  * [SCHREIBGESCHUETZT], wenn der Papierkorb nicht anzulegen oder das Verschieben nicht möglich ist; dann ist
  * nichts verändert (höchstens ein leerer Papierkorb-Ordner angelegt).
  */
-internal fun inPapierkorb(wurzel: Path, buchPfad: Path, buchId: String): Path {
+internal fun inPapierkorb(wurzel: Path, buchPfad: Path, buchId: String): Path = verschieben(wurzel, buchPfad, buchId).nach
+
+/** Ein Buch im Papierkorb: [von] ist der reale Pfad vorher, [nach] der Eintrag im Papierkorb. */
+internal data class Verschoben(val von: Path, val nach: Path)
+
+/** Wie [inPapierkorb], gibt aber auch den realen Pfad vorher (für das Zurückverschieben). */
+internal fun verschieben(wurzel: Path, buchPfad: Path, buchId: String): Verschoben {
     val realeWurzel = try {
         wurzel.toRealPath()
     } catch (e: IOException) {
@@ -81,7 +87,19 @@ internal fun inPapierkorb(wurzel: Path, buchPfad: Path, buchId: String): Path {
         log.warn("Löschen: {} nicht in den Papierkorb verschoben: {}", real, e.toString())
         throw NichtVerfuegbar(SCHREIBGESCHUETZT)
     }
-    return ziel
+    return Verschoben(real, ziel)
+}
+
+/**
+ * Holt [v] aus dem Papierkorb an seinen alten Ort zurück (atomar, ohne zu ersetzen). Gibt false, wenn das misslingt;
+ * dann WARN ohne Pfad, der Eintrag bleibt im Papierkorb (der nächste Start räumt ihn auf).
+ */
+internal fun zurueckVerschieben(v: Verschoben): Boolean = try {
+    Files.move(v.nach, v.von, StandardCopyOption.ATOMIC_MOVE)
+    true
+} catch (e: Exception) {
+    log.warn("Löschen: Buch nicht aus dem Papierkorb zurückgeholt: {}", e.javaClass.simpleName)
+    false
 }
 
 /**

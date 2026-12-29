@@ -329,7 +329,7 @@ bei `nativ` mit `LIBER_KONTEN=abs`, bis Etappe 3 Konten und Lesestand aus Audiob
   IP-Adresse 20 Fehlversuche in 15 Minuten. Beides sind feste Fenster ab dem ersten
   Versuch: Die Sperre gilt bis Fensterende (429 mit `Retry-After`); eine gelungene
   Anmeldung setzt den Namenszähler zurück. Unbekannte Tokens zählen getrennt (20
-  verschiedene je IP in 15 Minuten); ein gültiger Token wird nie gebremst. Wer den Namen
+  verschiedene je IP im gleitenden 15-Minuten-Fenster); ein gültiger Token wird nie gebremst. Wer den Namen
   eines Admins kennt, kann dessen Anmeldung also bis zu 15 Minuten aufhalten; schon
   ausgegebene Tokens laufen weiter. Hinter einem lokalen Proxy (Anfragen von 127.0.0.1)
   gilt der letzte Eintrag von `X-Forwarded-For` als IP.
@@ -357,6 +357,18 @@ systemd.services.liber = {
     ReadWritePaths = [ "/srv/books/buecher" "/srv/books/hoerbuecher" ]; # für Löschen mit Dateien
   };
 };
+```
+
+## Upgrade auf 0.10.0
+
+0.10.0 hebt `liber.db` auf Schema 12. Das ist eine Einbahnstrasse: 0.9.0 kann eine
+Datenbank mit Schema 12 nicht lesen, zurück geht es nur mit der alten Datei. Vor dem
+Update Liber anhalten und `liber.db` samt `liber.db-wal` und `liber.db-shm` (alle in
+`STATE_DIR`) sichern, zum Beispiel:
+
+```sh
+systemctl stop liber
+cp -a /var/lib/liber/liber.db* /pfad/zur/sicherung/
 ```
 
 ## Verwaltung

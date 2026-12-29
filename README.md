@@ -327,7 +327,7 @@ from Audiobookshelf; do not switch a production server to `eigen` before that.
   address, 20 failed sign-ins within 15 minutes. Both are fixed windows that start with the
   first attempt: the block lasts until the window ends (429 with `Retry-After`); a
   successful sign-in resets the name counter. Unknown tokens count separately (20
-  different ones per IP within 15 minutes); a valid token is never blocked. Anyone who knows an admin's name can
+  different ones per IP in a sliding 15-minute window); a valid token is never blocked. Anyone who knows an admin's name can
   therefore delay that admin's sign-in by up to 15 minutes; tokens already issued keep
   working. Behind a local proxy (requests from 127.0.0.1) the last `X-Forwarded-For`
   entry counts as the IP.
@@ -355,6 +355,18 @@ systemd.services.liber = {
     ReadWritePaths = [ "/srv/books/buecher" "/srv/books/hoerbuecher" ]; # for deleting with files
   };
 };
+```
+
+## Upgrade to 0.10.0
+
+0.10.0 moves `liber.db` to schema 12. This is a one-way step: 0.9.0 cannot read a
+database at schema 12, so going back needs the old file. Before the update, stop Liber
+and back up `liber.db` together with `liber.db-wal` and `liber.db-shm` (all in
+`STATE_DIR`), for example:
+
+```sh
+systemctl stop liber
+cp -a /var/lib/liber/liber.db* /path/to/backup/
 ```
 
 ## Management

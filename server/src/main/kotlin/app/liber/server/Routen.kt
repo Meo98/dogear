@@ -138,6 +138,9 @@ internal val SERVER_VERSION: String =
     Einstellungen::class.java.getResource("version.txt")?.readText()?.trim() ?: "unbekannt"
 
 private const val QUELLEN_WEG = "Quellen gerade nicht erreichbar"
+
+/** 502 bei einem Ein-/Ausgabefehler unter eigenen Konten (dort gibt es kein Audiobookshelf). */
+private const val SERVER_WEG = "Server gerade nicht erreichbar"
 private const val ANFRAGEN_WEG = "Anfragen gerade nicht verfügbar"
 private const val GENRES_WEG = "Genres gerade nicht verfügbar"
 private const val MAX_LIEBLINGSGENRES = 8
@@ -276,7 +279,9 @@ fun Application.liber(
         }
         // Verbindungsfehler zu ABS u. ä.: nicht als 500 mit Stacktrace nach aussen.
         exception<java.io.IOException> { call, _ ->
-            call.respond(HttpStatusCode.BadGateway, Fehler("Audiobookshelf antwortet nicht"))
+            // Unter eigenen Konten gibt es kein Audiobookshelf: neutraler Text, gleicher Code.
+            val text = if (eigeneKonten != null) SERVER_WEG else "Audiobookshelf antwortet nicht"
+            call.respond(HttpStatusCode.BadGateway, Fehler(text))
         }
     }
 
@@ -582,7 +587,7 @@ fun Application.liber(
                     call.respond(HttpStatusCode.NoContent)
                 }
             }
-            kontoRouten(eigeneKonten)
+            kontoRouten(eigeneKonten, webSitzungen)
             if (eigeneVerwaltung != null) {
                 eigeneVerwaltungRouten(eigeneVerwaltung, einst, anfragenDb, vorschlaege)
             } else if (abs != null && verwaltung != null && rechte != null) {

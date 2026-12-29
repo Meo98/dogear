@@ -6,6 +6,7 @@ import app.liber.server.nichtAngemeldet
 import app.liber.server.verwaltung.jsonLesen
 import app.liber.shared.Fehler
 import app.liber.shared.PasswortAendern
+import app.liber.server.web.WebSitzungen
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
@@ -14,6 +15,8 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal const val NUR_EIGENE_KONTEN = "Nur mit eigenen Konten verfügbar"
 
@@ -23,9 +26,10 @@ private const val MAX_PASSWORT_BODY = 4L * 1024
 /**
  * Das eigene Konto (`/konto`, Entscheid 18 `konto`): Geräte ansehen und abmelden, überall abmelden, Passwort ändern.
  * Ohne eigene Konten ([konten] null, also `abs` oder `nativ`+`abs`) antwortet jeder Pfad 503 [NUR_EIGENE_KONTEN].
- * Fehler (401, 403, 404, 422, 429) setzt StatusPages aus den Ausnahmen von [EigeneKonten].
+ * Fehler (401, 403, 404, 422, 429) setzt StatusPages aus den Ausnahmen von [EigeneKonten]. Vor der Geräteliste
+ * räumt [webSitzungen] abgelaufene Web-Sitzungen weg.
  */
-fun Route.kontoRouten(konten: EigeneKonten?) {
+fun Route.kontoRouten(konten: EigeneKonten?, webSitzungen: WebSitzungen? = null) {
     route("/konto") {
         if (konten == null) {
             route("{...}") {
@@ -35,6 +39,8 @@ fun Route.kontoRouten(konten: EigeneKonten?) {
         }
         get("/geraete") {
             val a = call.aufrufer(konten) ?: return@get call.nichtAngemeldet()
+            // Abgelaufene Web-Sitzungen samt Token zuerst weg: sonst stünden sie als «Web – …» in der Liste.
+            webSitzungen?.let { s -> withContext(Dispatchers.IO) { s.aufraeumen() } }
             call.respond(konten.geraete(a))
         }
         delete("/geraete/{id}") {

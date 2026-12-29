@@ -52,6 +52,8 @@ import java.nio.file.Path
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -244,5 +246,18 @@ class EintragEntfernenTest {
         assertEquals(HttpStatusCode.Forbidden, client.delete("/api/verwaltung/ignoriert/${eintrag.id}") { bearerAuth(leser) }.status)
         assertEquals(1, ignoriert(admin).size, "nichts entfernt")
         assertEquals(HttpStatusCode.NoContent, client.delete("/api/verwaltung/ignoriert/${eintrag.id}") { bearerAuth(admin) }.status)
+    }
+
+    /** Scheitert das Löschen der Zeile, bleibt auch kein Eintrag auf der Ignorierliste (eine Transaktion). */
+    @Test
+    fun loeschenScheitertOhneIgnorierEintrag() = runBlocking {
+        val kopie = doppelAnlegen()
+        // Die Datenbank verweigert jedes Löschen in `buch`.
+        anfrageDb.verbindung.createStatement().use {
+            it.execute("CREATE TRIGGER test_kein_loeschen BEFORE DELETE ON buch BEGIN SELECT RAISE(ABORT, 'test: kein Löschen'); END")
+        }
+        assertFailsWith<Exception> { verwaltung.eintragEntfernen(kopie, app.liber.shared.EntfernGrund.DOPPELT, bibDb.alle()) }
+        assertNotNull(bibDb.zeile(kopie), "Zeile bleibt")
+        assertEquals(emptyList(), bibDb.ignoriert(), "kein Ignorier-Eintrag ohne gelöschte Zeile")
     }
 }

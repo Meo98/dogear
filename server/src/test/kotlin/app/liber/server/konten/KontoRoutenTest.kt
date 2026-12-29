@@ -15,6 +15,8 @@ import app.liber.server.lesen.PubProxy
 import app.liber.server.lesen.TestEpub
 import app.liber.server.liber
 import app.liber.server.quelle.ShelfmarkClient
+import app.liber.server.web.GUELTIG_MS
+import app.liber.server.web.WebSitzungen
 import app.liber.shared.AnmeldeAntwort
 import app.liber.shared.Fehler
 import app.liber.shared.Fortschritt
@@ -127,10 +129,18 @@ class KontoRoutenTest {
         konten.beimWiderruf { hs -> pubProxy.vergessen { schluesselHash(it) in hs } }
     }
 
-    private fun mitEigen(eigene: EigeneKonten? = konten, test: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
-        val backend = Backend(BackendArt.NATIV, konten, EpubBibliothek(), KeineFortschritte())
+    private fun mitEigen(
+        eigene: EigeneKonten? = konten,
+        webSitzungen: WebSitzungen? = null,
+        bib: Bibliothek = EpubBibliothek(),
+        test: suspend ApplicationTestBuilder.() -> Unit,
+    ) = testApplication {
+        val backend = Backend(BackendArt.NATIV, konten, bib, KeineFortschritte())
         application {
-            liber(backend, einst, shelfmark, anfragenDb = anfrageDb, abgleich = null, pubProxy = pubProxy, eigeneKonten = eigene)
+            liber(
+                backend, einst, shelfmark, anfragenDb = anfrageDb, abgleich = null, pubProxy = pubProxy, eigeneKonten = eigene,
+                webSitzungen = webSitzungen,
+            )
         }
         test()
     }
@@ -312,5 +322,42 @@ class KontoRoutenTest {
             HttpStatusCode.Unauthorized,
             client.get("/api/konto/geraete") { bearerAuth("A".repeat(43)) }.status,
         )
+    }
+
+    /** Eine abgelaufene Web-Sitzung steht nicht mehr als «Web – …» in der Geräteliste. */
+    @Test
+    fun abgelaufeneWebSitzungNichtInGeraeteliste() = mitEigen(webSitzungen = WebSitzungen(anfrageDb, uhr = { jetzt })) {
+        val web = client.post("/api/web/anmelden") {
+            contentType(ContentType.Application.Json)
+            header("X-Liber-Web", "1")
+            header(HttpHeaders.UserAgent, "Testbrowser/1.0")
+            setBody("""{"benutzer":"leser1","passwort":"geheim-leser1"}""")
+        }
+        assertEquals(HttpStatusCode.OK, web.status, web.bodyAsText())
+        val a = token(geraet = "Testgeraet-A/1.0")
+        assertEquals(setOf("Web – Testbrowser/1.0", "Testgeraet-A/1.0"), geraete(a).map { it.name }.toSet())
+
+        jetzt += GUELTIG_MS + 1
+        assertEquals(listOf("Testgeraet-A/1.0"), geraete(a).map { it.name })
+    }
+
+    /** Bibliothek, deren Liste mit einem Ein-/Ausgabefehler scheitert (etwa ein unlesbarer Medienordner). */
+    private inner class IoFehlerBibliothek : Bibliothek by EpubBibliothek() {
+        override suspend fun buecher(a: Aufrufer): List<Buch> { a.ich(); throw java.io.IOException("Platte weg") }
+    }
+
+    /** Ein IOException unter eigenen Konten nennt kein Audiobookshelf; ohne eigene Konten bleibt der alte Text. */
+    @Test
+    fun ioFehlerOhneAbsText() {
+        mitEigen(bib = IoFehlerBibliothek()) {
+            val r = client.get("/api/bibliothek") { bearerAuth(token()) }
+            assertEquals(HttpStatusCode.BadGateway, r.status)
+            assertEquals("Server gerade nicht erreichbar", meldung(r.bodyAsText()))
+        }
+        mitEigen(eigene = null, bib = IoFehlerBibliothek()) {
+            val r = client.get("/api/bibliothek") { bearerAuth(token()) }
+            assertEquals(HttpStatusCode.BadGateway, r.status)
+            assertEquals("Audiobookshelf antwortet nicht", meldung(r.bodyAsText()))
+        }
     }
 }

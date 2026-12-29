@@ -176,7 +176,8 @@ class NativeBibliothek(
      * Ohne Recht `loeschen` false (403). Im Hybrid ([AdminZugang]) 503 «Im Probebetrieb nicht verfügbar». Sonst
      * (Entscheid 16): Buch real geprüft in den Papierkorb verschieben ([inPapierkorb]; scheitert das, ist nichts
      * verändert), dann Zeile samt Fortschritt und Cover entfernen, zuletzt den Papierkorb-Eintrag leeren (ein Fehler
-     * dort nur WARN, den Rest räumt der nächste Start auf).
+     * dort nur WARN, den Rest räumt der nächste Start auf). Scheitert das Löschen der Zeile, kommt das Buch aus dem
+     * Papierkorb zurück und der Fehler geht weiter; ein Fehler beim Cover ist nur WARN.
      */
     override suspend fun loeschen(a: Aufrufer, id: String): Boolean {
         zugang.lesen(a)
@@ -185,9 +186,21 @@ class NativeBibliothek(
         val z = io { db.zeile(id) } ?: throw NichtGefunden()
         val wurzel = wurzeln.firstOrNull { it.id == z.wurzelId } ?: throw NichtGefunden("Wurzel fehlt")
         io {
-            val eintrag = inPapierkorb(wurzel.pfad, wurzel.pfad.resolve(z.buch.relPfad), id)
-            db.buchLoeschen(id)
-            cover.entfernen(id)
+            val v = verschieben(wurzel.pfad, wurzel.pfad.resolve(z.buch.relPfad), id)
+            val eintrag = v.nach
+            try {
+                db.buchLoeschen(id)
+            } catch (e: Exception) {
+                // Die Zeile bleibt: das Buch kommt an seinen Ort zurück, sonst stünde es als fehlend da.
+                zurueckVerschieben(v)
+                throw e
+            }
+            try {
+                cover.entfernen(id)
+            } catch (e: Exception) {
+                // Die Zeile ist schon weg: Zurückholen liesse das Buch beim nächsten Scan ohne Fortschritt neu erscheinen.
+                log.warn("Löschen: Cover von {} nicht entfernt: {}", id, e.toString())
+            }
             try {
                 papierkorbLeeren(eintrag)
             } catch (e: Exception) {

@@ -385,6 +385,19 @@ class BibliothekDb(private val db: AnfrageDb) {
         liste("SELECT id FROM ignoriert WHERE wurzel = ? AND relpfad = ?", z.wurzelId, z.buch.relPfad) { it.getLong(1) }.single()
     }
 
+    /**
+     * [ignorieren] und [buchLoeschen] in einer Transaktion (Eintrag entfernen): Scheitert das Löschen, bleibt auch
+     * kein Eintrag auf der Ignorierliste. Gibt die ID des Eintrags.
+     */
+    fun ignorierenUndLoeschen(z: BuchZeile, grund: String, seit: Long): Long = synchronized(db) {
+        var eintrag = 0L
+        transaktion {
+            eintrag = ignorieren(z, grund, seit)
+            buchLoeschen(z.buch.id)
+        }
+        eintrag
+    }
+
     /** Löscht den Eintrag [id] der Ignorierliste; gibt ihn zurück, null wenn es ihn nicht gab. */
     fun ignoriertEntfernen(id: Long): Ignoriert? = synchronized(db) {
         val e = liste("SELECT * FROM ignoriert WHERE id = ?", id) { it.ignoriert() }.firstOrNull() ?: return@synchronized null
