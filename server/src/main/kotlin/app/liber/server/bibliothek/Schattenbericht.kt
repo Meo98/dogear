@@ -6,6 +6,8 @@ import app.liber.server.abs.AbsItem
 import app.liber.server.abs.AbsMedia
 import app.liber.server.abs.zuBuch
 import app.liber.server.backend.pfadSchluessel
+import app.liber.server.bibliothek.lesen.AudioLeser
+import app.liber.server.bibliothek.lesen.hatEigenenSprecherTag
 import app.liber.server.bibliothek.scan.Scanner
 import app.liber.shared.BuchFormat
 import kotlinx.coroutines.CancellationException
@@ -100,7 +102,8 @@ internal object Erwartet {
     const val TEIL_ORDNER = "Teil/Part-Ordner gehören zum Elternordner"
     const val BEIGABE = "Beigabe-Rangfolge (eingebettet vor Beigabe)"
     const val READER_TXT = "desc.txt/reader.txt"
-    const val TAG_VORRANG = "Tag-Vorrang bei Hörbüchern"
+    /** Nur Sprecher: Liber nimmt den `narrator`-Tag vor `composer`, ABS kennt nur `composer`. */
+    const val TAG_VORRANG = "Sprecher aus narrator-Tag (ABS: composer)"
     const val ORDNERNAME = "Ordnername-Regel (Jahr/Reihe im Namen)"
     const val DISC = "Spurreihenfolge nach Disc/Track"
     const val DUPLIKATE = "ABS entfernt doppelte Spuren"
@@ -128,6 +131,8 @@ class SchattenVergleich(
     private val db: BibliothekDb,
     private val wurzeln: List<Wurzel>,
     private val scanner: Scanner?,
+    /** Zum Nachprüfen, ob ein Sprecher wirklich aus dem `narrator`-Tag kommt; null = nie [Erwartet.TAG_VORRANG]. */
+    private val audio: AudioLeser? = null,
     private val uhr: () -> Long = System::currentTimeMillis,
     private val maxZeilen: Int = MAX_ZEILEN,
 ) {
@@ -279,6 +284,17 @@ class SchattenVergleich(
         val beigabe = alleDateien.any { it.art == "beigabe" }
         val rel = nativRel(p.wurzel, p.zeile)
         val ordnerName = n.relPfad.substringAfterLast('/').let { if (p.zeile.istDatei) it.substringBeforeLast('.') else it }
+        // Tag-Vorrang nur, wenn die erste Spur wirklich einen eigenen narrator-Tag hat (sonst liest Liber wie ABS).
+        val sprecherAusNarrator = audio != null && n.format == BuchFormat.HOERBUCH && !beigabe && "reader.txt" !in namen &&
+            roh.any { it.feld == "sprecher" } && spuren.isNotEmpty() && withContext(Dispatchers.IO) {
+                val buchPfad = p.wurzel.pfad.resolve(n.relPfad)
+                val pfad = if (p.zeile.istDatei) buchPfad else buchPfad.resolve(spuren.first().datei)
+                try {
+                    hatEigenenSprecherTag(audio.proben(pfad).tags)
+                } catch (e: Exception) {
+                    false
+                }
+            }
         return roh.map { r ->
             val grund = r.erwartet ?: when {
                 r.feld == "cover" && r.abs == "nein" && n.format == BuchFormat.PDF -> Erwartet.PDF_COVER
@@ -287,7 +303,7 @@ class SchattenVergleich(
                 r.feld !in RANGFOLGE_FELDER -> null
                 r.feld == "sprecher" && "reader.txt" in namen -> Erwartet.READER_TXT
                 beigabe -> Erwartet.BEIGABE
-                n.format == BuchFormat.HOERBUCH -> Erwartet.TAG_VORRANG
+                r.feld == "sprecher" && sprecherAusNarrator -> Erwartet.TAG_VORRANG
                 else -> null
             }
             SchattenAbweichung(rel, r.feld, r.abs, r.nativ, grund)

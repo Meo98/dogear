@@ -91,10 +91,14 @@ private fun kapitelBauen(probes: List<AudioProbe>): List<KapitelZeile> {
 }
 
 /**
- * Buch-Metadaten aus den Tags einer Spur, Rangfolge je Feld wie im Plan (Task 11):
- * titel `album` vor `title`; autoren `album_artist` vor `artist`; sprecher `narrator` vor `composer`;
- * Reihe `series` + `series-part`, sonst `mvnm` + `mvin`, sonst `grouping` (`"Name #2; Andere #3"`);
- * beschreibung `description` vor `comment`; jahr aus `date`/`year`; sprache `language`; genres `genre`.
+ * Buch-Metadaten aus den Tags einer Spur, Tag-Namen und Rangfolge wie ABS `setBookMetadataFromAudioMetaTags`
+ * (Bücher) mit `tryGrabTags`: titel `album` vor `title`; autoren `artist` vor `album_artist` (wie ABS bei
+ * Büchern; `album_artist` enthält oft den Sprecher, erst ABS-Podcasts nehmen ihn zuerst); Reihe
+ * `series`/`show`/`mvnm` mit Teil aus `series-part`/`episode_id`/`mvin`/`part`, sonst `grouping`
+ * (`"Name #2; Andere #3"`); beschreibung `description` vor `comment`; jahr aus `date`; sprache `language`;
+ * genres `genre`. Bewusste Abweichungen: jahr ersatzweise aus `year` (ABS nur `date`) und sprecher
+ * `narrator` vor `composer` (ABS kennt nur `composer`, siehe [hatEigenenSprecherTag]).
+ * Werte sind schon getrimmt ([probeAusJson]).
  * Die Beschreibung ist roh und wird vor dem Speichern mit `htmlZuText` gewandelt (E4).
  */
 internal fun metaAusTags(tags: Map<String, String>): Metadaten {
@@ -102,8 +106,8 @@ internal fun metaAusTags(tags: Map<String, String>): Metadaten {
     return Metadaten(
         titel = tag(tags, "album", "talb", "tal") ?: tag(tags, "title", "tit2", "tt2"),
         untertitel = tag(tags, "subtitle", "tit3", "tt3"),
-        autoren = namen(tag(tags, "album_artist", "albumartist", "album artist", "tpe2") ?: tag(tags, "artist", "tpe1", "tp1")),
-        sprecher = namen(tag(tags, "narrator", "narratedby") ?: tag(tags, "composer", "tcom", "tcm")),
+        autoren = namen(tag(tags, "artist", "tpe1", "tp1") ?: tag(tags, "albumartist", "album_artist", "album artist", "tpe2")),
+        sprecher = namen(tag(tags, *NARRATOR_TAGS) ?: tag(tags, *COMPOSER_TAGS)),
         reihen = reihen,
         beschreibungHtml = tag(tags, "description", "desc") ?: tag(tags, "comment", "comm", "com"),
         isbn = tag(tags, "isbn"),
@@ -116,13 +120,34 @@ internal fun metaAusTags(tags: Map<String, String>): Metadaten {
 }
 
 private fun reiheAusTags(tags: Map<String, String>): List<Reihe> {
-    tags["series"]?.let { return listOf(Reihe(it, tags["series-part"]?.takeIf { s -> s.isNotBlank() })) }
-    tags["mvnm"]?.let { return listOf(Reihe(it, tags["mvin"]?.takeIf { s -> s.isNotBlank() })) }
-    val gruppe = tags["grouping"] ?: tags["grp1"] ?: return emptyList()
+    val name = tag(tags, "series", "show", "mvnm")
+    val teil = tag(tags, "series-part", "episode_id", "mvin", "part")
+    if (name != null) {
+        // Mehrere Reihen nur, wenn Name und Teil `;` enthalten und gleich viele Stücke haben (wie ABS).
+        if (';' in name && teil != null && ';' in teil) {
+            val namen = name.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+            val teile = teil.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+            if (namen.size > 1 && namen.size == teile.size) return namen.zip(teile) { n, t -> Reihe(n, t) }
+        }
+        return listOf(Reihe(name, teil))
+    }
+    val gruppe = tag(tags, "grouping", "grp1") ?: return emptyList()
     return gruppe.split(';').map { it.trim() }.filter { it.isNotEmpty() }.map { teil ->
         val treffer = Regex("^(.+?)\\s*#\\s*([^#\\s]+)$").find(teil)
         if (treffer != null) Reihe(treffer.groupValues[1].trim(), treffer.groupValues[2]) else Reihe(teil, null)
     }
+}
+
+private val NARRATOR_TAGS = arrayOf("narrator", "narratedby")
+private val COMPOSER_TAGS = arrayOf("composer", "tcom", "tcm")
+
+/**
+ * Ob die Sprecher dieser Tags aus `narrator` kommen und sich von denen aus `composer` unterscheiden, also
+ * Liber hier bewusst anders liest als ABS (das nur `composer` kennt). Für den Schattenbericht.
+ */
+internal fun hatEigenenSprecherTag(tags: Map<String, String>): Boolean {
+    val eigen = tag(tags, *NARRATOR_TAGS) ?: return false
+    return namen(eigen) != namen(tag(tags, *COMPOSER_TAGS))
 }
 
 /** Getrennt an `;`, `/` und ` & `; getrimmt, leere und doppelte weg. */

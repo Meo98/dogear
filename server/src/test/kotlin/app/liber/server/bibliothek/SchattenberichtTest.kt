@@ -230,7 +230,7 @@ class SchattenberichtTest {
         return dienst
     }
 
-    private fun vergleich(d: NativeDienst) = SchattenVergleich(abs.client, d.db, d.wurzeln, d.scanner)
+    private fun vergleich(d: NativeDienst) = SchattenVergleich(abs.client, d.db, d.wurzeln, d.scanner, d.extraktion.audio)
 
     private fun bericht(d: NativeDienst = gescannt()): SchattenBericht = runBlocking { vergleich(d).bericht("TEST-TOKEN") }
 
@@ -288,6 +288,43 @@ class SchattenberichtTest {
         assertEquals("5.0", a.abs)
         assertNull(a.erwartet)
         assertEquals(anzahl - 1, b.gleich)
+    }
+
+    @Test
+    fun hoerbuchAutorAbweichungIstEcht() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        // Liber liest den Autor wie ABS (artist vor album_artist): eine Abweichung ist nie Tag-Vorrang.
+        val d = gescannt()
+        abs.aendern("li_g5") { it.meta("authorName", JsonPrimitive("Fremder Autor")) }
+        val b = bericht(d)
+        val z = b.zeile("autor", "hoerbuecher/Stille Nacht.m4b")
+        assertEquals("Fremder Autor", z.abs)
+        assertEquals("Erika Muster", z.nativ)
+        assertNull(z.erwartet)
+    }
+
+    @Test
+    fun sprecherTagVorrangNurMitNarratorTag() {
+        braucht(Werkzeuge.ffmpeg)
+        braucht(Werkzeuge.ffprobe)
+        // Mit narrator-Tag nimmt Liber ihn, ABS den composer: erwartet.
+        val datei = TestMedien.audio(
+            hoer.resolve("Sprecherbuch.mp3"), sekunden = 2.0,
+            tags = mapOf("album" to "Sprecherbuch", "artist" to "Autor Eins", "narrator" to "Sprecher Zwei", "composer" to "Sprecher Drei"),
+        )
+        abs.items += neuesItem("li_g5", "li_spr", datei, "Sprecherbuch").meta("authorName", JsonPrimitive("Autor Eins"))
+            .meta("narratorName", JsonPrimitive("Sprecher Drei"))
+        abs.spuren["li_spr"] = JsonArray(listOf(spur("li_spr", datei, 0.0, 2.0, "audio/mpeg")))
+        val d = gescannt()
+        // Ohne narrator-Tag (Stille Nacht) ist ein anderer ABS-Sprecher echt.
+        abs.aendern("li_g5") { it.meta("narratorName", JsonPrimitive("Sprecher Vier")) }
+        val b = bericht(d)
+        val mit = b.zeile("sprecher", "hoerbuecher/Sprecherbuch.mp3")
+        assertEquals("Sprecher Drei", mit.abs)
+        assertEquals("Sprecher Zwei", mit.nativ)
+        assertEquals(ERWARTET_TAG_VORRANG, mit.erwartet)
+        assertNull(b.zeile("sprecher", "hoerbuecher/Stille Nacht.m4b").erwartet)
     }
 
     @Test
@@ -685,5 +722,6 @@ class SchattenberichtTest {
         const val ERWARTET_ORDNERNAME = "Ordnername-Regel (Jahr/Reihe im Namen)"
         const val ERWARTET_DISC = "Spurreihenfolge nach Disc/Track"
         const val ERWARTET_KAPITEL = "Kapitel je Datei"
+        const val ERWARTET_TAG_VORRANG = "Sprecher aus narrator-Tag (ABS: composer)"
     }
 }

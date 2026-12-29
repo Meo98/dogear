@@ -84,7 +84,7 @@ fun main() {
     }
     nativ?.starten()
     // Schattenbericht nur mit eigener Bibliothek und Verwaltung (also unter `abs` mit LIBER_SCHATTEN=1).
-    val schatten = nativ?.takeIf { mitVerwaltung }?.let { SchattenVergleich(abs, it.db, it.wurzeln, it.scanner) }
+    val schatten = nativ?.takeIf { mitVerwaltung }?.let { SchattenVergleich(abs, it.db, it.wurzeln, it.scanner, it.extraktion.audio) }
     // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
     val cover = CoverRegister(coverSchluessel(einst.stateDir), anfragen?.let { CoverDb(it) })
     // Angebote ohne eigene Sprachangabe gelten als in der Vorschlagssprache gesucht (ger → de).

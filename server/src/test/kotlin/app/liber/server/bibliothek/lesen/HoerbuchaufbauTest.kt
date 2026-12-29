@@ -192,7 +192,8 @@ class HoerbuchaufbauTest {
         val p = probeAusJson(fixture("m4b-kapitel.json"))
         val meta = hoerbuchBauen(listOf(datei("buch.m4b") to p)).meta
         assertEquals("Die Gezeitenuhr", meta.titel)
-        assertEquals(listOf("Ada Beispiel", "Bert Probe"), meta.autoren)
+        // artist vor album_artist wie ABS bei Büchern.
+        assertEquals(listOf("Ada Beispiel"), meta.autoren)
         assertEquals(listOf("Nora Sprecherin"), meta.sprecher)
         assertEquals("<p>Eine erfundene Geschichte.</p>", meta.beschreibungHtml)
         assertEquals("2019", meta.jahr)
@@ -217,14 +218,42 @@ class HoerbuchaufbauTest {
     fun reiheAusMvnm() {
         val meta = hoerbuchBauen(listOf(datei("buch.m4b") to probeAusJson(fixture("m4b-kapitel.json")))).meta
         assertEquals(listOf(Reihe("Uhrwerk-Reihe", "2")), meta.reihen)
-        // series schlägt mvnm, grouping kommt zuletzt.
+        // series schlägt mvnm, der Teil kommt aus mvin (wie ABS), grouping kommt zuletzt.
         assertEquals(
-            listOf(Reihe("Eigen", null)),
+            listOf(Reihe("Eigen", "3")),
             metaAusTags(mapOf("series" to "Eigen", "mvnm" to "Andere", "mvin" to "3")).reihen,
         )
         assertEquals(
             listOf(Reihe("Erste Reihe", "1"), Reihe("Zweite", "2.5"), Reihe("Ohne Nummer", null)),
             metaAusTags(mapOf("grouping" to "Erste Reihe #1; Zweite #2.5; Ohne Nummer")).reihen,
+        )
+    }
+
+    @Test
+    fun autorAusArtistVorAlbumArtist() {
+        // Abnahme-Befund: album_artist enthält oft den Sprecher (hier mit Leerzeichen am Ende).
+        val meta = metaAusTags(mapOf("artist" to "Autor Eins", "album_artist" to "Sprecher Zwei "))
+        assertEquals(listOf("Autor Eins"), meta.autoren)
+        // Nur album_artist gesetzt: wird Autor, getrimmt.
+        assertEquals(listOf("Sprecher Zwei"), metaAusTags(mapOf("album_artist" to " Sprecher Zwei ")).autoren)
+        assertEquals(listOf("Autor Drei"), metaAusTags(mapOf("tpe2" to "Autor Drei")).autoren)
+    }
+
+    @Test
+    fun reiheWieAbs() {
+        // Teil aus jedem Teil-Tag, auch wenn der Name aus einem anderen Tag kommt (ABS tryGrabTags).
+        assertEquals(listOf(Reihe("Eigen", "3")), metaAusTags(mapOf("series" to "Eigen", "mvin" to "3")).reihen)
+        assertEquals(listOf(Reihe("Schau", "5")), metaAusTags(mapOf("show" to "Schau", "episode_id" to "5")).reihen)
+        assertEquals(listOf(Reihe("Satz", "2")), metaAusTags(mapOf("mvnm" to "Satz", "part" to "2")).reihen)
+        // Mehrere Reihen in series/series-part, gleich viele Teile.
+        assertEquals(
+            listOf(Reihe("Erste", "1"), Reihe("Zweite", "4")),
+            metaAusTags(mapOf("series" to "Erste; Zweite", "series-part" to "1; 4")).reihen,
+        )
+        // Ungleich viele: alles als ein Name, wie ABS.
+        assertEquals(
+            listOf(Reihe("Erste; Zweite", "1;")),
+            metaAusTags(mapOf("series" to "Erste; Zweite", "series-part" to "1;")).reihen,
         )
     }
 
