@@ -222,7 +222,8 @@ private fun gleicheGroesseOderInhalt(groesse: Long?, fingerprint: String?, summe
 
 /**
  * Eigene Regel (Entscheid 14): ignoriert ist ein Kandidat mit gleicher Wurzel und relpfad, wenn der Eintrag keine
- * Grösse kennt oder Grösse bzw. Fingerprint gleich sind, und ebenso bei gleichem `(dev, ino)` mit gleicher Grösse.
+ * Grösse kennt oder Grösse bzw. Fingerprint gleich sind, und ebenso bei gleichem `(dev, ino)` mit gleicher Grösse,
+ * ausser am Pfad steht schon ein vorhandenes Buch (Hardlink des entfernten Doppelten).
  * Liegt am ignorierten Ort ein anderes Buch (Grösse und Fingerprint verschieden), gilt der Eintrag als veraltet
  * ([Bestand.veralteteIgnorierte]); der Scanner löscht ihn.
  */
@@ -233,6 +234,10 @@ private fun ignoriertEigen(k: Kandidat, b: Bestand, fp: (Kandidat) -> String): B
         b.veralteteIgnorierte += e.id
     }
     if (k.dev == null || k.ino == null || summe == 0L) return false
+    // Ein vorhandenes Buch an seinem eigenen Pfad bleibt: Sonst nähme ein entfernter Hardlink-Doppelter (gleiches
+    // dev/ino) den verbliebenen mit. Eine verschobene ignorierte Datei hat am neuen Pfad keine Zeile.
+    val amPfad = b.nachPfad[k.wurzel.id to k.relPfad]
+    if (amPfad != null && amPfad.fehltSeit == null) return false
     return b.ignoriertNachInode[k.dev to k.ino].orEmpty().any { it.groesse == summe }
 }
 

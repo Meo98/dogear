@@ -194,6 +194,22 @@ class EintragEntfernenTest {
     }
 
     @Test
+    fun hardlinkDoppelBleibt() = mitEigen {
+        // Zwei Hardlinks derselben Datei: Entfernt man einen als «doppelt», bleibt der andere (gleiches dev/ino).
+        val t = token("leser2")
+        Files.createLink(buecherPfad.resolve("Leuchtfeuer Link.epub"), buecherPfad.resolve("Leuchtfeuer.epub"))
+        scanner.vollscan()
+        val original = id("Leuchtfeuer.epub")
+        assertEquals(HttpStatusCode.NoContent, entfernen(t, id("Leuchtfeuer Link.epub"), "doppelt").status)
+
+        scanner.vollscan()
+        val bleibt = bibDb.zeile(original)
+        assertNull(bleibt?.fehltSeit, "das verbliebene Buch ist noch da, nicht fehlend")
+        assertEquals("Leuchtfeuer.epub", bleibt?.buch?.relPfad)
+        assertTrue(bibDb.zeilen().none { it.buch.relPfad == "Leuchtfeuer Link.epub" }, "der Link bleibt ignoriert")
+    }
+
+    @Test
     fun zuruecknehmen() = mitEigen {
         val t = token("leser2")
         val kopie = doppelAnlegen()
