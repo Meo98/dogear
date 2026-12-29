@@ -617,13 +617,20 @@ private suspend fun Backend.mitAnteilen(a: Aufrufer, buecher: List<Buch>): List<
     return buecher.map { it.zuKurz(anteile[it.id]) }
 }
 
-/** true, wenn eine Anfrage des Kontos auf [id] zeigt; Ausfälle (DB, `/api/me`) kosten nur den Menüpunkt. */
-private suspend fun ausAnfrage(a: Aufrufer, anfragenDb: AnfrageDb?, id: String): Boolean {
+/**
+ * true, wenn eine Anfrage des Kontos auf [id] zeigt; Ausfälle (DB, `/api/me`) kosten nur den Menüpunkt.
+ * Anmeldefehler eigener Konten (401, 429) gehen weiter; unter ABS wirft `ich()` sie nie.
+ */
+internal suspend fun ausAnfrage(a: Aufrufer, anfragenDb: AnfrageDb?, id: String): Boolean {
     val db = anfragenDb ?: return false
     return try {
         val ich = a.ich()
         withContext(Dispatchers.IO) { db.mitBuch(ich.id, id) } != null
     } catch (e: CancellationException) {
+        throw e
+    } catch (e: NichtAngemeldet) {
+        throw e
+    } catch (e: ZuVieleVersuche) {
         throw e
     } catch (e: Exception) {
         false
