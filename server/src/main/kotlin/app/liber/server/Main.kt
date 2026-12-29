@@ -33,7 +33,10 @@ import app.liber.server.vorschlag.VorschlagSpeicher
 import app.liber.server.verwaltung.AbsVerwaltung
 import app.liber.server.verwaltung.CoverVorschau
 import app.liber.server.verwaltung.RechteCache
+import app.liber.server.verwaltung.anbieter.anbieterHttp
 import app.liber.server.web.WebSitzungen
+import io.ktor.client.HttpClient
+import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
@@ -51,16 +54,86 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
 import kotlin.concurrent.thread
 
+/**
+ * HTTP-Clients des Servers; Vorgaben sind die Fabriken des Betriebs, Tests setzen `MockEngine`s ein.
+ * [anbieter] dient den eigenen Metadaten-Anbietern (erst ab `nativ`+`eigen` verdrahtet).
+ */
+data class ServerHttp(
+    val abs: HttpClient = AbsClient.httpClient(),
+    val shelfmark: HttpClient = ShelfmarkClient.httpClient(),
+    val anbieter: HttpClient = anbieterHttp(),
+    val coverVorschau: HttpClient = CoverVorschau.httpClient(),
+    val openLibrary: HttpClient = OpenLibraryQuelle.httpClient(),
+)
+
+/**
+ * Alles, was [liber] braucht, aus [serverTeileBauen]. [verwaltung] und [rechte] sind schon nach Betriebsart
+ * gefiltert (null = `/api/verwaltung/…` antwortet 503). [nativ] ist die eigene Bibliothek (unter `nativ` oder
+ * im Schatten), [readium] der Kindprozess fürs Web-Lesen. Gestartet wird erst mit [starten].
+ */
+class ServerTeile(
+    val einst: Einstellungen,
+    val backend: Backend,
+    val abs: AbsClient,
+    val shelfmark: ShelfmarkClient,
+    val anfragen: AnfrageDb?,
+    val abgleich: Abgleich?,
+    val vorschlaege: VorschlagDienst,
+    val webSitzungen: WebSitzungen?,
+    val readium: ReadiumDienst?,
+    val pubProxy: PubProxy?,
+    val verwaltung: AbsVerwaltung?,
+    val rechte: RechteCache?,
+    val coverVorschau: CoverVorschau,
+    val schatten: SchattenVergleich?,
+    val nativ: NativeDienst?,
+) {
+    /** Startet die Hintergrundarbeit wie bis 0.9.0: eigene Bibliothek, Abgleich, `readium`. */
+    fun starten() {
+        nativ?.starten()
+        abgleich?.starten()
+        readium?.let { r ->
+            Runtime.getRuntime().addShutdownHook(thread(start = false, name = "readium-stoppen") { r.stoppen() })
+            // Gleich im Hintergrund starten, damit das erste Buch nicht auf den Start warten muss.
+            thread(isDaemon = true, name = "readium-start") { runBlocking { r.basis() } }
+        }
+    }
+}
+
 fun main() {
-    val log = LoggerFactory.getLogger("app.liber.server.Main")
     val einst = Einstellungen.ausUmgebung(System.getenv())
-    val absHttp = AbsClient.httpClient()
+    val teile = serverTeileBauen(einst, ServerHttp())
+    teile.starten()
+    // Nur lokal erreichbar; Tailscale Serve macht den Rest.
+    embeddedServer(Netty, port = einst.port, host = "127.0.0.1") { liber(teile) }.start(wait = true)
+}
+
+/** Hängt die Routen an [teile] an; die eigene Bibliothek endet mit der Anwendung. */
+fun Application.liber(teile: ServerTeile) {
+    // Der Shutdown-Hook von Ktor stoppt den Server und meldet ApplicationStopping (kein Coroutine-Kontext):
+    // Watcher und Zeitplan enden dort, bevor die Datenbank zugeht.
+    teile.nativ?.let { nativ -> monitor.subscribe(ApplicationStopping) { nativ.stoppen() } }
+    liber(
+        teile.backend, teile.einst, teile.shelfmark, teile.anfragen, teile.abgleich, teile.vorschlaege,
+        teile.webSitzungen, teile.pubProxy,
+        verwaltung = teile.verwaltung, rechte = teile.rechte,
+        coverVorschau = teile.coverVorschau, abs = teile.abs, schatten = teile.schatten,
+    )
+}
+
+/**
+ * Baut die Teile des Servers nach [einst] (ohne zu starten): unter `abs` alles über Audiobookshelf samt
+ * Verwaltung (und Schatten mit `LIBER_SCHATTEN=1`), unter `nativ` den Hybrid ohne Verwaltung.
+ */
+internal fun serverTeileBauen(einst: Einstellungen, http: ServerHttp): ServerTeile {
+    val log = LoggerFactory.getLogger("app.liber.server.Main")
+    val absHttp = http.abs
     val abs = AbsClient(einst.absUrl, absHttp)
     // Verwaltung: Rechte je Aufrufer aus ABS, nie mit dem Admin-Schlüssel.
     val verwaltung = AbsVerwaltung(einst.absUrl, absHttp)
     val rechte = RechteCache(verwaltung)
     // Cover-Vorschau der Treffer: eigener Client ohne automatische Weiterleitungen, nur Anbieter-Hosts.
-    val coverVorschau = CoverVorschau(CoverVorschau.httpClient())
+    val coverVorschau = CoverVorschau(http.coverVorschau)
     if (einst.verwaltungNurLesen) log.info("VERWALTUNG_NUR_LESEN=1: Verwaltung nur lesend (Prüfmodus)")
     val anfragen = anfragenDbPfad(einst.stateDir)?.let { anfragenOeffnen(it) }
     // Lese-Schlüssel (ABS_ADMIN_TOKEN_FILE) nur aus Datei (nie aus dem Repo); fehlt sie, bleibt es beim ABS-Ordner-Watcher.
@@ -83,7 +156,6 @@ fun main() {
     if (!mitVerwaltung) {
         log.warn("LIBER_BACKEND=nativ: Hybrid (Anmeldung und Fortschritt über ABS, keine Verwaltung; Nicht-Admins über ABS)")
     }
-    nativ?.starten()
     // Schattenbericht nur mit eigener Bibliothek und Verwaltung (also unter `abs` mit LIBER_SCHATTEN=1).
     val schatten = nativ?.takeIf { mitVerwaltung }?.let { SchattenVergleich(abs, it.db, it.wurzeln, it.scanner, it.extraktion.audio) }
     // Cover-IDs überstehen Neustarts: stabiler Schlüssel aus STATE_DIR, Zuordnung in der Datenbank.
@@ -91,18 +163,17 @@ fun main() {
     // Angebote ohne eigene Sprachangabe gelten als in der Vorschlagssprache gesucht (ger → de).
     val shelfmark = ShelfmarkClient(
         einst.shelfmarkUrl,
-        ShelfmarkClient.httpClient(),
+        http.shelfmark,
         cover = cover,
         standardSprache = sprachCode(einst.vorschlagSprache),
     )
     // Der Abgleich läuft im Hintergrund im Namen des Admin-Kontos (Scan nach «fertig»).
     val hintergrund = adminToken?.let { Aufrufer(it, backend.konten::ich) }
     val abgleich = anfragen?.let { Abgleich(it, shelfmark, backend.bibliothek, hintergrund, idTauglich = idTauglichFuer(backend.art, nativ?.db)) }
-    abgleich?.starten()
     val speicher = anfragen?.let { VorschlagSpeicher(it) }
     val vorschlaege = VorschlagDienst(
         shelfmark,
-        vorschlagQuellen(einst, shelfmark),
+        vorschlagQuellen(einst, shelfmark, http.openLibrary),
         Aufloeser(shelfmark, speicher ?: FluechtigerAufloesungsCache()),
         backend.bibliothek,
         backend.fortschritte,
@@ -121,24 +192,24 @@ fun main() {
     }
     // EPUB/PDF fürs Web: readium als Kindprozess, nur 127.0.0.1, nur MEDIEN_DIR; beim Beenden mit stoppen.
     val readium = einst.readium?.let { ReadiumDienst(it, einst.medienDir) }
-    if (readium == null) {
-        log.info("READIUM nicht gesetzt: kein Lesen von EPUB/PDF im Browser")
-    } else {
-        Runtime.getRuntime().addShutdownHook(thread(start = false, name = "readium-stoppen") { readium.stoppen() })
-        // Gleich im Hintergrund starten, damit das erste Buch nicht auf den Start warten muss.
-        thread(isDaemon = true, name = "readium-start") { runBlocking { readium.basis() } }
-    }
-    // Nur lokal erreichbar; Tailscale Serve macht den Rest.
-    embeddedServer(Netty, port = einst.port, host = "127.0.0.1") {
-        // Der Shutdown-Hook von Ktor stoppt den Server und meldet ApplicationStopping (kein Coroutine-Kontext):
-        // Watcher und Zeitplan enden dort, bevor die Datenbank zugeht.
-        if (nativ != null) monitor.subscribe(ApplicationStopping) { nativ.stoppen() }
-        liber(
-            backend, einst, shelfmark, anfragen, abgleich, vorschlaege, webSitzungen, readium?.let { PubProxy(it) },
-            verwaltung = verwaltung.takeIf { mitVerwaltung }, rechte = rechte.takeIf { mitVerwaltung },
-            coverVorschau = coverVorschau, abs = abs, schatten = schatten,
-        )
-    }.start(wait = true)
+    if (readium == null) log.info("READIUM nicht gesetzt: kein Lesen von EPUB/PDF im Browser")
+    return ServerTeile(
+        einst = einst,
+        backend = backend,
+        abs = abs,
+        shelfmark = shelfmark,
+        anfragen = anfragen,
+        abgleich = abgleich,
+        vorschlaege = vorschlaege,
+        webSitzungen = webSitzungen,
+        readium = readium,
+        pubProxy = readium?.let { PubProxy(it) },
+        verwaltung = verwaltung.takeIf { mitVerwaltung },
+        rechte = rechte.takeIf { mitVerwaltung },
+        coverVorschau = coverVorschau,
+        schatten = schatten,
+        nativ = nativ,
+    )
 }
 
 /**
@@ -275,9 +346,12 @@ internal fun anfragenOeffnen(pfad: Path): AnfrageDb? =
     }
 
 /** Quellen für «Beliebt in <Genre>» aus `VORSCHLAG_QUELLEN`, in dieser Rangfolge; Unbekanntes wird geloggt und übersprungen. */
-internal fun vorschlagQuellen(einst: Einstellungen, shelfmark: ShelfmarkClient): List<VorschlagQuelle> {
+internal fun vorschlagQuellen(
+    einst: Einstellungen,
+    shelfmark: ShelfmarkClient,
+    olHttp: HttpClient = OpenLibraryQuelle.httpClient(),
+): List<VorschlagQuelle> {
     val log = LoggerFactory.getLogger("app.liber.server.Main")
-    val olHttp by lazy { OpenLibraryQuelle.httpClient() }
     return einst.vorschlagQuellen.mapNotNull { name ->
         when (name.lowercase()) {
             "openlibrary" -> OpenLibraryQuelle(einst.openLibraryUrl, olHttp)
