@@ -253,6 +253,75 @@ class EigeneKontenTest {
         assertFailsWith<NichtAngemeldet> { konten.ich(t) }
     }
 
+    /** Ruft in `pruefen` einmal [dazwischen] auf (Passwortwechsel während der Anmeldung). */
+    private class DazwischenPasswoerter(
+        private val innen: Passwoerter = Passwoerter.Standard,
+        var dazwischen: () -> Unit = {},
+    ) : Passwoerter by innen {
+        override fun pruefen(passwort: String, hash: String): Boolean {
+            val ok = innen.pruefen(passwort, hash)
+            dazwischen().also { dazwischen = {} }
+            return ok
+        }
+    }
+
+    @Test
+    fun passwortwechselWaehrendAnmeldung() = runBlocking<Unit> {
+        val k = leser("leser1")
+        val pw = DazwischenPasswoerter()
+        val konten = eigene(pw)
+        val altToken = konten.anmelden("leser1", "geheim-leser1", herkunft).token
+        val neu = Passwoerter.hashen("geheim-neu-leser1")
+        pw.dazwischen = {
+            db.pwHashSetzen(k.id, neu)
+            db.tokensLoeschen(k.id)
+        }
+        assertFailsWith<AnmeldungAbgelehnt> { konten.anmelden("leser1", "geheim-leser1", herkunft) }
+        assertEquals(emptyList(), db.tokens(k.id), "kein Token nach dem Wechsel")
+        assertEquals(neu, db.nachName("leser1")!!.second)
+        assertFailsWith<NichtAngemeldet> { konten.ich(altToken) }
+    }
+
+    @Test
+    fun passwortwechselWaehrendNeuHash() = runBlocking<Unit> {
+        val k = leser("leser1", absHash)
+        val pw = DazwischenPasswoerter()
+        val konten = eigene(pw)
+        val neu = Passwoerter.hashen("geheim-neu-leser1")
+        pw.dazwischen = {
+            db.pwHashSetzen(k.id, neu)
+            db.tokensLoeschen(k.id)
+        }
+        assertFailsWith<AnmeldungAbgelehnt> { konten.anmelden("leser1", "geheim-leser1", herkunft) }
+        assertEquals(neu, db.nachName("leser1")!!.second, "Neu-Hash überschreibt das neue Passwort nicht")
+        assertEquals(emptyList(), db.tokens(k.id))
+    }
+
+    @Test
+    fun sperrenWaehrendAnmeldung() = runBlocking<Unit> {
+        val k = leser("leser1")
+        val pw = DazwischenPasswoerter()
+        val konten = eigene(pw)
+        pw.dazwischen = { db.aendern(k.id, KontoTyp.NORMAL, Rechte.KEINE, aktiv = false) }
+        assertFailsWith<AnmeldungAbgelehnt> { konten.anmelden("leser1", "geheim-leser1", herkunft) }
+        assertEquals(emptyList(), db.tokens(k.id))
+    }
+
+    @Test
+    fun werfenderHoererStoertNicht() = runBlocking<Unit> {
+        val k = leser("leser1")
+        val konten = eigene()
+        val gehoert = mutableListOf<Set<String>>()
+        konten.beimWiderruf { error("Hörer kaputt") }
+        konten.beimWiderruf { gehoert += it }
+        val t = konten.anmelden("leser1", "geheim-leser1", herkunft).token
+        konten.ich(t)
+        db.tokenLoeschen(k.id, sha256(t))
+        konten.widerrufen(setOf(sha256(t)))
+        assertEquals(listOf(setOf(sha256(t))), gehoert)
+        assertFailsWith<NichtAngemeldet> { konten.ich(t) }
+    }
+
     @Test
     fun bremseBeimAnmelden() = runBlocking<Unit> {
         leser("leser1")

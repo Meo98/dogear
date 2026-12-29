@@ -260,4 +260,25 @@ class KontenDbTest {
         assertEquals(TokenZeile("hash-t1", "Gerät 1", jetzt, null), konten.tokens(l.id).single())
         assertNull(konten.tokenKonto("unbekannt"))
     }
+
+    @Test
+    fun anmeldungAbschliessenNurMitAltemHash() {
+        val k = leser("leser1")
+        assertTrue(konten.anmeldungAbschliessen(k.id, "hash-leser1", "neu-1", "t1", "Gerät", jetzt))
+        assertEquals("neu-1", konten.nachName("leser1")!!.second)
+        assertEquals(listOf("t1"), konten.tokens(k.id).map { it.hash })
+        assertEquals(jetzt, konten.nachId(k.id)!!.zuletztGesehen)
+
+        // Alter Hash stimmt nicht mehr: nichts geändert.
+        assertFalse(konten.anmeldungAbschliessen(k.id, "hash-leser1", "neu-2", "t2", "Gerät", jetzt))
+        assertEquals("neu-1", konten.nachName("leser1")!!.second)
+        assertEquals(listOf("t1"), konten.tokens(k.id).map { it.hash })
+
+        // Ohne Neu-Hash bleibt der Hash; inaktiv: abgelehnt.
+        assertTrue(konten.anmeldungAbschliessen(k.id, "neu-1", null, "t3", "Gerät", jetzt))
+        assertEquals("neu-1", konten.nachName("leser1")!!.second)
+        konten.aendern(k.id, KontoTyp.NORMAL, Rechte.KEINE, aktiv = false)
+        assertFalse(konten.anmeldungAbschliessen(k.id, "neu-1", null, "t4", "Gerät", jetzt))
+        assertEquals(setOf("t1", "t3"), konten.tokens(k.id).map { it.hash }.toSet())
+    }
 }

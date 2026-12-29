@@ -7,16 +7,20 @@ import app.liber.server.backend.NichtAngemeldet
 import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.Ich
 import app.liber.shared.AnmeldeAntwort
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
+
+private val log = LoggerFactory.getLogger("app.liber.server.konten.EigeneKonten")
 
 /** Präfix, das ein Bearer nie tragen darf: so heissen Verweise einer Web-Sitzung (Entscheid 3). */
 const val TOKEN_VERWEIS = "verweis:"
@@ -127,11 +131,12 @@ class EigeneKonten(
             val (konto, alterHash) = treffer
             val neuerHash = if (passwoerter.brauchtNeuHash(alterHash)) passwortRechnen { passwoerter.hashen(passwort) } else null
             val token = neuesToken(zufall)
-            withContext(Dispatchers.IO) {
-                neuerHash?.let { db.pwHashSetzen(konto.id, it) }
-                db.tokenAnlegen(konto.id, sha256Hex(token), geraetName(herkunft.geraet))
-                db.gesehen(konto.id, uhr())
+            // Erneut unter der Sperre prüfen: kam während der Rechnung ein neues Passwort oder eine Sperre, gilt die
+            // Anmeldung nicht (sonst überlebte ihr Token den Widerruf, oder der Neu-Hash überschriebe das neue Passwort).
+            val abgeschlossen = withContext(Dispatchers.IO) {
+                db.anmeldungAbschliessen(konto.id, alterHash, neuerHash, sha256Hex(token), geraetName(herkunft.geraet), uhr())
             }
+            if (!abgeschlossen) throw AnmeldungAbgelehnt()
             gelungen = true
             return AnmeldeAntwort(token, konto.name)
         } finally {
@@ -178,7 +183,17 @@ class EigeneKonten(
         if (hashes.isEmpty()) return
         stand.incrementAndGet()
         hashes.forEach { cache.remove(it) }
-        hoerer.forEach { it(hashes) }
+        // Jeder Hörer für sich: ein fehlerhafter hält weder die anderen noch den Widerruf auf.
+        for (h in hoerer) {
+            try {
+                h(hashes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Ohne Hashes im Log: nur Anzahl und Art des Fehlers.
+                log.warn("Widerruf: Hörer fehlgeschlagen ({} Token, {})", hashes.size, e.javaClass.simpleName)
+            }
+        }
     }
 
     /** Vergisst alle gemerkten Tokens des Kontos [benutzerId] (z. B. nach geänderten Rechten); die Tokens bleiben gültig. */

@@ -184,6 +184,45 @@ class KontenDb(
         }
     }
 
+    /**
+     * Schliesst eine Anmeldung ab, aber nur, wenn das Konto noch aktiv ist und noch [alterHash] hat (geprüft wurde
+     * ausserhalb der Sperre): dann [neuerHash] setzen (falls nicht null), Token [tokenHash] anlegen und [jetzt] als
+     * gesehen merken, alles in einer Transaktion. false = inzwischen gesperrt, gelöscht oder neues Passwort; dann
+     * bleibt alles, wie es ist.
+     */
+    fun anmeldungAbschliessen(
+        id: String,
+        alterHash: String,
+        neuerHash: String?,
+        tokenHash: String,
+        geraet: String,
+        jetzt: Long,
+    ): Boolean = synchronized(db) {
+        transaktion {
+            val passt = verbindung.prepareStatement("SELECT 1 FROM benutzer WHERE id = ? AND pw_hash = ? AND aktiv = 1").use { ps ->
+                ps.setString(1, id)
+                ps.setString(2, alterHash)
+                ps.executeQuery().use { it.next() }
+            }
+            if (passt) {
+                if (neuerHash != null) ausfuehren("UPDATE benutzer SET pw_hash = ? WHERE id = ? AND pw_hash = ?", neuerHash, id, alterHash)
+                verbindung.prepareStatement("INSERT INTO token (hash, benutzer, geraet, erstellt) VALUES (?, ?, ?, ?)").use { ps ->
+                    ps.setString(1, tokenHash)
+                    ps.setString(2, id)
+                    ps.setString(3, geraet)
+                    ps.setLong(4, jetzt)
+                    ps.executeUpdate()
+                }
+                verbindung.prepareStatement("UPDATE benutzer SET zuletzt_gesehen = ? WHERE id = ?").use { ps ->
+                    ps.setLong(1, jetzt)
+                    ps.setString(2, id)
+                    ps.executeUpdate()
+                }
+            }
+            passt
+        }
+    }
+
     /** Das Konto zum Token-Hash, auch ein inaktives (die Prüfung macht der Aufrufer); null = unbekannt. */
     fun tokenKonto(hash: String): Konto? = synchronized(db) {
         verbindung.prepareStatement(
