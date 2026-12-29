@@ -1,0 +1,13 @@
+{
+  "resultCount": 1,
+  "results": [
+    {
+      "wrapperType": "audiobook",
+      "artistName": "Pia Erfunden",
+      "collectionName": "Sternenstaub für Anfänger",
+      "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/beispiel/100x100bb.jpg",
+      "releaseDate": "2018-03-01T08:00:00Z",
+      "description": "Ein erfundenes Hörbuch <br />mit Umbruch."
+    }
+  ]
+}

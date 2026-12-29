@@ -1,0 +1,25 @@
+{
+  "numFound": 3,
+  "start": 0,
+  "docs": [
+    {
+      "key": "/works/OL1W",
+      "title": "Die Glasbrücke",
+      "subtitle": "Roman",
+      "author_name": ["Erika Testfeld", "Jon Beispiel"],
+      "first_publish_year": 2011,
+      "isbn": ["3000000000", "9783000000001"],
+      "cover_i": 12345
+    },
+    {
+      "key": "/works/OL2W",
+      "title": "Die Glasbrücke im Winter",
+      "author_name": ["Erika Testfeld"],
+      "first_publish_year": "2014"
+    },
+    {
+      "key": "/works/OL3W",
+      "author_name": ["Ohne Titel"]
+    }
+  ]
+}

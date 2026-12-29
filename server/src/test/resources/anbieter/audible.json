@@ -1,0 +1,26 @@
+{
+  "products": [
+    {
+      "asin": "B0TEST0001",
+      "title": "Der Leuchtturm aus Papier",
+      "subtitle": "Teil 2 der Küstensaga",
+      "authors": [{"asin": "A1", "name": "Lena Muster"}],
+      "narrators": [{"name": "Tom Sprechmann"}, {"name": "Ida Stimme"}],
+      "publisher_summary": "<p>Ein <i>erfundenes</i> Hörbuch.</p><p>Mit zwei Absätzen.</p>",
+      "release_date": "2021-09-15",
+      "series": [
+        {"asin": "S1", "title": "Küstensaga", "sequence": "2"},
+        {"asin": "S2", "title": "Andere Reihe", "sequence": "7"}
+      ],
+      "product_images": {"500": "https://m.media-amazon.com/images/I/beispiel._SL500_.jpg"}
+    },
+    {
+      "asin": "B0TEST0002",
+      "title": "Der Leuchtturm aus Papier (gekürzt)",
+      "authors": [{"name": "Lena Muster"}],
+      "narrators": [],
+      "release_date": "2022"
+    }
+  ],
+  "total_results": 2
+}
