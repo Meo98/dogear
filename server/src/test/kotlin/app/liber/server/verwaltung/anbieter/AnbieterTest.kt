@@ -65,8 +65,8 @@ class AnbieterTest {
         assertEquals("Erika Testfeld", url.parameters["author"])
         assertEquals("20", url.parameters["limit"])
         assertEquals("key,title,subtitle,author_name,first_publish_year,isbn,cover_i", url.parameters["fields"])
-        // Eigener User-Agent (Entscheid 17), ohne Kontaktangabe.
-        assertTrue(anfragen.single().headers[HttpHeaders.UserAgent]!!.matches(Regex("""Liber/\S+ \(\+https://github\.com/Meo98/liber\)""")))
+        // Generischer User-Agent: nur Name und Version.
+        assertTrue(anfragen.single().headers[HttpHeaders.UserAgent]!!.matches(Regex("""Liber/\S+""")))
 
         // Ein Dokument ohne Titel fällt weg.
         assertEquals(2, t.size)
@@ -190,6 +190,16 @@ class AnbieterTest {
         assertEquals("Ein erfundenes Hörbuch \nmit Umbruch.", t.beschreibung)
         assertEquals("https://is1-ssl.mzstatic.com/image/thumb/Music/beispiel/100x100bb.jpg", t.coverUrl)
         assertFalse(t.coverSpeicherbar)
+    }
+
+    @Test
+    fun userAgentOhnePersoenlicheMerkmale() = runBlocking<Unit> {
+        ItunesAnbieter(http { respond(fixture("itunes.json"), HttpStatusCode.OK, json) }, basis = "https://i.test").suchen("T", "")
+        for (ua in listOf(ANBIETER_USER_AGENT, anfragen.single().headers[HttpHeaders.UserAgent]!!)) {
+            assertFalse(ua.contains("github", ignoreCase = true), ua)
+            assertFalse(ua.contains("Meo98", ignoreCase = true), ua)
+            assertTrue(ua.matches(Regex("""Liber/[0-9A-Za-z.+-]+""")), ua)
+        }
     }
 
     @Test

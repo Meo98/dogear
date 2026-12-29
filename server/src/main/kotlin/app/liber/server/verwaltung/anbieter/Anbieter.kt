@@ -40,8 +40,8 @@ internal const val ANBIETER_WEG = "Anbieter gerade nicht erreichbar"
 /** 503, solange ein Anbieter nach 429/403 pausiert (Entscheid 17). */
 internal const val ANBIETER_BREMST = "Anbieter bremst – bitte später noch einmal"
 
-/** User-Agent aller Anbieter-Abfragen (Entscheid 17): Name, Version, Projektseite; keine Kontaktdaten. */
-internal val ANBIETER_USER_AGENT = "Liber/$SERVER_VERSION (+https://github.com/Meo98/liber)"
+/** User-Agent aller Anbieter-Abfragen: nur Name und Version, keine persönlichen Merkmale (überstimmt Entscheid 17). */
+internal val ANBIETER_USER_AGENT = "Liber/$SERVER_VERSION"
 
 /** Gesamtzeit einer Anbieter-Abfrage. */
 internal const val ANBIETER_ZEITLIMIT_MS = 10_000L
