@@ -14,8 +14,9 @@ import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * Verwaltungsrechte des angemeldeten Kontos (vom Server aus den ABS-Rechten abgeleitet). Ohne Rechte
- * blendet die App die Verwaltung aus; der Server prüft trotzdem jede Aktion. Pro Sitzung ein ViewModel.
+ * Verwaltungsrechte des angemeldeten Kontos (vom Server aus den ABS-Rechten bzw. dem eigenen Konto abgeleitet)
+ * samt den Fähigkeiten des Servers (`faehigkeiten`). Ohne Rechte blendet die App die Verwaltung aus; der Server
+ * prüft trotzdem jede Aktion. Pro Sitzung ein ViewModel.
  */
 class RechteViewModel(private val api: ServerApi) : ViewModel() {
     private val _rechte = MutableStateFlow(VerwaltungsRechte.KEINE)
@@ -26,6 +27,12 @@ class RechteViewModel(private val api: ServerApi) : ViewModel() {
     val stand: StateFlow<RechteStand> = _stand.asStateFlow()
 
     private var lauf: Job? = null
+
+    /** Fähigkeiten des Servers aus den zuletzt geladenen Rechten (ohne Antwort oder Feld leer). */
+    val faehigkeiten: List<String> get() = _rechte.value.faehigkeiten
+
+    /** Wie `kann` im Web: meldet der Server die Fähigkeit [f]? */
+    fun kann(f: String): Boolean = _rechte.value.kann(f)
 
     init { laden() }
 

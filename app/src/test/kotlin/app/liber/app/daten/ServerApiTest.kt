@@ -496,5 +496,74 @@ class ServerApiTest {
         // 403 meldet nicht ab
         assertEquals("TOKEN", s.zustand.first()?.token)
     }
-}
 
+    @Test
+    fun `429 traegt retryAfter`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        var kopf = "120"
+        val engine = MockEngine {
+            respond(
+                """{"meldung":"Zu viele Versuche – bitte später noch einmal"}""", HttpStatusCode.TooManyRequests,
+                headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.RetryAfter to listOf(kopf)),
+            )
+        }
+        // Geräteuhr fest: ein HTTP-Datum zählt ab ihr.
+        val jetzt = java.time.ZonedDateTime.parse("2026-12-29T10:00:00Z").toInstant().toEpochMilli()
+        val api = ServerApi(neuerHttpClient(engine), s, uhr = { jetzt })
+
+        val f = assertFailsWith<ApiFehler.Server> { api.anmelden("https://x.test", "leser1", "falsch-geheim") }
+        assertEquals(ApiFehler.Server("Zu viele Versuche – bitte später noch einmal", 429, 120), f)
+
+        kopf = "Tue, 29 Dec 2026 10:05:00 GMT"
+        assertEquals(300L, assertFailsWith<ApiFehler.Server> { api.weiter() }.retryAfterS)
+        kopf = "bald"
+        assertNull(assertFailsWith<ApiFehler.Server> { api.weiter() }.retryAfterS)
+    }
+
+    @Test
+    fun `abmelden widerruft und verschluckt fehler`() = runBlocking {
+        val s = sitzung()
+        s.speichern("https://x.test", "TOKEN", "leser")
+        val gesehen = mutableListOf<String>()
+        var antwort = HttpStatusCode.NoContent
+        val engine = MockEngine { req ->
+            gesehen += "${req.method.value} ${req.url} ${req.headers[HttpHeaders.Authorization]}"
+            if (antwort == HttpStatusCode.ServiceUnavailable) throw java.io.IOException("weg")
+            respond("", antwort)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s)
+
+        api.abmelden()
+        assertEquals(listOf("POST https://x.test/api/abmelden Bearer TOKEN"), gesehen)
+        // Fehler, 401 oder kein Netz: kein Wurf, abgemeldet wird lokal trotzdem.
+        antwort = HttpStatusCode.InternalServerError
+        api.abmelden()
+        antwort = HttpStatusCode.ServiceUnavailable
+        api.abmelden()
+
+        // Erst der Server, dann lokal; Adresse für die nächste Anmeldung bleibt.
+        antwort = HttpStatusCode.NoContent
+        abmelden(api, s)
+        assertNull(s.zustand.first())
+        assertEquals("https://x.test", s.letzterServer.first())
+        assertEquals(4, gesehen.size)
+        // Ohne Sitzung: nichts zu widerrufen, kein Aufruf.
+        api.abmelden()
+        assertEquals(4, gesehen.size)
+    }
+
+    @Test
+    fun `anmelden schickt den geraetenamen`() = runBlocking {
+        val s = sitzung()
+        var ua: String? = null
+        val engine = MockEngine { req ->
+            ua = req.headers[HttpHeaders.UserAgent]
+            respond("""{"token":"T1","benutzer":"leser1"}""", HttpStatusCode.OK, json)
+        }
+        val api = ServerApi(neuerHttpClient(engine), s, geraetName = "Liber-App 0.10.0 (Android 15; Testgerät)")
+        api.anmelden("https://x.test", "leser1", "geheim-leser1")
+        // Der Server nennt das Gerät nach dem User-Agent (Entscheid 4).
+        assertEquals("Liber-App 0.10.0 (Android 15; Testgerät)", ua)
+    }
+}

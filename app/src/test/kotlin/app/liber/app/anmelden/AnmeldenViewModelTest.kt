@@ -80,4 +80,29 @@ class AnmeldenViewModelTest {
         withTimeout(5000) { vm.zustand.first { it.serverUrl == "https://alt.test:8924" } }
         assertEquals("", vm.zustand.value.benutzer)
     }
+
+    @Test
+    fun `zuVieleVersucheZeigtWartezeit`() = runBlocking {
+        val s = sitzung()
+        // 600 s → «in 10 min»; 61 s wird aufgerundet (2 min); ohne Header bleibt die Servermeldung.
+        for ((header, erwartet) in listOf(
+            "600" to "Zu viele Versuche – bitte in 10 min noch einmal",
+            "61" to "Zu viele Versuche – bitte in 2 min noch einmal",
+            null to "Zu viele Versuche – bitte später noch einmal",
+        )) {
+            val kopf = if (header == null) json else headersOf(
+                HttpHeaders.ContentType to listOf("application/json"),
+                HttpHeaders.RetryAfter to listOf(header),
+            )
+            val engine = MockEngine {
+                respond("""{"meldung":"Zu viele Versuche – bitte später noch einmal"}""", HttpStatusCode.TooManyRequests, kopf)
+            }
+            val vm = AnmeldenViewModel(ServerApi(neuerHttpClient(engine), s), s)
+            vm.serverUrl("https://x.test"); vm.benutzer("leser1"); vm.passwort("falsch-geheim")
+            vm.anmelden()
+            withTimeout(5000) { vm.zustand.first { it.meldung != null } }
+            assertEquals(erwartet, vm.zustand.value.meldung)
+        }
+        assertNull(s.zustand.first())
+    }
 }

@@ -19,6 +19,13 @@ import app.liber.shared.GenreWahl
 import app.liber.shared.Vorschlaege
 import app.liber.shared.VerlaufEintrag
 import app.liber.shared.FortschrittSetzen
+import app.liber.shared.Geraet
+import app.liber.shared.IgnoriertInfo
+import app.liber.shared.KontoAendern
+import app.liber.shared.KontoAnlegen
+import app.liber.shared.KontoInfo
+import app.liber.shared.PasswortAendern
+import app.liber.shared.PasswortSetzen
 import app.liber.shared.HoerbuchInhalt
 import app.liber.shared.EntfernGrund
 import app.liber.shared.MetadatenAendern
@@ -59,13 +66,19 @@ import io.ktor.utils.io.jvm.javaio.copyTo
 import kotlinx.coroutines.flow.first
 import java.io.IOException
 import java.io.OutputStream
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 import kotlin.coroutines.cancellation.CancellationException
 
 sealed class ApiFehler(meldung: String) : Exception(meldung) {
     object AnmeldungAbgelaufen : ApiFehler("Anmeldung abgelaufen")
     object NichtErreichbar : ApiFehler("Server nicht erreichbar")
-    /** `status`: HTTP-Status der Antwort, falls der Fehler von einer kam (z. B. 403, 409); null bei eigenen Fehlern. */
-    data class Server(val meldung: String, val status: Int? = null) : ApiFehler(meldung)
+    /**
+     * `status`: HTTP-Status der Antwort, falls der Fehler von einer kam (z. B. 403, 409); null bei eigenen Fehlern.
+     * `retryAfterS`: nur bei 429, Sekunden aus `Retry-After` bis ein neuer Versuch Sinn hat; null ohne lesbaren Header.
+     */
+    data class Server(val meldung: String, val status: Int? = null, val retryAfterS: Long? = null) : ApiFehler(meldung)
 
     /** 409 beim Anfordern: das Buch liegt schon in der Bibliothek. */
     data class SchonVorhanden(val buchId: String) : ApiFehler("Schon in deiner Bibliothek")
@@ -84,11 +97,14 @@ fun neuerHttpClient(engine: HttpClientEngine? = null): HttpClient {
 /**
  * Dünner Client für die Liber-API. Bei 401 wird die Sitzung beendet. Jede erfolgreiche Antwort
  * aktualisiert den [uhrversatz] ihres Servers (aus dem `Date`-Header, Geräteuhr [uhr]).
+ * [geraetName] geht bei der Anmeldung als `User-Agent` mit: unter eigenen Konten heisst das Gerät in der
+ * Geräteliste so (Entscheid 4); null = Vorgabe des HTTP-Clients.
  */
 class ServerApi(
     private val http: HttpClient,
     private val sitzung: Sitzung,
     private val uhrversatz: Uhrversatz = Uhrversatz(),
+    private val geraetName: String? = null,
     private val uhr: () -> Long = System::currentTimeMillis,
 ) : FortschrittServer, DownloadQuelle {
 
@@ -96,6 +112,7 @@ class ServerApi(
     suspend fun anmelden(serverUrl: String, benutzer: String, passwort: String): AnmeldeAntwort {
         val antwort = aufruf {
             http.post(basis(serverUrl) + "/api/anmelden") {
+                if (geraetName != null) header(HttpHeaders.UserAgent, geraetName)
                 contentType(ContentType.Application.Json)
                 setBody(AnmeldeAnfrage(benutzer, passwort))
             }
@@ -104,6 +121,29 @@ class ServerApi(
             throw ApiFehler.Server(meldung(antwort) ?: "Benutzername oder Passwort falsch")
         }
         return lesen(pruefen(antwort).also { versatzMerken(serverUrl, it) })
+    }
+
+    /**
+     * Widerruft den Token dieser Sitzung beim Server (unter ABS ohne Wirkung). Best effort: jeder Fehler (kein Netz,
+     * 401, 5xx) wird verschluckt, abgemeldet wird lokal trotzdem; kurzes Zeitlimit, damit Abmelden nie hängt.
+     * Ohne Sitzung kein Aufruf. Die lokale Sitzung lässt diese Funktion stehen (siehe [abmelden]).
+     */
+    suspend fun abmelden() {
+        try {
+            val z = sitzung.zustand.first() ?: return
+            http.post(basis(z.serverUrl) + "/api/abmelden") {
+                header(HttpHeaders.Authorization, "Bearer ${z.token}")
+                timeout {
+                    requestTimeoutMillis = ABMELDEN_ZEITLIMIT
+                    connectTimeoutMillis = ABMELDEN_ZEITLIMIT
+                    socketTimeoutMillis = ABMELDEN_ZEITLIMIT
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Best effort: der Token läuft sonst irgendwann ab bzw. lässt sich unter «Geräte» abmelden.
+        }
     }
 
     suspend fun bibliothek(typ: String? = null): List<BuchKurz> =
@@ -321,6 +361,63 @@ class ServerApi(
             setBody(t)
         })
 
+    /** Ignorierliste (nur unter eigenen Konten, Fähigkeit `ignorierliste`). */
+    suspend fun ignoriert(): List<IgnoriertInfo> = lesen(angemeldet("/api/verwaltung/ignoriert"))
+
+    /** Nimmt einen Eintrag der Ignorierliste zurück; der Server stösst danach einen Scan an. */
+    suspend fun ignoriertZuruecknehmen(id: Long) {
+        angemeldet("/api/verwaltung/ignoriert/$id", methode = "DELETE")
+    }
+
+    // Benutzerverwaltung (nur Admins, nur unter eigenen Konten); 409 bei letztem Admin oder vergebenem Namen.
+
+    suspend fun konten(): List<KontoInfo> = lesen(angemeldet("/api/verwaltung/konten"))
+
+    suspend fun kontoAnlegen(k: KontoAnlegen): KontoInfo =
+        lesen(angemeldet("/api/verwaltung/konten", methode = "POST") {
+            contentType(ContentType.Application.Json)
+            setBody(k)
+        })
+
+    suspend fun kontoAendern(id: String, k: KontoAendern): KontoInfo =
+        lesen(angemeldet("/api/verwaltung/konten/${segment(id)}", methode = "PUT") {
+            contentType(ContentType.Application.Json)
+            setBody(k)
+        })
+
+    /** Ein Admin setzt ein neues Passwort; der Server meldet das Konto dabei überall ab. */
+    suspend fun kontoPasswortSetzen(id: String, neu: String) {
+        angemeldet("/api/verwaltung/konten/${segment(id)}/passwort", methode = "PUT") {
+            contentType(ContentType.Application.Json)
+            setBody(PasswortSetzen(neu))
+        }
+    }
+
+    suspend fun kontoLoeschen(id: String) {
+        angemeldet("/api/verwaltung/konten/${segment(id)}", methode = "DELETE")
+    }
+
+    // Eigenes Konto (nur unter eigenen Konten, Fähigkeit `konto`).
+
+    suspend fun geraete(): List<Geraet> = lesen(angemeldet("/api/konto/geraete"))
+
+    suspend fun geraetAbmelden(id: String) {
+        angemeldet("/api/konto/geraete/${segment(id)}", methode = "DELETE")
+    }
+
+    /** Widerruft alle Tokens des Kontos, auch den dieser Sitzung. */
+    suspend fun ueberallAbmelden() {
+        angemeldet("/api/konto/ueberall-abmelden", methode = "POST")
+    }
+
+    /** 403 «Altes Passwort falsch», 422 bei einem ungültigen neuen Passwort (Meldung vom Server). */
+    suspend fun passwortAendern(alt: String, neu: String) {
+        angemeldet("/api/konto/passwort", methode = "PUT") {
+            contentType(ContentType.Application.Json)
+            setBody(PasswortAendern(alt, neu))
+        }
+    }
+
     /** Vorschau eines Treffer-Covers; der Server holt es nur von den Anbieter-Hosts. Ladung mit [authHeader]. */
     suspend fun trefferCoverUrl(trefferId: String): String =
         "${serverUrl()}/api/verwaltung/treffer/${segment(trefferId)}/cover"
@@ -364,6 +461,9 @@ class ServerApi(
         const val LANGE_SUCHE = 150_000L
 
         const val KEINE_BERECHTIGUNG = "Keine Berechtigung"
+
+        /** Abmelden wartet höchstens so lange auf den Server, dann geht es lokal weiter. */
+        const val ABMELDEN_ZEITLIMIT = 5_000L
 
         /** 502, 503, 504: Server hinter dem Proxy nicht erreichbar. */
         val GATEWAY_FEHLER = 502..504
@@ -445,7 +545,23 @@ class ServerApi(
         if (antwort.status == HttpStatusCode.Conflict && vorhandenId != null) throw ApiFehler.SchonVorhanden(vorhandenId)
         // 403 ohne eigene Meldung (z. B. vom Proxy): ABS hat das Recht nicht (mehr).
         if (antwort.status == HttpStatusCode.Forbidden && fehler == null) throw ApiFehler.Server(KEINE_BERECHTIGUNG, 403)
-        throw ApiFehler.Server(fehler?.meldung ?: "Fehler ${antwort.status.value}", antwort.status.value)
+        val warten = if (antwort.status == HttpStatusCode.TooManyRequests) retryAfter(antwort) else null
+        throw ApiFehler.Server(fehler?.meldung ?: "Fehler ${antwort.status.value}", antwort.status.value, warten)
+    }
+
+    /**
+     * `Retry-After` in Sekunden (der Server schickt Sekunden; ein HTTP-Datum geht auch, gerechnet ab der
+     * Geräteuhr); null ohne oder bei unlesbarem Header. Wie `retryAfterAus` im Web.
+     */
+    private fun retryAfter(antwort: HttpResponse): Long? {
+        val roh = antwort.headers[HttpHeaders.RetryAfter]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (roh.all { it in '0'..'9' }) return roh.toLongOrNull()
+        return try {
+            val zeit = ZonedDateTime.parse(roh, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+            maxOf(0L, (zeit - uhr() + 999) / 1000)
+        } catch (e: DateTimeParseException) {
+            null
+        }
     }
 
     private suspend fun meldung(antwort: HttpResponse): String? = fehler(antwort)?.meldung

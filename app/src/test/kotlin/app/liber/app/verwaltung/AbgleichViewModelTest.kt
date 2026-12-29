@@ -6,6 +6,7 @@ import app.liber.app.testApi
 import app.liber.app.testBuch
 import app.liber.app.ui.Laden
 import app.liber.shared.BuchFormat
+import app.liber.shared.Faehigkeit
 import app.liber.shared.LiberJson
 import app.liber.shared.MetadatenStand
 import app.liber.shared.Treffer
@@ -231,5 +232,24 @@ class AbgleichViewModelTest {
             "Keine Treffer. Google Books begrenzt Anfragen ohne API-Schlüssel – anderen Anbieter versuchen.",
             vm.keineTrefferText(),
         )
+    }
+
+    @Test
+    fun itunesCoverNurVorschau() = runBlocking<Unit> {
+        val itunes = treffer("t1").copy(anbieter = "itunes")
+        val eigen = mitCover.copy(faehigkeiten = listOf(Faehigkeit.EIGENE_ANBIETER))
+        // Libers eigene Anbieter: das iTunes-Cover ist nicht wählbar, die anderen Felder schon.
+        val vm = neu(api(), rechte = eigen)
+        assertTrue(vm.nurVorschau(itunes))
+        assertFalse(vm.erlaubt(itunes, TrefferFeld.COVER))
+        assertTrue(vm.erlaubt(itunes, TrefferFeld.TITEL))
+        assertFalse(TrefferFeld.COVER in vm.gewaehlt(itunes))
+        // Andere Anbieter behalten das Cover.
+        assertFalse(vm.nurVorschau(treffer("t2")))
+        assertTrue(vm.erlaubt(treffer("t2"), TrefferFeld.COVER))
+        // Unter ABS übernimmt ABS das iTunes-Cover wie bisher.
+        val abs = neu(api(), rechte = mitCover)
+        assertFalse(abs.nurVorschau(itunes))
+        assertTrue(abs.erlaubt(itunes, TrefferFeld.COVER))
     }
 }

@@ -52,3 +52,13 @@ class Sitzung(private val store: DataStore<Preferences>) {
         val LETZTER_SERVER = stringPreferencesKey("letzter_server")
     }
 }
+
+/**
+ * Abmelden aus der App: erst den Token beim Server widerrufen (best effort, siehe [ServerApi.abmelden]), dann lokal
+ * wie bisher. Offline-Downloads und gespeicherte Lesestände bleiben (sie hängen am Konto-Schlüssel
+ * `"<serverUrl>|<benutzer>"`), ebenso die Adresse für die nächste Anmeldung.
+ */
+suspend fun abmelden(api: ServerApi, sitzung: Sitzung) {
+    api.abmelden()
+    sitzung.abmelden()
+}

@@ -20,11 +20,18 @@ import kotlinx.coroutines.test.resetMain
 import java.io.File
 
 /** Gemeinsame Bausteine der ViewModel-Tests: angemeldete Sitzung und Api über MockEngine. */
-fun testApi(handler: MockRequestHandler): ServerApi {
+fun testApi(handler: MockRequestHandler): ServerApi = testApi(testSitzung(), handler)
+
+/** Wie [testApi], aber mit einer Sitzung, die der Test selbst prüfen kann (z. B. nach dem Abmelden). */
+fun testApi(sitzung: Sitzung, handler: MockRequestHandler): ServerApi =
+    ServerApi(neuerHttpClient(MockEngine(handler)), sitzung)
+
+/** Angemeldete Sitzung (`https://x.test`, Token `TOKEN`, Benutzer `leser`) in einer eigenen Temp-Datei. */
+fun testSitzung(): Sitzung {
     val datei = File.createTempFile("sitzung", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
     val sitzung = Sitzung(PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO)) { datei })
     runBlocking { sitzung.speichern("https://x.test", "TOKEN", "leser") }
-    return ServerApi(neuerHttpClient(MockEngine(handler)), sitzung)
+    return sitzung
 }
 
 fun testBuch(nr: Int, format: BuchFormat = BuchFormat.EPUB) = BuchKurz(

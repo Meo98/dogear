@@ -22,6 +22,16 @@ data class AnmeldenZustand(
     val meldung: String? = null,
 )
 
+/**
+ * Text zu einem Anmeldefehler; bei 429 mit `Retry-After` die Wartezeit in ganzen Minuten (aufgerundet, mindestens 1),
+ * sonst die Meldung des Servers (wie `fehlerText` in `Anmelden.svelte`).
+ */
+internal fun fehlerText(e: ApiFehler): String? {
+    val warten = (e as? ApiFehler.Server)?.takeIf { it.status == 429 }?.retryAfterS
+    if (warten != null) return "Zu viele Versuche – bitte in ${maxOf(1L, (warten + 59) / 60)} min noch einmal"
+    return e.message
+}
+
 class AnmeldenViewModel(private val api: ServerApi, private val sitzung: Sitzung) : ViewModel() {
     private val _zustand = MutableStateFlow(AnmeldenZustand())
     val zustand: StateFlow<AnmeldenZustand> = _zustand.asStateFlow()
@@ -52,7 +62,7 @@ class AnmeldenViewModel(private val api: ServerApi, private val sitzung: Sitzung
                 sitzung.speichern(z.serverUrl.trim().trimEnd('/'), antwort.token, antwort.benutzer)
                 _zustand.update { it.copy(laeuft = false, passwort = "") }
             } catch (e: ApiFehler) {
-                _zustand.update { it.copy(laeuft = false, meldung = e.message) }
+                _zustand.update { it.copy(laeuft = false, meldung = fehlerText(e)) }
             }
         }
     }

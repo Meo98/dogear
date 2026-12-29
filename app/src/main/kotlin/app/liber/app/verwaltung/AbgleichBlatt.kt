@@ -255,6 +255,7 @@ private fun AbgleichInhalt(vm: AbgleichViewModel, api: ServerApi, onSchliessen: 
                             api,
                             gewaehlt = gewaehlt,
                             coverSichtbar = coverSichtbar,
+                            nurVorschau = vm.nurVorschau(tr),
                             erlaubt = { vm.erlaubt(tr, it) },
                             onUmschalten = { f, an -> vm.umschalten(tr, f, an) },
                             gesperrt = uebernimmt || laedtStand,
@@ -279,6 +280,8 @@ private fun TrefferZeile(
     api: ServerApi,
     gewaehlt: List<TrefferFeld>,
     coverSichtbar: Boolean,
+    /** iTunes unter Libers eigenen Anbietern: statt des Häkchens «Cover» ein Hinweis (wie im Web). */
+    nurVorschau: Boolean,
     erlaubt: (TrefferFeld) -> Boolean,
     onUmschalten: (TrefferFeld, Boolean) -> Unit,
     gesperrt: Boolean,
@@ -304,7 +307,14 @@ private fun TrefferZeile(
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             ABGLEICH_FELDER.forEach { (f, name) ->
-                if (f != TrefferFeld.COVER || coverSichtbar) {
+                if (f == TrefferFeld.COVER && coverSichtbar && nurVorschau) {
+                    Text(
+                        "iTunes-Cover nur als Vorschau",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.align(Alignment.CenterVertically).padding(horizontal = 12.dp),
+                    )
+                } else if (f != TrefferFeld.COVER || coverSichtbar) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = f in gewaehlt,

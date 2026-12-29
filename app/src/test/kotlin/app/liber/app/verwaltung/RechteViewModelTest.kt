@@ -2,6 +2,7 @@ package app.liber.app.verwaltung
 
 import app.liber.app.beendenUndMainZuruecksetzen
 import app.liber.app.testApi
+import app.liber.shared.Faehigkeit
 import app.liber.shared.VerwaltungsRechte
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
@@ -128,5 +129,29 @@ class RechteViewModelTest {
         assertEquals(RechteStand.LAEDT, vm.stand.value)
         tor.complete(Unit)
         assertEquals(RechteStand.DA, withTimeout(5000) { vm.stand.first { it == RechteStand.DA } })
+    }
+
+    @Test
+    fun `ohneFaehigkeitenNichts`() = runBlocking {
+        // Alter Server bzw. ABS-Betrieb: kein Feld `faehigkeiten`, also weder Konto noch Konten noch Ignorierliste.
+        var mitFeld = false
+        val api = testApi {
+            val zusatz = if (mitFeld) ""","faehigkeiten":["konto","ignorierliste"]""" else ""
+            respond(rechteAntwort(true).dropLast(1) + zusatz + "}", HttpStatusCode.OK, json)
+        }
+        val vm = RechteViewModel(api).also { viewModels += it }
+        withTimeout(5000) { vm.stand.first { it == RechteStand.DA } }
+        assertEquals(true, vm.rechte.value.admin)
+        assertEquals(emptyList(), vm.faehigkeiten)
+        assertEquals(false, vm.kann(Faehigkeit.KONTO))
+        assertEquals(false, vm.rechte.value.zeigtKonten())
+        assertEquals(false, vm.rechte.value.zeigtIgnoriert())
+
+        mitFeld = true
+        vm.laden()
+        withTimeout(5000) { vm.rechte.first { it.faehigkeiten.isNotEmpty() } }
+        assertEquals(true, vm.kann(Faehigkeit.KONTO))
+        assertEquals(false, vm.kann(Faehigkeit.KONTEN))
+        assertEquals(true, vm.rechte.value.zeigtIgnoriert())
     }
 }

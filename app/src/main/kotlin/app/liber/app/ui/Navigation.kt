@@ -41,7 +41,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,6 +80,13 @@ import app.liber.app.verwaltung.RechteViewModel
 import app.liber.app.verwaltung.VerwaltungScreen
 import app.liber.app.verwaltung.VerwaltungViewModel
 import app.liber.app.verwaltung.irgendeinRecht
+import app.liber.app.verwaltung.IgnoriertViewModel
+import app.liber.app.verwaltung.KontenViewModel
+import app.liber.app.verwaltung.kann
+import app.liber.app.konto.KontoScreen
+import app.liber.app.konto.KontoViewModel
+import app.liber.app.konto.datum
+import app.liber.shared.Faehigkeit
 import app.liber.app.suche.SucheScreen
 import app.liber.app.suche.SucheViewModel
 import app.liber.app.start.GenresScreen
@@ -96,7 +102,6 @@ import app.liber.app.daten.Sitzung
 import app.liber.app.daten.SitzungZustand
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 
 private enum class Ziel(val titel: String, val icon: ImageVector) {
     START("Start", Icons.Default.Home),
@@ -126,7 +131,7 @@ private fun Inhalt(g: Geladen, sitzung: Sitzung, api: ServerApi, wiedergabe: Wie
             AnmeldenScreen(vm)
         }
     } else {
-        Hauptansicht(api, sitzung, wiedergabe, schlaftimer)
+        Hauptansicht(api, sitzung, g.zustand.benutzer, wiedergabe, schlaftimer)
     }
 }
 
@@ -137,7 +142,13 @@ fun sitzungsSchluessel(art: String, sitzungId: String) = "$art-$sitzungId"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: WiedergabeVerbindung, schlaftimer: Schlaftimer) {
+private fun Hauptansicht(
+    api: ServerApi,
+    sitzung: Sitzung,
+    benutzer: String,
+    wiedergabe: WiedergabeVerbindung,
+    schlaftimer: Schlaftimer,
+) {
     var aktuell by rememberSaveable { mutableStateOf(Ziel.START) }
     var verlaufTab by rememberSaveable { mutableIntStateOf(0) }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -160,6 +171,7 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
     var playerOffen by rememberSaveable { mutableStateOf(false) }
     var downloadsOffen by rememberSaveable { mutableStateOf(false) }
     var verwaltungOffen by rememberSaveable { mutableStateOf(false) }
+    var kontoOffen by rememberSaveable { mutableStateOf(false) }
     // Offener Vorschlags-Fund (vom Start) als JSON, damit rememberSaveable ihn speichern kann.
     var fundJson by rememberSaveable { mutableStateOf<String?>(null) }
     var genresOffen by rememberSaveable { mutableStateOf(false) }
@@ -296,6 +308,21 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
         }
         return
     }
+    if (kontoOffen) {
+        // Vollbild wie die Verwaltung; die Fähigkeiten beim Öffnen frisch holen (wie im Web).
+        BackHandler { kontoOffen = false }
+        LaunchedEffect(Unit) { rechteVm.oeffnen() }
+        val rechteStand by rechteVm.stand.collectAsStateWithLifecycle()
+        EigeneViewModels {
+            val kvm: KontoViewModel = viewModel(factory = KontoViewModel.Fabrik(api, sitzung, app::abmelden))
+            KontoScreen(
+                kvm, rechteStand, verfuegbar = rechte.kann(Faehigkeit.KONTO),
+                onZurueck = { kontoOffen = false },
+                onRechteNochmals = rechteVm::oeffnen,
+            )
+        }
+        return
+    }
     if (verwaltungOffen) {
         // Vollbild wie Downloads; ein Tipp öffnet das Detail, Zurück dort führt hierher zurück.
         BackHandler { verwaltungOffen = false }
@@ -304,12 +331,18 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
         val rechteStand by rechteVm.stand.collectAsStateWithLifecycle()
         EigeneViewModels {
             val vvm: VerwaltungViewModel = viewModel(factory = VerwaltungViewModel.Fabrik(api))
+            val kontenVm: KontenViewModel = viewModel(factory = KontenViewModel.Fabrik(api, benutzer))
+            val ignoriertVm: IgnoriertViewModel = viewModel(factory = IgnoriertViewModel.Fabrik(api))
             // Ein 403 heisst: ABS hat ein Recht entzogen; neu geladene Rechte blenden die Knöpfe aus.
             LaunchedEffect(vvm) { vvm.rechteVeraltet.collect { rechteVm.laden() } }
+            // Dazu eigene Rechte in der Benutzerverwaltung geändert.
+            LaunchedEffect(kontenVm) { kontenVm.rechteVeraltet.collect { rechteVm.laden() } }
+            LaunchedEffect(ignoriertVm) { ignoriertVm.rechteVeraltet.collect { rechteVm.laden() } }
             VerwaltungScreen(
-                vvm, rechte, rechteStand, api, onZurueck = { verwaltungOffen = false }, onBuch = { detailId = it },
+                vvm, kontenVm, ignoriertVm, rechte, rechteStand, api, onZurueck = { verwaltungOffen = false }, onBuch = { detailId = it },
                 onRechteNochmals = rechteVm::oeffnen,
                 onRechteVeraltet = rechteVm::laden,
+                datum = ::datum,
             )
         }
         return
@@ -370,9 +403,10 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
                 }
                 // Das Konto-Menü (Abmelden usw.) bleibt oben rechts darüber.
                 KontoMenue(
-                    sitzung,
+                    onAbmelden = app::abmelden,
                     onDownloads = { downloadsOffen = true },
                     onGenres = { genresOffen = true },
+                    onKonto = if (rechte.kann(Faehigkeit.KONTO)) ({ kontoOffen = true }) else null,
                     onVerwaltung = if (rechte.irgendeinRecht()) ({ verwaltungOffen = true }) else null,
                     modifier = Modifier.align(Alignment.TopEnd),
                 )
@@ -382,19 +416,20 @@ private fun Hauptansicht(api: ServerApi, sitzung: Sitzung, wiedergabe: Wiedergab
 }
 
 /**
- * Menü oben rechts: Downloads, Lieblingsgenres, Verwaltung (nur mit einem Recht, sonst [onVerwaltung] null) und
- * Abmelden (auch zum Wechseln des Servers). Die Anmeldung belegt die bisherige Adresse vor.
+ * Menü oben rechts: Downloads, Lieblingsgenres, Konto (nur mit eigenen Konten, sonst [onKonto] null), Verwaltung
+ * (nur mit einem Recht, sonst [onVerwaltung] null) und Abmelden (auch zum Wechseln des Servers; der Server widerruft
+ * dabei den Token). Die Anmeldung belegt die bisherige Adresse vor.
  */
 @Composable
 private fun KontoMenue(
-    sitzung: Sitzung,
+    onAbmelden: () -> Unit,
     onDownloads: () -> Unit,
     onGenres: () -> Unit,
+    onKonto: (() -> Unit)?,
     onVerwaltung: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     var offen by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     Box(modifier) {
         IconButton(onClick = { offen = true }) {
             Icon(Icons.Default.MoreVert, contentDescription = "Konto")
@@ -414,6 +449,15 @@ private fun KontoMenue(
                     onGenres()
                 },
             )
+            if (onKonto != null) {
+                DropdownMenuItem(
+                    text = { Text("Konto") },
+                    onClick = {
+                        offen = false
+                        onKonto()
+                    },
+                )
+            }
             if (onVerwaltung != null) {
                 DropdownMenuItem(
                     text = { Text("Verwaltung") },
@@ -427,7 +471,7 @@ private fun KontoMenue(
                 text = { Text("Abmelden") },
                 onClick = {
                     offen = false
-                    scope.launch { sitzung.abmelden() }
+                    onAbmelden()
                 },
             )
         }

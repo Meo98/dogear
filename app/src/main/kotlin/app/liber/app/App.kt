@@ -1,6 +1,7 @@
 package app.liber.app
 
 import android.app.Application
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import app.liber.app.daten.ServerApi
@@ -56,6 +57,18 @@ class App : Application() {
         ).also { it.anWiedergabeBinden(appScope, wiedergabe.zustand) }
     }
 
+    /**
+     * Abmelden aus dem Menü (und «Abmelden» bei diesem Gerät): erst den Token beim Server widerrufen, dann lokal.
+     * Läuft im App-Scope, damit ein Bildschirmwechsel währenddessen das lokale Abmelden nicht abbricht.
+     */
+    fun abmelden() {
+        appScope.launch { app.liber.app.daten.abmelden(api, sitzung) }
+    }
+
+    /** User-Agent der Anmeldung: so heisst dieses Gerät in der Geräteliste (Entscheid 4). */
+    private fun geraetName(): String =
+        "Liber-App ${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE}; ${Build.MANUFACTURER} ${Build.MODEL})"
+
     /** [syncPlanen] fragt WorkManager blockierend ab: nie auf dem Haupt-Thread. */
     private fun syncImHintergrund() {
         appScope.launch(Dispatchers.IO) {
@@ -70,7 +83,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         sitzung = Sitzung(this)
-        api = ServerApi(neuerHttpClient(), sitzung, uhrversatz)
+        api = ServerApi(neuerHttpClient(), sitzung, uhrversatz, geraetName = geraetName())
         db = liberDb(this)
         fortschritt = FortschrittSpeicher(
             server = api,

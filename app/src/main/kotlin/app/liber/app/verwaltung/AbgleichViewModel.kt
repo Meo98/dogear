@@ -8,6 +8,7 @@ import app.liber.app.daten.ServerApi
 import app.liber.app.ui.Laden
 import app.liber.shared.BuchFormat
 import app.liber.shared.BuchKurz
+import app.liber.shared.Faehigkeit
 import app.liber.shared.Treffer
 import app.liber.shared.TrefferFeld
 import app.liber.shared.TrefferUebernehmen
@@ -119,7 +120,14 @@ class AbgleichViewModel(
         _coverSichtbar.value = coverRecht(r)
     }
 
-    fun erlaubt(t: Treffer, f: TrefferFeld): Boolean = f != TrefferFeld.COVER || (_coverSichtbar.value && t.hatCover)
+    /**
+     * Libers eigene Anbieter (Fähigkeit `eigene_anbieter`) übernehmen kein iTunes-Cover (Lizenz); die Vorschau bleibt.
+     * Unter ABS übernimmt ABS es wie bisher.
+     */
+    fun nurVorschau(t: Treffer): Boolean = t.anbieter == "itunes" && _rechte.value.kann(Faehigkeit.EIGENE_ANBIETER)
+
+    fun erlaubt(t: Treffer, f: TrefferFeld): Boolean =
+        f != TrefferFeld.COVER || (_coverSichtbar.value && t.hatCover && !nurVorschau(t))
 
     /** Gewählte Felder des Treffers in Feldreihenfolge; Vorgabe: alle erlaubten. */
     fun gewaehlt(t: Treffer): List<TrefferFeld> {
