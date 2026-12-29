@@ -39,7 +39,7 @@ private val TOKEN_FORM = Regex("^[A-Za-z0-9_-]{43}$")
 /** Form eines Token-Hashes (sha256 als kleines Hex). */
 private val HASH_FORM = Regex("^[0-9a-f]{64}$")
 
-private fun sha256Hex(s: String): String =
+internal fun sha256Hex(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
 /** Hash des Tokens dieses Aufrufers: der Verweis einer Web-Sitzung oder sha256-Hex des Bearer-Tokens. */

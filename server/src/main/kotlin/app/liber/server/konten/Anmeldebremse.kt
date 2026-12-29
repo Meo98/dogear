@@ -97,6 +97,9 @@ class Anmeldebremse(
         if (hash !in hashes && hashes.size < maxTokensJeIp) hashes[hash] = jetzt
     }
 
+    /** Jetzt nach der Uhr der Bremse; daraus rechnet `Retry-After` die Sekunden bis [ZuVieleVersuche.bisMs]. */
+    fun jetzt(): Long = uhr()
+
     internal fun anzahlNamen(): Int = synchronized(sperre) { namen.size }
 
     internal fun anzahlIps(): Int = synchronized(sperre) { ips.size }
@@ -197,14 +200,19 @@ fun istLoopback(adresse: String): Boolean {
     return loopback || gemappt
 }
 
+/** Ein Zählschlüssel aus `X-Forwarded-For` wird auf so viele Zeichen gekürzt (IPv6 mit Zone passt hinein). */
+private const val MAX_IP = 64
+
 /**
  * IP des Clients: [gegenstelle], ausser sie ist Loopback (Tailscale Serve), dann der letzte Eintrag aus
  * [forwardedFor] (alle `X-Forwarded-For`-Header in Reihenfolge). Ein direkter Client kann so keine fremde IP
- * vortäuschen; der letzte Eintrag ist der, den der Proxy selbst angehängt hat.
+ * vortäuschen; der letzte Eintrag ist der, den der Proxy selbst angehängt hat. Er dient nur als Zählschlüssel und
+ * wird auf [MAX_IP] Zeichen gekürzt.
  */
 fun clientIp(gegenstelle: String, forwardedFor: List<String>): String {
     if (!istLoopback(gegenstelle)) return gegenstelle
-    return forwardedFor.flatMap { it.split(',') }.map { it.trim() }.lastOrNull { it.isNotEmpty() } ?: gegenstelle
+    val letzter = forwardedFor.flatMap { it.split(',') }.map { it.trim() }.lastOrNull { it.isNotEmpty() } ?: return gegenstelle
+    return letzter.take(MAX_IP)
 }
 
 /** [clientIp] für diesen Aufruf, aus `request.local.remoteAddress` (ohne DNS) und `X-Forwarded-For`. */

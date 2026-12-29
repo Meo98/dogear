@@ -6,13 +6,21 @@ import app.liber.server.anfrage.Abgleich
 import app.liber.server.backend.AnmeldungAbgelehnt
 import app.liber.server.backend.Backend
 import app.liber.server.backend.KeinZugriff
+import app.liber.server.backend.Herkunft
 import app.liber.server.backend.Konten
+import app.liber.server.backend.NichtAngemeldet
+import app.liber.server.backend.ZU_VIELE_VERSUCHE
+import app.liber.server.backend.ZuVieleVersuche
 import app.liber.server.backend.NichtGefunden
 import app.liber.server.backend.UngueltigeEingabe
 import app.liber.server.backend.NichtVerfuegbar
 import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.Buch
 import app.liber.server.bibliothek.zuKurz
+import app.liber.server.konten.Anmeldebremse
+import app.liber.server.konten.clientIp
+import app.liber.server.konten.geraetName
+import app.liber.server.konten.sha256Hex
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.anfrage.FALSCHE_VERSION_MELDUNG
 import app.liber.server.anfrage.GELOESCHT_MELDUNG
@@ -89,6 +97,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +118,12 @@ internal val BuchIdPruefen = createRouteScopedPlugin("BuchIdPruefen") {
         if (id == null || !BUCH_ID.matches(id)) throw UngueltigeBuchId()
     }
 }
+
+/**
+ * Die [Anmeldebremse] der Anwendung (dieselbe Instanz wie in `EigeneKonten`). Nur gesetzt unter `nativ`+`eigen`;
+ * fehlt sie (`abs`, Hybrid), verhalten sich Anmeldung und Tokens wie 0.9.0.
+ */
+internal val ANMELDEBREMSE = AttributeKey<Anmeldebremse>("Anmeldebremse")
 
 /** Version aus dem Gradle-Projekt (Ressource aus `versionsRessource` in server/build.gradle.kts). */
 internal val SERVER_VERSION: String =
@@ -195,6 +210,20 @@ fun Application.liber(
         exception<NichtVerfuegbar> { call, e ->
             call.respond(HttpStatusCode.ServiceUnavailable, Fehler(e.message.orEmpty()))
         }
+        // Eigene Konten: Token unbekannt, widerrufen oder Konto gesperrt. Mit Bremse zählt der Bearer als unbekannt.
+        exception<NichtAngemeldet> { call, _ ->
+            call.application.attributes.getOrNull(ANMELDEBREMSE)?.let { bremse ->
+                call.request.bearerToken()?.let { bremse.tokenUnbekannt(call.clientIp(), sha256Hex(it)) }
+            }
+            call.respond(HttpStatusCode.Unauthorized, Fehler("Anmeldung abgelaufen"))
+        }
+        exception<ZuVieleVersuche> { call, e ->
+            // Sekunden bis zum Ende der Sperre, aufgerundet, nach derselben Uhr wie die Bremse.
+            val jetzt = call.application.attributes.getOrNull(ANMELDEBREMSE)?.jetzt() ?: System.currentTimeMillis()
+            val sekunden = maxOf(1L, (e.bisMs - jetzt + 999) / 1000)
+            call.response.header(HttpHeaders.RetryAfter, sekunden.toString())
+            call.respond(HttpStatusCode.TooManyRequests, Fehler(ZU_VIELE_VERSUCHE))
+        }
         // Beim Login heisst das falsche Zugangsdaten, nicht «Anmeldung abgelaufen».
         exception<AnmeldungAbgelehnt> { call, _ ->
             call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
@@ -236,8 +265,8 @@ fun Application.liber(
             }
             post("/anmelden") {
                 val a = call.receive<AnmeldeAnfrage>()
-                // Falsche Zugangsdaten: AnmeldungAbgelehnt, 401 über StatusPages.
-                call.respond(backend.konten.anmelden(a.benutzer, a.passwort))
+                // Falsche Zugangsdaten: AnmeldungAbgelehnt, 401 über StatusPages; Bremse: ZuVieleVersuche, 429.
+                call.respond(backend.konten.anmelden(a.benutzer, a.passwort, call.herkunft()))
             }
             get("/bibliothek") {
                 val a = call.aufrufer(backend.konten) ?: return@get call.nichtAngemeldet()
@@ -582,9 +611,30 @@ private fun artAus(text: String?): Art? = Art.entries.firstOrNull { it.name.equa
 internal suspend fun ApplicationCall.token(): String? =
     request.bearerToken() ?: webToken()
 
-/** Aufrufer zum Token der Anfrage; `ich()` lädt [konten] erst bei Bedarf. null = nicht angemeldet. */
-internal suspend fun ApplicationCall.aufrufer(konten: Konten): Aufrufer? =
-    token()?.let { Aufrufer(it, konten::ich) }
+/**
+ * Aufrufer zum Token der Anfrage; `ich()` lädt [konten] erst bei Bedarf. null = nicht angemeldet.
+ *
+ * Mit [ANMELDEBREMSE] (nur `nativ`+`eigen`) wird ein Bearer zuerst nachgeschlagen; erst wenn er unbekannt ist und
+ * die IP schon zu viele fremde Tokens geschickt hat, heisst es [ZuVieleVersuche] statt [NichtAngemeldet]. Ein
+ * gültiger Token wird so nie gebremst. Gezählt wird der unbekannte Token in StatusPages.
+ */
+internal suspend fun ApplicationCall.aufrufer(konten: Konten): Aufrufer? {
+    val bremse = application.attributes.getOrNull(ANMELDEBREMSE)
+    val bearer = request.bearerToken()
+    if (bremse == null || bearer == null) return token()?.let { Aufrufer(it, konten::ich) }
+    val ip = clientIp()
+    return Aufrufer(bearer) { t ->
+        try {
+            konten.ich(t)
+        } catch (e: NichtAngemeldet) {
+            throw bremse.tokenGesperrtBis(ip)?.let(::ZuVieleVersuche) ?: e
+        }
+    }
+}
+
+/** Herkunft einer Anmeldung: IP für die Bremse und Gerätename aus dem `User-Agent` (Entscheid 4). */
+internal fun ApplicationCall.herkunft(): Herkunft =
+    Herkunft(clientIp(), geraetName(request.headers[HttpHeaders.UserAgent]))
 
 private const val NICHT_UEBER_LIBER = "Nicht über Liber angefordert"
 private const val NICHT_WIEDERHOLBAR = "Dieser Download lässt sich nicht wiederholen"

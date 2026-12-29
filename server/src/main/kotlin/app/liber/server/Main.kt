@@ -43,6 +43,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -62,7 +63,7 @@ fun main() {
     val coverVorschau = CoverVorschau(CoverVorschau.httpClient())
     if (einst.verwaltungNurLesen) log.info("VERWALTUNG_NUR_LESEN=1: Verwaltung nur lesend (Prüfmodus)")
     val anfragen = anfragenDbPfad(einst.stateDir)?.let { anfragenOeffnen(it) }
-    // Admin-Token nur aus Datei (nie aus dem Repo); fehlt sie, bleibt es beim ABS-Ordner-Watcher.
+    // Lese-Schlüssel (ABS_ADMIN_TOKEN_FILE) nur aus Datei (nie aus dem Repo); fehlt sie, bleibt es beim ABS-Ordner-Watcher.
     val adminToken = einst.absAdminTokenDatei?.let { adminTokenLesen(it) }
     // Der Scanner übernimmt die ABS-Item-IDs (E19): nur lesend, mit dem Admin-Token. Ohne Token läuft kein Scan.
     val absIds: AbsIdQuelle? = adminToken?.let { AbsItemQuelle(abs, it) }
@@ -210,31 +211,58 @@ internal fun idTauglichFuer(art: BackendArt, db: BibliothekDb?): (String) -> Boo
     return { id -> db.zeile(id)?.absIdOffen != true }
 }
 
-/** Höchstens so gross darf `ABS_ADMIN_TOKEN_FILE` sein. */
+/** Höchstens so gross darf eine Geheimdatei (`ABS_ADMIN_TOKEN_FILE`, `LIBER_ERSTER_ADMIN_DATEI`) sein. */
 internal const val MAX_TOKEN_BYTES = 4096L
 
+/** Von systemd verwaltete Credentials liegen hier; ihre Rechte setzt systemd selbst (E24). */
+private val RUN_CREDENTIALS: Path = Path.of("/run/credentials")
+
 /**
- * Liest das Admin-Token aus [datei]: getrimmt, höchstens [MAX_TOKEN_BYTES]; leer, zu gross oder unlesbar = null
- * (mit Warnung). Ist die Datei für Gruppe oder alle lesbar, warnt es (das Token bleibt gültig).
+ * Liest den Lese-Schlüssel aus `ABS_ADMIN_TOKEN_FILE` (ein ABS-Token, nur für den ID-Abgleich; Env-Name bleibt).
+ * Regeln wie [geheimDateiLesen].
  */
-internal fun adminTokenLesen(datei: Path): String? {
-    val log = LoggerFactory.getLogger("app.liber.server.Main")
-    return try {
+internal fun adminTokenLesen(datei: Path): String? = geheimDateiLesen(datei, "ABS_ADMIN_TOKEN_FILE")
+
+/**
+ * Liest eine Geheimdatei: getrimmt, höchstens [MAX_TOKEN_BYTES]; leer, zu gross oder unlesbar = null (mit Warnung,
+ * die [name] nennt, nie den Inhalt). Ist die Datei für Gruppe oder alle lesbar, warnt es (der Inhalt bleibt gültig),
+ * ausser sie liegt unter [credentialsDir] (`$CREDENTIALS_DIRECTORY`) oder `/run/credentials/` (E24).
+ */
+internal fun geheimDateiLesen(
+    datei: Path,
+    name: String,
+    log: Logger = LoggerFactory.getLogger("app.liber.server.Main"),
+    credentialsDir: String? = System.getenv("CREDENTIALS_DIRECTORY"),
+): String? =
+    try {
         val groesse = Files.size(datei)
         if (groesse > MAX_TOKEN_BYTES) {
-            log.warn("ABS_ADMIN_TOKEN_FILE ist {} Bytes gross (höchstens {}): ignoriert", groesse, MAX_TOKEN_BYTES)
-            return null
+            log.warn("{} ist {} Bytes gross (höchstens {}): ignoriert", name, groesse, MAX_TOKEN_BYTES)
+            null
+        } else {
+            if (geheimDateiWarnen(datei, credentialsDir)) {
+                val rechte = runCatching { Files.getPosixFilePermissions(datei) }.getOrNull().orEmpty()
+                if (rechte.any { it == PosixFilePermission.GROUP_READ || it == PosixFilePermission.OTHERS_READ }) {
+                    log.warn("{} ist für Gruppe oder alle lesbar: chmod 600 setzen", name)
+                }
+            }
+            Files.readString(datei).trim().takeIf { it.isNotEmpty() }
+                ?: null.also { log.warn("{} ist leer", name) }
         }
-        val rechte = runCatching { Files.getPosixFilePermissions(datei) }.getOrNull().orEmpty()
-        if (rechte.any { it == PosixFilePermission.GROUP_READ || it == PosixFilePermission.OTHERS_READ }) {
-            log.warn("ABS_ADMIN_TOKEN_FILE ist für Gruppe oder alle lesbar: chmod 600 setzen")
-        }
-        Files.readString(datei).trim().takeIf { it.isNotEmpty() }
-            ?: null.also { log.warn("ABS_ADMIN_TOKEN_FILE ist leer") }
     } catch (e: Exception) {
-        log.warn("ABS_ADMIN_TOKEN_FILE nicht lesbar: {}", e.message)
+        // Die Meldung eines Dateifehlers nennt höchstens den Pfad, nie den Inhalt.
+        log.warn("{} nicht lesbar: {}", name, e.message)
         null
     }
+
+/**
+ * true, wenn für [datei] die Rechte-Warnung gilt: nicht unter [credentialsDir] und nicht unter `/run/credentials/`.
+ * Verglichen werden ganze Pfad-Bestandteile (`/run/credentialsx` liegt nicht darunter).
+ */
+internal fun geheimDateiWarnen(datei: Path, credentialsDir: String?): Boolean {
+    val p = datei.toAbsolutePath().normalize()
+    val geschuetzt = listOfNotNull(RUN_CREDENTIALS, credentialsDir?.takeIf { it.isNotBlank() }?.let { Path.of(it) })
+    return geschuetzt.none { p.startsWith(it.toAbsolutePath().normalize()) }
 }
 
 /** Öffnet die Anfrage-Datenbank; null (mit Log) statt Absturz, damit Lesen und Hören weiterlaufen. */

@@ -2,6 +2,8 @@ package app.liber.server.web
 
 import app.liber.server.backend.AnmeldungAbgelehnt
 import app.liber.server.backend.Konten
+import app.liber.server.herkunft
+import app.liber.server.konten.TOKEN_VERWEIS
 import app.liber.shared.AnmeldeAnfrage
 import app.liber.shared.Fehler
 import app.liber.shared.WebIch
@@ -37,11 +39,14 @@ internal val WEB_SITZUNGEN = AttributeKey<WebSitzungen>("WebSitzungen")
 /** CSRF-Verdacht: wird in `liber()` zu 403 «Anfrage abgelehnt». */
 class CsrfAbgelehnt : Exception("Anfrage abgelehnt")
 
-/** Token aus `Authorization: Bearer …`; null, wenn der Header fehlt, leer ist oder kein Bearer ist. */
+/**
+ * Token aus `Authorization: Bearer …`; null, wenn der Header fehlt, leer ist, kein Bearer ist oder mit
+ * [TOKEN_VERWEIS] beginnt (ein Verweis einer Web-Sitzung ist nie ein Bearer, Entscheid 3).
+ */
 internal fun ApplicationRequest.bearerToken(): String? =
     header(HttpHeaders.Authorization)
         ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
-        ?.substring(7)?.trim()?.takeIf { it.isNotEmpty() }
+        ?.substring(7)?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith(TOKEN_VERWEIS, ignoreCase = true) }
 
 /** Rohe Sitzungs-ID aus dem Cookie (ungeprüft). */
 internal fun ApplicationRequest.sitzungsId(): String? = cookies.rawCookies[SITZUNG_COOKIE]
@@ -103,7 +108,7 @@ fun Route.webRouten(konten: Konten, sitzungen: WebSitzungen?) {
                 ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, Fehler("Web-Anmeldung gerade nicht verfügbar"))
             val a = call.receive<AnmeldeAnfrage>()
             val antwort = try {
-                konten.anmelden(a.benutzer, a.passwort)
+                konten.anmelden(a.benutzer, a.passwort, call.herkunft())
             } catch (e: AnmeldungAbgelehnt) {
                 return@post call.respond(HttpStatusCode.Unauthorized, Fehler("Benutzername oder Passwort falsch"))
             }
