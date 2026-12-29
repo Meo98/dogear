@@ -1,6 +1,7 @@
 package app.liber.server.bibliothek
 
 import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.backend.NichtGefunden
 import app.liber.shared.BuchFormat
 import app.liber.shared.LiberJson
 import kotlinx.serialization.builtins.ListSerializer
@@ -210,6 +211,31 @@ class BibliothekDb(private val db: AnfrageDb) {
         }
     }
 
+    /**
+     * Änderung von Hand (Entscheid 13 und 20): liest die Zeile [id], bildet mit [aendern] die neue und schreibt sie samt
+     * Personen, Reihen und Suchtext, alles unter der Sperre des Scanners in einer Transaktion. Dateien, Spuren und
+     * Kapitel bleiben. Eine unbekannte ID wirft [NichtGefunden]; ist [stand] gesetzt und ungleich `geaendert`, wird
+     * nichts geschrieben und das Ergebnis ist null. Ändert [aendern] nichts, bleibt auch `geaendert` stehen; sonst wird
+     * es `max(jetzt, alt + 1)`. Gibt die gespeicherte Zeile.
+     */
+    fun vonHandAendern(id: String, stand: Long?, jetzt: Long, aendern: (BuchZeile) -> BuchZeile): BuchZeile? = synchronized(db) {
+        var ergebnis: BuchZeile? = null
+        transaktion {
+            val alt = buchZeilen("SELECT * FROM buch WHERE id = ?", id).firstOrNull() ?: throw NichtGefunden()
+            if (stand != null && alt.buch.geaendert != stand) return@transaktion
+            val neu = aendern(alt)
+            require(neu.buch.id == id) { "Änderung für ein anderes Buch" }
+            if (neu == alt) {
+                ergebnis = alt
+                return@transaktion
+            }
+            val z = neu.copy(buch = neu.buch.copy(geaendert = maxOf(jetzt, alt.buch.geaendert + 1)))
+            inhaltSchreiben(z, ftsText(z.buch))
+            ergebnis = z
+        }
+        ergebnis
+    }
+
     /** Führt den Ort unveränderter Bücher nach ([Ortsangabe]), alle in einer Transaktion; fehlende IDs werden übergangen. */
     fun ortNachfuehrenStapel(liste: List<Ortsangabe>) {
         if (liste.isEmpty()) return
@@ -232,24 +258,8 @@ class BibliothekDb(private val db: AnfrageDb) {
     }
 
     private fun allesSchreiben(z: BuchZeile, dateien: List<DateiZeile>, spuren: List<SpurZeile>?, kapitel: List<KapitelZeile>?, fts: FtsText) {
-        buchSchreiben(z)
+        inhaltSchreiben(z, fts)
         val id = z.buch.id
-        loeschen("buch_person", id)
-        verbindung.prepareStatement("INSERT INTO buch_person (buch, name, rolle, pos) VALUES (?, ?, ?, ?)").use { ps ->
-            for ((rolle, namen) in listOf(ROLLE_AUTOR to z.buch.autoren, ROLLE_SPRECHER to z.buch.sprecher)) {
-                namen.forEachIndexed { pos, name ->
-                    ps.setString(1, id); ps.setString(2, name); ps.setString(3, rolle); ps.setInt(4, pos)
-                    ps.executeUpdate()
-                }
-            }
-        }
-        loeschen("buch_reihe", id)
-        verbindung.prepareStatement("INSERT INTO buch_reihe (buch, name, folge, pos) VALUES (?, ?, ?, ?)").use { ps ->
-            z.buch.reihen.forEachIndexed { pos, r ->
-                ps.setString(1, id); ps.setString(2, r.name); ps.setString(3, r.folge); ps.setInt(4, pos)
-                ps.executeUpdate()
-            }
-        }
         dateienSchreiben(id, dateien)
         if (spuren != null) {
             loeschen("spur", id)
@@ -268,6 +278,28 @@ class BibliothekDb(private val db: AnfrageDb) {
                     ps.setString(1, id); ps.setInt(2, k.idx); ps.setDouble(3, k.start); ps.setDouble(4, k.ende); ps.setString(5, k.titel)
                     ps.executeUpdate()
                 }
+            }
+        }
+    }
+
+    /** Schreibt die Zeile [z] samt Personen, Reihen und Suchtext ([fts]); Dateien, Spuren und Kapitel bleiben. */
+    private fun inhaltSchreiben(z: BuchZeile, fts: FtsText) {
+        buchSchreiben(z)
+        val id = z.buch.id
+        loeschen("buch_person", id)
+        verbindung.prepareStatement("INSERT INTO buch_person (buch, name, rolle, pos) VALUES (?, ?, ?, ?)").use { ps ->
+            for ((rolle, namen) in listOf(ROLLE_AUTOR to z.buch.autoren, ROLLE_SPRECHER to z.buch.sprecher)) {
+                namen.forEachIndexed { pos, name ->
+                    ps.setString(1, id); ps.setString(2, name); ps.setString(3, rolle); ps.setInt(4, pos)
+                    ps.executeUpdate()
+                }
+            }
+        }
+        loeschen("buch_reihe", id)
+        verbindung.prepareStatement("INSERT INTO buch_reihe (buch, name, folge, pos) VALUES (?, ?, ?, ?)").use { ps ->
+            z.buch.reihen.forEachIndexed { pos, r ->
+                ps.setString(1, id); ps.setString(2, r.name); ps.setString(3, r.folge); ps.setInt(4, pos)
+                ps.executeUpdate()
             }
         }
         // FTS-Zeilen über die rowid (= buch.nr) ersetzen; ein DELETE über die Spalte `buch` wäre ein Tabellenscan.

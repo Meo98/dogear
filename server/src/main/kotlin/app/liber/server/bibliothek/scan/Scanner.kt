@@ -167,6 +167,13 @@ class Scanner(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val arbeiter = Dispatchers.IO.limitedParallelism(parallel)
 
+    /**
+     * Nur Tests (K3): läuft je Stapel zwischen Extraktion und Schreiben, damit ein Test dort eine Änderung von Hand
+     * einschieben kann. Im Betrieb immer null.
+     */
+    @Volatile
+    internal var vorSchreiben: (() -> Unit)? = null
+
     /** Ein angestossener Vollscan, der noch auf die Sperre wartet (höchstens einer). */
     private val wartend = AtomicReference<Job?>(null)
 
@@ -396,6 +403,7 @@ class Scanner(
             val ergebnisse = coroutineScope {
                 stapel.map { a -> async(arbeiter) { bearbeiten(a, jetzt, fingerprints, neueIds) } }.awaitAll()
             }.filterNotNull()
+            if (ergebnisse.any { it.speicherung != null }) vorSchreiben?.invoke()
             stapelweise(ergebnisse.mapNotNull { it.speicherung }, { it.zeile.buch.relPfad }, db::speichernStapel)
             stapelweise(ergebnisse.mapNotNull { it.ort }, { it.relPfad }, db::ortNachfuehrenStapel)
             for (e in ergebnisse) {
@@ -824,7 +832,8 @@ class Scanner(
             absIdGeprueft = alt?.absIdGeprueft ?: n.geprueft,
         ).mitNeulesen(e.erneut, n.bisherVersuche, jetzt, k)
         if (alt == null || inhalt(alt) == inhalt(zeile)) return zeile
-        return zeile.copy(buch = zeile.buch.copy(geaendert = jetzt))
+        // Streng wachsend (Entscheid 20): `geaendert` ist der `stand` der Verwaltung, auch bei nachgehender Uhr.
+        return zeile.copy(buch = zeile.buch.copy(geaendert = maxOf(jetzt, alt.buch.geaendert + 1)))
     }
 
     /**

@@ -20,19 +20,24 @@ import app.liber.server.konten.NameVergeben
 import app.liber.server.konten.Rechte
 import app.liber.server.konten.rechte
 import app.liber.server.nichtAngemeldet
+import app.liber.server.verwaltung.CoverUploads
 import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
 import app.liber.server.verwaltung.NUR_LESEN
 import app.liber.server.verwaltung.VERWALTUNG_WEG
+import app.liber.server.verwaltung.coverEmpfangen
+import app.liber.server.verwaltung.coverLaengeOk
 import app.liber.server.verwaltung.dateinamenTitel
 import app.liber.server.verwaltung.doppelteGruppen
 import app.liber.server.verwaltung.fehlend
 import app.liber.server.verwaltung.jsonLesen
+import app.liber.server.verwaltung.metadatenPruefen
 import app.liber.server.verwaltung.zuEintrag
 import app.liber.server.vorschlag.VorschlagDienst
 import app.liber.shared.Faehigkeit
 import app.liber.shared.Fehler
 import app.liber.shared.KontoAendern
 import app.liber.shared.KontoAnlegen
+import app.liber.shared.MetadatenAendern
 import app.liber.shared.PasswortSetzen
 import app.liber.shared.VerwaltungUebersicht
 import app.liber.shared.VerwaltungsRechte
@@ -52,14 +57,17 @@ import io.ktor.server.routing.route
 private const val MAX_KONTO_BODY = 4L * 1024
 
 /**
- * Die Verwaltung unter eigenen Konten (`nativ`+`eigen`, Entscheid 12). Tasks 12–14 hängen weitere Felder mit
- * Vorgabe an (Anbieter, Löschen mit Dateien). Ohne [verwaltung] antworten Eintrag entfernen und Ignorierliste 503.
+ * Die Verwaltung unter eigenen Konten (`nativ`+`eigen`, Entscheid 12). Tasks 13–14 hängen weitere Felder mit
+ * Vorgabe an (Anbieter, Löschen mit Dateien). Ohne [verwaltung] antworten Eintrag entfernen, Ignorierliste,
+ * Metadaten und Cover 503.
  */
 class EigeneVerwaltung(
     val konten: EigeneKonten,
     val bibliothek: Bibliothek,
-    /** Eintrag entfernen und Ignorierliste (Task 11). */
+    /** Eintrag entfernen und Ignorierliste (Task 11), Metadaten und Cover (Task 12). */
     val verwaltung: NativeVerwaltung? = null,
+    /** Grenzen der Cover-Uploads (gleichzeitig, Lesezeit); nur Tests ändern sie. */
+    val coverUploads: CoverUploads = CoverUploads(),
 )
 
 /**
@@ -194,7 +202,45 @@ fun Route.eigeneVerwaltungRouten(e: EigeneVerwaltung, einst: Einstellungen, anfr
                 call.respond(HttpStatusCode.NoContent)
             }
         }
-        // Noch nicht nachgebaute Verwaltungswege (Tasks 12–14): wie bisher 503 statt 404.
+        // Titel, Autoren, erste Reihe und Beschreibung (Entscheid 13): geänderte Felder übersteht jeder Scan.
+        route("/buch/{id}/metadaten") {
+            install(BuchIdPruefen)
+            get {
+                val a = call.mitRecht(konten) { it.aendern } ?: return@get
+                val v = e.verwaltung ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG))
+                val id = call.parameters["id"]!!
+                // Wie unter ABS (V2) zuerst das Buch im Namen des Aufrufers: 404, wenn er es nicht sieht.
+                e.bibliothek.buch(a, id)
+                call.respond(v.metadaten(id))
+            }
+            // Prüfmodus (503) greift schon in EigenerVerwaltungKontext, vor dem Recht.
+            put {
+                val a = call.mitRecht(konten) { it.aendern } ?: return@put
+                val v = e.verwaltung ?: return@put call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG))
+                val id = call.parameters["id"]!!
+                val neu = call.jsonLesen(MetadatenAendern.serializer()) ?: return@put
+                metadatenPruefen(neu)?.let { feld ->
+                    return@put call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: $feld"))
+                }
+                e.bibliothek.buch(a, id)
+                // Falscher Stand: Konflikt → 409 INZWISCHEN_GEAENDERT (StatusPages).
+                call.respond(v.metadatenSetzen(id, neu))
+            }
+        }
+        // Roher Bildbody wie unter ABS: Grösse vor und beim Lesen begrenzt, Typ nach Magic Bytes, nie eine URL.
+        route("/buch/{id}/cover") {
+            install(BuchIdPruefen)
+            put {
+                val a = call.mitRecht(konten) { it.aendern && it.hochladen } ?: return@put
+                val v = e.verwaltung ?: return@put call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG))
+                val id = call.parameters["id"]!!
+                if (!call.coverLaengeOk()) return@put
+                e.bibliothek.buch(a, id)
+                if (!call.coverEmpfangen(e.coverUploads) { bytes, _ -> v.coverSetzen(id, bytes, "hochgeladen") }) return@put
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+        // Noch nicht nachgebaute Verwaltungswege (Tasks 13–14): wie bisher 503 statt 404.
         route("{...}") {
             handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }
         }

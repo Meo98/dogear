@@ -386,9 +386,7 @@ fun Route.verwaltungRouten(
                 val (token, gecacht) = call.mitRecht { it.aendern && it.hochladen } ?: return@put
                 val id = call.parameters["id"]!!
                 if (gecacht.coverImBuchordner) return@put call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
-                val laenge = call.request.contentLength()
-                    ?: return@put call.respond(HttpStatusCode.LengthRequired, Fehler(LAENGE_FEHLT))
-                if (laenge > MAX_COVER_BYTES) return@put call.respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))
+                if (!call.coverLaengeOk()) return@put
                 // `storeCoverWithItem` frisch, nicht aus dem 60-s-Cache: der Admin kann es gerade umgestellt haben,
                 // dann schriebe ABS das Cover in den Buchordner.
                 val frisch = verwaltung.rechte(token)
@@ -397,25 +395,7 @@ fun Route.verwaltungRouten(
                     return@put call.respond(HttpStatusCode.Forbidden, Fehler(KEINE_BERECHTIGUNG))
                 }
                 if (frisch.coverImBuchordner) return@put call.respond(HttpStatusCode.Conflict, Fehler(COVER_IM_BUCHORDNER))
-                // Jeder Upload hält bis zu 10 MB im Speicher: höchstens CoverUploads.max gleichzeitig, sonst 429.
-                if (!coverUploads.plaetze.tryAcquire()) {
-                    return@put call.respond(HttpStatusCode.TooManyRequests, Fehler(COVER_UPLOADS_BELEGT))
-                }
-                try {
-                    // Der Header kann lügen: höchstens MAX_COVER_BYTES + 1 Bytes lesen, dann abbrechen. Ein Client,
-                    // der den Body hängen lässt, hält den Platz höchstens leseZeitMs.
-                    val gelesen = withTimeoutOrNull(coverUploads.leseZeitMs) {
-                        Gelesen(call.receiveChannel().hoechstens(MAX_COVER_BYTES))
-                    }
-                        ?: return@put call.respond(HttpStatusCode.RequestTimeout, Fehler(UPLOAD_ZU_LANGSAM))
-                    val bytes = gelesen.bytes
-                        ?: return@put call.respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))
-                    val endung = coverEndung(bytes)
-                        ?: return@put call.respond(HttpStatusCode.UnsupportedMediaType, Fehler(NUR_BILDER))
-                    verwaltung.coverHochladen(token, id, bytes, endung)
-                } finally {
-                    coverUploads.plaetze.release()
-                }
+                if (!call.coverEmpfangen(coverUploads) { bytes, endung -> verwaltung.coverHochladen(token, id, bytes, endung) }) return@put
                 call.respond(HttpStatusCode.NoContent)
             }
         }
@@ -437,6 +417,59 @@ private fun AbsTreffer.zuTreffer(trefferId: String, anbieter: String): Treffer {
         beschreibung = description?.let(::htmlZuText)?.takeIf { it.isNotEmpty() },
         hatCover = !cover.isNullOrBlank(),
     )
+}
+
+/**
+ * Prüft das `Content-Length` eines Cover-Uploads vor dem Lesen: ohne 411 [LAENGE_FEHLT], über [MAX_COVER_BYTES]
+ * 413 [COVER_ZU_GROSS]. Dann antwortet die Funktion selbst und gibt false. Für ABS und die eigene Verwaltung.
+ */
+internal suspend fun ApplicationCall.coverLaengeOk(): Boolean {
+    val laenge = request.contentLength()
+    if (laenge == null) {
+        respond(HttpStatusCode.LengthRequired, Fehler(LAENGE_FEHLT))
+        return false
+    }
+    if (laenge > MAX_COVER_BYTES) {
+        respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))
+        return false
+    }
+    return true
+}
+
+/**
+ * Liest den rohen Cover-Body in einem Platz von [uploads] und ruft [speichern] mit Bytes und Endung (nach Magic Bytes,
+ * [coverEndung]), solange der Platz gehalten wird. Sonst antwortet die Funktion selbst und gibt false: 429
+ * [COVER_UPLOADS_BELEGT], 408 [UPLOAD_ZU_LANGSAM], 413 [COVER_ZU_GROSS], 415 [NUR_BILDER].
+ */
+internal suspend fun ApplicationCall.coverEmpfangen(uploads: CoverUploads, speichern: suspend (ByteArray, String) -> Unit): Boolean {
+    // Jeder Upload hält bis zu 10 MB im Speicher: höchstens CoverUploads.max gleichzeitig, sonst 429.
+    if (!uploads.plaetze.tryAcquire()) {
+        respond(HttpStatusCode.TooManyRequests, Fehler(COVER_UPLOADS_BELEGT))
+        return false
+    }
+    try {
+        // Der Header kann lügen: höchstens MAX_COVER_BYTES + 1 Bytes lesen, dann abbrechen. Ein Client,
+        // der den Body hängen lässt, hält den Platz höchstens leseZeitMs.
+        val gelesen = withTimeoutOrNull(uploads.leseZeitMs) { Gelesen(receiveChannel().hoechstens(MAX_COVER_BYTES)) }
+        if (gelesen == null) {
+            respond(HttpStatusCode.RequestTimeout, Fehler(UPLOAD_ZU_LANGSAM))
+            return false
+        }
+        val bytes = gelesen.bytes
+        if (bytes == null) {
+            respond(HttpStatusCode.PayloadTooLarge, Fehler(COVER_ZU_GROSS))
+            return false
+        }
+        val endung = coverEndung(bytes)
+        if (endung == null) {
+            respond(HttpStatusCode.UnsupportedMediaType, Fehler(NUR_BILDER))
+            return false
+        }
+        speichern(bytes, endung)
+        return true
+    } finally {
+        uploads.plaetze.release()
+    }
 }
 
 /** Ergebnis von [hoechstens] innerhalb eines Zeitlimits: [bytes] null = zu gross. */
