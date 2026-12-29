@@ -20,6 +20,13 @@ import type {
   ComicInhalt,
   FalscheVersion,
   Fehler,
+  Geraet,
+  IgnoriertInfo,
+  KontoAendern,
+  KontoAnlegen,
+  KontoInfo,
+  PasswortAendern,
+  PasswortSetzen,
   Fortschritt,
   FortschrittSetzen,
   GenreAuswahl,
@@ -102,6 +109,18 @@ async function fehlerAus(antwort: Response): Promise<Fehler | null> {
   return null;
 }
 
+/**
+ * `Retry-After` in Sekunden (der Server schickt Sekunden; ein HTTP-Datum geht auch); null ohne oder bei
+ * unlesbarem Header.
+ */
+function retryAfterAus(antwort: Response): number | null {
+  const roh = antwort.headers.get('Retry-After')?.trim();
+  if (!roh) return null;
+  if (/^\d+$/.test(roh)) return Number(roh);
+  const zeit = Date.parse(roh);
+  return Number.isNaN(zeit) ? null : Math.max(0, Math.ceil((zeit - Date.now()) / 1000));
+}
+
 /** Regeln wie `ServerApi.pruefen`; 401 meldet die abgelaufene Sitzung. */
 async function pruefen(antwort: Response): Promise<Response> {
   if (antwort.status === 401) {
@@ -119,7 +138,8 @@ async function pruefen(antwort: Response): Promise<Response> {
   const fehler = await fehlerAus(antwort);
   if (istGatewayFehler(antwort.status) && fehler === null) throw ApiFehler.nichtErreichbar();
   if (antwort.status === 409 && fehler?.buchId) throw ApiFehler.schonVorhanden(fehler.buchId);
-  throw ApiFehler.server(fehler?.meldung ?? `Fehler ${antwort.status}`, antwort.status);
+  const warten = antwort.status === 429 ? retryAfterAus(antwort) : null;
+  throw ApiFehler.server(fehler?.meldung ?? `Fehler ${antwort.status}`, antwort.status, warten ?? undefined);
 }
 
 /** Antwort-Body lesen; HTML oder kaputtes JSON wird zu einem Fehler statt zum Absturz. */
@@ -243,6 +263,51 @@ export const api = {
 
   abgleichen: (id: string, t: TrefferUebernehmen) =>
     holen<MetadatenStand>(`/api/verwaltung/buch/${s(id)}/abgleich`, { methode: 'POST', body: t }),
+
+  /** Ignorierliste (nur unter eigenen Konten). */
+  ignoriert: () => holen<IgnoriertInfo[]>('/api/verwaltung/ignoriert'),
+
+  /** Nimmt einen Eintrag der Ignorierliste zurück; der Server stösst danach einen Scan an. */
+  async ignoriertZuruecknehmen(id: number): Promise<void> {
+    await angemeldet(`/api/verwaltung/ignoriert/${s(id)}`, { methode: 'DELETE' });
+  },
+
+  // Benutzerverwaltung (nur Admins, nur unter eigenen Konten); 409 bei letztem Admin oder vergebenem Namen.
+
+  konten: () => holen<KontoInfo[]>('/api/verwaltung/konten'),
+
+  kontoAnlegen: (k: KontoAnlegen) => holen<KontoInfo>('/api/verwaltung/konten', { methode: 'POST', body: k }),
+
+  kontoAendern: (id: string, k: KontoAendern) =>
+    holen<KontoInfo>(`/api/verwaltung/konten/${s(id)}`, { methode: 'PUT', body: k }),
+
+  async kontoPasswortSetzen(id: string, neu: string): Promise<void> {
+    const body: PasswortSetzen = { neu };
+    await angemeldet(`/api/verwaltung/konten/${s(id)}/passwort`, { methode: 'PUT', body });
+  },
+
+  async kontoLoeschen(id: string): Promise<void> {
+    await angemeldet(`/api/verwaltung/konten/${s(id)}`, { methode: 'DELETE' });
+  },
+
+  // Eigenes Konto (nur unter eigenen Konten, Fähigkeit `konto`).
+
+  geraete: () => holen<Geraet[]>('/api/konto/geraete'),
+
+  async geraetAbmelden(id: string): Promise<void> {
+    await angemeldet(`/api/konto/geraete/${s(id)}`, { methode: 'DELETE' });
+  },
+
+  /** Widerruft alle Tokens des Kontos, auch den dieser Sitzung. */
+  async ueberallAbmelden(): Promise<void> {
+    await angemeldet('/api/konto/ueberall-abmelden', { methode: 'POST' });
+  },
+
+  /** 403 «Altes Passwort falsch», 422 bei einem ungültigen neuen Passwort (Meldung vom Server). */
+  async passwortAendern(alt: string, neu: string): Promise<void> {
+    const body: PasswortAendern = { alt, neu };
+    await angemeldet('/api/konto/passwort', { methode: 'PUT', body });
+  },
 
   // URL-Helfer für <img>, <audio>, PDF.js und Readium; das Cookie reist von selbst mit.
   coverUrl: (id: string) => `/api/buch/${s(id)}/cover`,

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { absLink, irgendeinRecht, KEINE, rechteLaden, rechteZuruecksetzen, verwaltung } from './rechte.svelte';
-import type { VerwaltungsRechte } from '../lib/api/modelle';
+import { absLink, irgendeinRecht, kann, KEINE, rechteLaden, rechteZuruecksetzen, verwaltung } from './rechte.svelte';
+import { FAEHIGKEIT, type VerwaltungsRechte } from '../lib/api/modelle';
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -13,6 +13,7 @@ const ALLE: VerwaltungsRechte = {
   hochladen: true,
   coverImBuchordner: false,
   absWebUrl: 'https://abs.test/audiobookshelf',
+  faehigkeiten: [],
 };
 
 let antwort: () => Response | Promise<Response>;
@@ -81,6 +82,33 @@ describe('rechte', () => {
     fertig(json(200, ALLE));
     await lauf;
     expect(verwaltung.rechte).toEqual(KEINE);
+  });
+
+  it('kannOhneFaehigkeitenFalse', async () => {
+    // Alter Server (ABS-Betrieb) ohne Feld `faehigkeiten`: nichts davon wird angeboten.
+    const alt: Record<string, unknown> = { ...ALLE };
+    delete alt.faehigkeiten;
+    antwort = () => json(200, alt);
+    await rechteLaden();
+    expect(verwaltung.rechte.faehigkeiten).toEqual([]);
+    for (const f of Object.values(FAEHIGKEIT)) expect(kann(f), f).toBe(false);
+    // Ein kaputtes Feld zählt wie ein fehlendes.
+    antwort = () => json(200, { ...ALLE, faehigkeiten: 'konto' });
+    await rechteLaden();
+    expect(kann(FAEHIGKEIT.KONTO)).toBe(false);
+    expect(KEINE.faehigkeiten).toEqual([]);
+  });
+
+  it('kannKonto', async () => {
+    antwort = () => json(200, { ...ALLE, faehigkeiten: [FAEHIGKEIT.KONTO, FAEHIGKEIT.IGNORIERLISTE] });
+    await rechteLaden();
+    expect(kann(FAEHIGKEIT.KONTO)).toBe(true);
+    expect(kann(FAEHIGKEIT.IGNORIERLISTE)).toBe(true);
+    expect(kann(FAEHIGKEIT.KONTEN)).toBe(false);
+    expect(kann(FAEHIGKEIT.EIGENE_ANBIETER)).toBe(false);
+    // Abgemeldet: keine Fähigkeit mehr.
+    rechteZuruecksetzen();
+    expect(kann(FAEHIGKEIT.KONTO)).toBe(false);
   });
 
   it('irgendeinRechtNurAdminAendernLoeschen', () => {

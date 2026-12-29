@@ -206,9 +206,11 @@ export interface GenreAuswahl {
 // Verwaltung (shared/src/main/kotlin/app/liber/shared/Verwaltung.kt)
 
 /**
- * Was der angemeldete Benutzer in der Verwaltung darf; abgeleitet aus seinen ABS-Rechten.
+ * Was der angemeldete Benutzer in der Verwaltung darf; abgeleitet aus seinen ABS-Rechten bzw. seinem eigenen Konto.
  * `coverImBuchordner`: ABS speichert Cover im Buchordner; dann bietet Liber keine Cover an.
  * `absWebUrl`: Adresse der ABS-Weboberfläche; null = kein Knopf «In Audiobookshelf öffnen».
+ * `faehigkeiten`: Werte aus `FAEHIGKEIT`, die der Server zusätzlich kann (nur unter eigenen Konten, sonst leer).
+ * Ein älterer Server schickt das Feld nicht; `rechteLaden` setzt dann `[]`.
  */
 export interface VerwaltungsRechte {
   admin: boolean;
@@ -217,7 +219,19 @@ export interface VerwaltungsRechte {
   hochladen: boolean;
   coverImBuchordner: boolean;
   absWebUrl: string | null;
+  faehigkeiten: string[];
 }
+
+/** Werte für `VerwaltungsRechte.faehigkeiten` (wie `object Faehigkeit` in Kotlin). */
+export const FAEHIGKEIT = {
+  /** Passwort ändern, Geräte, überall abmelden. */
+  KONTO: 'konto',
+  /** Benutzerverwaltung (nur Admins sehen sie). */
+  KONTEN: 'konten',
+  IGNORIERLISTE: 'ignorierliste',
+  /** Libers eigene Metadaten-Anbieter (iTunes-Cover nur als Vorschau). */
+  EIGENE_ANBIETER: 'eigene_anbieter',
+} as const;
 
 /** Ein Buch in einer Verwaltungsliste. `pfad` ist der ABS-`relPath` im Bibliotheksordner. */
 export interface VerwaltungsEintrag {
@@ -282,6 +296,71 @@ export interface TrefferUebernehmen {
   trefferId: string;
   felder: TrefferFeld[];
   stand: number;
+}
+
+// Eigene Konten (shared/src/main/kotlin/app/liber/shared/Konto.kt)
+
+/** Eigenes Passwort ändern (`PUT /api/konto/passwort`). */
+export interface PasswortAendern {
+  alt: string;
+  neu: string;
+}
+
+/** Ein angemeldetes Gerät des eigenen Kontos; `id` sind die ersten 16 Hex-Zeichen des Token-Hashes. */
+export interface Geraet {
+  id: string;
+  name: string;
+  erstellt: number;
+  zuletztGenutzt: number | null;
+  /** Das Gerät dieser Anfrage (hier: dieser Browser). */
+  diesesGeraet: boolean;
+}
+
+/** Ein eigenes Konto in der Benutzerverwaltung. */
+export interface KontoInfo {
+  id: string;
+  name: string;
+  admin: boolean;
+  aendern: boolean;
+  loeschen: boolean;
+  hochladen: boolean;
+  aktiv: boolean;
+  erstellt: number;
+  zuletztGesehen: number | null;
+}
+
+/** Neues Konto anlegen (nur Admins). */
+export interface KontoAnlegen {
+  name: string;
+  passwort: string;
+  admin: boolean;
+  aendern: boolean;
+  loeschen: boolean;
+  hochladen: boolean;
+}
+
+/** Rechte und Aktiv-Schalter eines Kontos ändern (nur Admins). */
+export interface KontoAendern {
+  admin: boolean;
+  aendern: boolean;
+  loeschen: boolean;
+  hochladen: boolean;
+  aktiv: boolean;
+}
+
+/** Ein Admin setzt einem Konto ein neues Passwort. */
+export interface PasswortSetzen {
+  neu: string;
+}
+
+/** Ein Eintrag der Ignorierliste; `art` ist die Art der Wurzel (`buecher`, `hoerbuecher`), `grund` `fehlt` oder `doppelt`. */
+export interface IgnoriertInfo {
+  id: number;
+  pfad: string;
+  art: string;
+  titel: string | null;
+  grund: string;
+  seit: number;
 }
 
 /** Metadaten-Anbieter, die ABS selbst abfragt (wie METADATEN_ANBIETER in Kotlin); die Vorgabe für Bücher zuerst. */

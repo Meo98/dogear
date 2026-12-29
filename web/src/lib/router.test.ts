@@ -37,6 +37,13 @@ describe('router', () => {
     expect(zu('/verwaltung/x')).toEqual({ seite: 'unbekannt' });
   });
 
+  it('kontoHinUndZurueck', () => {
+    expect(zu('/konto')).toEqual({ seite: 'konto' });
+    expect(zu('/konto/')).toEqual({ seite: 'konto' });
+    expect(pfadVon({ seite: 'konto' })).toBe('/konto');
+    expect(zu('/konto/x')).toEqual({ seite: 'unbekannt' });
+  });
+
   it('ungueltigeBuchIdUnbekannt', () => {
     expect(zu('/buch/../x')).toEqual({ seite: 'unbekannt' });
     expect(zu('/buch/a%2Fb')).toEqual({ seite: 'unbekannt' });

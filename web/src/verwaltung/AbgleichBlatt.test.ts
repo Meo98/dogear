@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import AbgleichBlatt from './AbgleichBlatt.svelte';
 import { abgleich } from './abgleich.svelte';
 import { rechteZuruecksetzen, verwaltung } from './rechte.svelte';
-import type { BuchKurz, Treffer, VerwaltungsRechte } from '../lib/api/modelle';
+import { FAEHIGKEIT, type BuchKurz, type Treffer, type VerwaltungsRechte } from '../lib/api/modelle';
 
 // Nur gegen den fetch-Mock: nie ein echter Abgleich, nie ein Bild vom Anbieter.
 
@@ -18,6 +18,7 @@ const ALLE: VerwaltungsRechte = {
   hochladen: true,
   coverImBuchordner: false,
   absWebUrl: null,
+  faehigkeiten: [],
 };
 
 const buch: BuchKurz = {
@@ -152,6 +153,37 @@ describe('AbgleichBlatt', () => {
     zeile = await zeigen();
     expect(haekchen(zeile, 'Cover')?.checked).toBe(false);
     expect(haekchen(zeile, 'Cover')?.disabled).toBe(true);
+  });
+
+  it('itunesOhneCoverHaekchen', async () => {
+    // Eigene Anbieter: iTunes-Cover dürfen nicht übernommen werden, nur angesehen.
+    verwaltung.rechte = { ...ALLE, faehigkeiten: [FAEHIGKEIT.EIGENE_ANBIETER] };
+    suche = () => json(200, [treffer({ anbieter: 'itunes' })]);
+    const zeile = await zeigen();
+    expect(haekchen(zeile, 'Titel')?.checked).toBe(true);
+    expect(haekchen(zeile, 'Cover')).toBeNull();
+    expect(within(zeile).getByText('iTunes-Cover nur als Vorschau')).toBeTruthy();
+    // Die Vorschau bleibt.
+    expect(zeile.querySelector('img')?.getAttribute('src')).toBe('/api/verwaltung/treffer/t1/cover');
+    await fireEvent.click(within(zeile).getByRole('button', { name: 'Übernehmen' }));
+    expect(JSON.parse(posts()[0].body!).felder).toEqual(['TITEL', 'AUTOREN', 'REIHE', 'BESCHREIBUNG']);
+    cleanup();
+    abgleich.schliessen();
+    // Unter ABS (ohne Fähigkeit) übernimmt ABS das iTunes-Cover wie bisher.
+    verwaltung.rechte = ALLE;
+    const abs = await zeigen();
+    expect(haekchen(abs, 'Cover')?.checked).toBe(true);
+    expect(within(abs).queryByText('iTunes-Cover nur als Vorschau')).toBeNull();
+  });
+
+  it('openLibraryMitCoverHaekchen', async () => {
+    verwaltung.rechte = { ...ALLE, faehigkeiten: [FAEHIGKEIT.EIGENE_ANBIETER] };
+    suche = () => json(200, [treffer({ anbieter: 'openlibrary' })]);
+    const zeile = await zeigen();
+    expect(haekchen(zeile, 'Cover')?.checked).toBe(true);
+    expect(within(zeile).queryByText('iTunes-Cover nur als Vorschau')).toBeNull();
+    await fireEvent.click(within(zeile).getByRole('button', { name: 'Übernehmen' }));
+    expect(JSON.parse(posts()[0].body!).felder).toEqual(['TITEL', 'AUTOREN', 'REIHE', 'BESCHREIBUNG', 'COVER']);
   });
 
   it('ohneHaekchenGesperrt', async () => {

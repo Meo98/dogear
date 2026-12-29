@@ -20,6 +20,7 @@ const ALLE: VerwaltungsRechte = {
   hochladen: true,
   coverImBuchordner: false,
   absWebUrl: 'https://abs.test/audiobookshelf',
+  faehigkeiten: [],
 };
 const KEINE: VerwaltungsRechte = { ...ALLE, admin: false, aendern: false, loeschen: false, hochladen: false };
 

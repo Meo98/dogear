@@ -61,14 +61,17 @@ export async function anmelden(benutzer: string, passwort: string): Promise<void
   gehe(ziel && ziel.seite !== 'unbekannt' && ziel.seite !== 'anmelden' ? ziel : { seite: 'start' }, undefined, true);
 }
 
-/** Meldet ab; auch wenn der Server nicht antwortet, ist die Sitzung hier zu Ende. */
-export async function abmelden(): Promise<void> {
-  // Zuerst die Wiedergabe beenden: der Hörstand wird noch mit der Sitzung gespeichert.
+/** Zuerst die Wiedergabe beenden: der Hörstand wird noch mit der Sitzung gespeichert. */
+async function wiedergabeBeenden() {
   try {
     await spieler.beenden();
   } catch {
     // Speichern gescheitert: abgemeldet wird trotzdem.
   }
+}
+
+/** Sitzung beenden (der Server widerruft ihren Token und löscht das Cookie), dann zur Anmeldung. */
+async function sitzungBeenden() {
   try {
     await api.abmelden();
   } catch {
@@ -77,4 +80,20 @@ export async function abmelden(): Promise<void> {
   abgemeldet();
   Speicherer.konto = null;
   gehe({ seite: 'anmelden' }, undefined, true);
+}
+
+/** Meldet ab; auch wenn der Server nicht antwortet, ist die Sitzung hier zu Ende. */
+export async function abmelden(): Promise<void> {
+  await wiedergabeBeenden();
+  await sitzungBeenden();
+}
+
+/**
+ * «Überall abmelden» (eigene Konten): widerruft alle Geräte des Kontos, auch diesen Browser, und führt zur
+ * Anmeldung. Scheitert der Widerruf, bleibt die Sitzung bestehen und der Fehler (`ApiFehler`) geht nach aussen.
+ */
+export async function ueberallAbmelden(): Promise<void> {
+  await wiedergabeBeenden();
+  await api.ueberallAbmelden();
+  await sitzungBeenden();
 }

@@ -53,4 +53,27 @@ describe('Anmelden', () => {
     expect(sitzung.benutzer).toBe('leser');
     expect(location.pathname).toBe('/buch/li_abc');
   });
+
+  it('zuVieleVersucheZeigtWartezeit', async () => {
+    gehe({ seite: 'anmelden' });
+    const zuViele = (headers: Record<string, string>) => () =>
+      new Response(JSON.stringify({ meldung: 'Zu viele Versuche – bitte später noch einmal' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', ...headers },
+      });
+    antworten.push(zuViele({ 'Retry-After': '600' }));
+    render(Anmelden);
+    await ausfuellen('leser', 'falsch');
+    expect(await screen.findByText('Zu viele Versuche – bitte in 10 min noch einmal')).toBeTruthy();
+    // Angebrochene Minuten zählen ganz.
+    antworten.push(zuViele({ 'Retry-After': '61' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Anmelden' }));
+    expect(await screen.findByText('Zu viele Versuche – bitte in 2 min noch einmal')).toBeTruthy();
+    // Ohne Header: die Meldung des Servers.
+    antworten.push(zuViele({}));
+    await fireEvent.click(screen.getByRole('button', { name: 'Anmelden' }));
+    expect(await screen.findByText('Zu viele Versuche – bitte später noch einmal')).toBeTruthy();
+    expect(sitzung.benutzer).toBeNull();
+    expect(route.ziel).toEqual({ seite: 'anmelden' });
+  });
 });

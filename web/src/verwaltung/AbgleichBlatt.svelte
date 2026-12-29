@@ -5,10 +5,10 @@
   import Blatt from '../lib/ui/Blatt.svelte';
   import Laden from '../lib/ui/Laden.svelte';
   import { api } from '../lib/api/api';
-  import { ANBIETER_NAME, METADATEN_ANBIETER, type Treffer, type TrefferFeld } from '../lib/api/modelle';
+  import { ANBIETER_NAME, FAEHIGKEIT, METADATEN_ANBIETER, type Treffer, type TrefferFeld } from '../lib/api/modelle';
   import { ohneHtml } from '../lib/text';
   import { abgleich } from './abgleich.svelte';
-  import { verwaltung } from './rechte.svelte';
+  import { kann, verwaltung } from './rechte.svelte';
 
   const FELDER: { feld: TrefferFeld; name: string }[] = [
     { feld: 'TITEL', name: 'Titel' },
@@ -35,7 +35,9 @@
     ohneBild = {};
   });
 
-  const erlaubt = (t: Treffer, f: TrefferFeld) => f !== 'COVER' || (coverRecht && t.hatCover);
+  /** Libers eigene Anbieter übernehmen kein iTunes-Cover (Lizenz); die Vorschau bleibt. Unter ABS übernimmt ABS es. */
+  const nurVorschau = (t: Treffer) => t.anbieter === 'itunes' && kann(FAEHIGKEIT.EIGENE_ANBIETER);
+  const erlaubt = (t: Treffer, f: TrefferFeld) => f !== 'COVER' || (coverRecht && t.hatCover && !nurVorschau(t));
   /** Vorgabe: alle Felder an, Cover nur mit Recht und Bild. */
   const vorgabe = (t: Treffer) => FELDER.map((f) => f.feld).filter((f) => erlaubt(t, f));
   const gewaehlt = (t: Treffer) => (wahl[t.trefferId] ?? vorgabe(t)).filter((f) => erlaubt(t, f));
@@ -134,7 +136,9 @@
               <fieldset class="felder">
                 <legend class="unsichtbar">Übernehmen: {t.titel}</legend>
                 {#each FELDER as f (f.feld)}
-                  {#if f.feld !== 'COVER' || coverRecht}
+                  {#if f.feld === 'COVER' && coverRecht && nurVorschau(t)}
+                    <span class="hinweis">iTunes-Cover nur als Vorschau</span>
+                  {:else if f.feld !== 'COVER' || coverRecht}
                     <label class="haekchen">
                       <input
                         type="checkbox"
@@ -305,6 +309,10 @@
     display: flex;
     align-items: center;
     gap: 0.25rem;
+    font-size: 0.875rem;
+  }
+  .hinweis {
+    color: var(--secondary);
     font-size: 0.875rem;
   }
   .unsichtbar {

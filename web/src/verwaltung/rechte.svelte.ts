@@ -1,10 +1,11 @@
-// Verwaltungsrechte des angemeldeten Kontos (aus seinen ABS-Rechten, vom Server abgeleitet).
-// Ohne Rechte blendet die Oberfläche die Verwaltung aus; der Server prüft trotzdem jede Aktion.
+// Verwaltungsrechte des angemeldeten Kontos (aus seinen ABS-Rechten bzw. seinem eigenen Konto, vom Server abgeleitet).
+// Ohne Rechte blendet die Oberfläche die Verwaltung aus; der Server prüft trotzdem jede Aktion. Dazu die
+// Fähigkeiten des Servers (`faehigkeiten`): was er nicht meldet, zeigt die Oberfläche nicht (kein 503 im Alltag).
 import { api } from '../lib/api/api';
 import { ApiFehler } from '../lib/api/fehler';
 import type { VerwaltungsRechte } from '../lib/api/modelle';
 
-/** Keine Rechte, keine ABS-Adresse (wie `VerwaltungsRechte.KEINE` in Kotlin). */
+/** Keine Rechte, keine ABS-Adresse, keine Fähigkeiten (wie `VerwaltungsRechte.KEINE` in Kotlin). */
 export const KEINE: VerwaltungsRechte = Object.freeze({
   admin: false,
   aendern: false,
@@ -12,6 +13,7 @@ export const KEINE: VerwaltungsRechte = Object.freeze({
   hochladen: false,
   coverImBuchordner: false,
   absWebUrl: null,
+  faehigkeiten: [],
 });
 
 export const verwaltung: { rechte: VerwaltungsRechte } = $state({ rechte: KEINE });
@@ -36,7 +38,10 @@ export async function rechteLaden(): Promise<boolean> {
   let neu: VerwaltungsRechte;
   let geladen = true;
   try {
-    neu = await api.rechte();
+    const roh = await api.rechte();
+    // Ein älterer Server (ABS-Betrieb vor Etappe 2) kennt `faehigkeiten` nicht: dann keine.
+    const f: unknown = roh.faehigkeiten;
+    neu = { ...roh, faehigkeiten: Array.isArray(f) ? f.filter((x): x is string => typeof x === 'string') : [] };
   } catch (e) {
     neu = KEINE;
     geladen = !istLadefehler(e);
@@ -55,6 +60,11 @@ export function rechteZuruecksetzen() {
 export function irgendeinRecht(): boolean {
   const r = verwaltung.rechte;
   return r.admin || r.aendern || r.loeschen;
+}
+
+/** Meldet der Server die Fähigkeit `f` (Werte aus `FAEHIGKEIT`)? Ohne Anmeldung oder Feld nie. */
+export function kann(f: string): boolean {
+  return verwaltung.rechte.faehigkeiten.includes(f);
 }
 
 /**

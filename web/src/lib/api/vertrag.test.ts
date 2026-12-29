@@ -165,6 +165,7 @@ const waechter: Record<string, Waechter> = {
     hochladen: wahr,
     coverImBuchordner: wahr,
     absWebUrl: oderNull(zeichen),
+    faehigkeiten: liste(zeichen),
   }),
   VerwaltungUebersicht: objekt<M.VerwaltungUebersicht>({
     fehlend: liste(VerwaltungsEintrag),
@@ -201,6 +202,44 @@ const waechter: Record<string, Waechter> = {
     hatCover: wahr,
   }),
   TrefferUebernehmen: objekt<M.TrefferUebernehmen>({ trefferId: zeichen, felder: liste(trefferFeld), stand: ganz }),
+  // Eigene Konten (shared/src/main/kotlin/app/liber/shared/Konto.kt)
+  PasswortAendern: objekt<M.PasswortAendern>({ alt: zeichen, neu: zeichen }),
+  Geraet: objekt<M.Geraet>({
+    id: zeichen,
+    name: zeichen,
+    erstellt: ganz,
+    zuletztGenutzt: oderNull(ganz),
+    diesesGeraet: wahr,
+  }),
+  KontoInfo: objekt<M.KontoInfo>({
+    id: zeichen,
+    name: zeichen,
+    admin: wahr,
+    aendern: wahr,
+    loeschen: wahr,
+    hochladen: wahr,
+    aktiv: wahr,
+    erstellt: ganz,
+    zuletztGesehen: oderNull(ganz),
+  }),
+  KontoAnlegen: objekt<M.KontoAnlegen>({
+    name: zeichen,
+    passwort: zeichen,
+    admin: wahr,
+    aendern: wahr,
+    loeschen: wahr,
+    hochladen: wahr,
+  }),
+  KontoAendern: objekt<M.KontoAendern>({ admin: wahr, aendern: wahr, loeschen: wahr, hochladen: wahr, aktiv: wahr }),
+  PasswortSetzen: objekt<M.PasswortSetzen>({ neu: zeichen }),
+  IgnoriertInfo: objekt<M.IgnoriertInfo>({
+    id: ganz,
+    pfad: zeichen,
+    art: zeichen,
+    titel: oderNull(zeichen),
+    grund: zeichen,
+    seit: ganz,
+  }),
 };
 
 const dateien = import.meta.glob<unknown>('../../../test/vertrag/*.json', { eager: true, import: 'default' });

@@ -1,15 +1,18 @@
 <script lang="ts">
-  // Verwaltung: Scan, fehlende und doppelte Einträge, Titel aus Dateinamen. Jeder Abschnitt nur mit seinem Recht;
-  // der Server prüft jede Aktion trotzdem mit den ABS-Rechten des Kontos.
+  // Verwaltung: Scan, fehlende und doppelte Einträge, Titel aus Dateinamen; unter eigenen Konten dazu Ignorierliste
+  // und Benutzerverwaltung (nur wenn der Server die Fähigkeit meldet). Jeder Abschnitt nur mit seinem Recht;
+  // der Server prüft jede Aktion trotzdem mit den Rechten des Kontos.
   import Cover from '../lib/ui/Cover.svelte';
   import Laden from '../lib/ui/Laden.svelte';
   import { meldung } from '../lib/ui/Meldung.svelte';
   import Verweis from '../lib/Verweis.svelte';
   import EntfernenDialog from '../verwaltung/EntfernenDialog.svelte';
+  import Ignoriert from '../verwaltung/Ignoriert.svelte';
+  import Konten from '../verwaltung/Konten.svelte';
   import { abgleichStarten } from '../verwaltung/abgleich.svelte';
-  import { absLink, aktionsFehler, irgendeinRecht, rechteLaden, verwaltung } from '../verwaltung/rechte.svelte';
+  import { absLink, aktionsFehler, irgendeinRecht, kann, rechteLaden, verwaltung } from '../verwaltung/rechte.svelte';
   import { api } from '../lib/api/api';
-  import type { EntfernGrund, VerwaltungsEintrag, VerwaltungUebersicht } from '../lib/api/modelle';
+  import { FAEHIGKEIT, type EntfernGrund, type VerwaltungsEintrag, type VerwaltungUebersicht } from '../lib/api/modelle';
 
   const SCAN_GESTARTET = 'Scan gestartet – neue und fehlende Bücher erscheinen nach einigen Minuten.';
   const SCAN_LAEUFT = 'Scan läuft – Liste in ein paar Sekunden neu laden';
@@ -31,6 +34,10 @@
   const r = $derived(verwaltung.rechte);
   const zeigtEntfernbare = $derived(r.admin || r.loeschen);
   const zeigtDateinamen = $derived(r.admin || r.aendern);
+  const zeigtIgnoriert = $derived(kann(FAEHIGKEIT.IGNORIERLISTE) && (r.admin || r.loeschen));
+  const zeigtKonten = $derived(r.admin && kann(FAEHIGKEIT.KONTEN));
+  /** Zählt entfernte Einträge: die Ignorierliste lädt danach neu (der Eintrag steht jetzt dort). */
+  let entfernt = $state(0);
   const absZiel = $derived(absLink());
 
   /** Zählt Ladeläufe: eine überholte Antwort ersetzt keine neuere. */
@@ -170,10 +177,24 @@
         </section>
       {/if}
     {/if}
+
+    {#if zeigtIgnoriert}
+      {#key entfernt}<Ignoriert />{/key}
+    {/if}
+    {#if zeigtKonten}
+      <Konten />
+    {/if}
   {/if}
 </section>
 
-<EntfernenDialog bind:eintrag={entfernen} {grund} onEntfernt={() => void laden()} />
+<EntfernenDialog
+  bind:eintrag={entfernen}
+  {grund}
+  onEntfernt={() => {
+    entfernt++;
+    void laden();
+  }}
+/>
 
 <style>
   .verwaltung {

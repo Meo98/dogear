@@ -13,6 +13,7 @@ export type Ziel =
   | { seite: 'lesen'; id: string }
   | { seite: 'hoeren'; id: string }
   | { seite: 'verwaltung' }
+  | { seite: 'konto' }
   | { seite: 'unbekannt' };
 
 // Buch-IDs nur aus diesen Zeichen, damit kein Pfad (../, %2F) in API-Aufrufe rutscht.
@@ -53,6 +54,8 @@ export function zielAus(url: URL): Ziel {
         return { seite: 'fund' };
       case 'verwaltung':
         return { seite: 'verwaltung' };
+      case 'konto':
+        return { seite: 'konto' };
     }
     return UNBEKANNT;
   }
@@ -85,6 +88,8 @@ export function pfadVon(z: Ziel): string {
       return '/fund';
     case 'verwaltung':
       return '/verwaltung';
+    case 'konto':
+      return '/konto';
     case 'buch':
     case 'lesen':
     case 'hoeren':

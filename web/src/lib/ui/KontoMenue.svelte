@@ -1,8 +1,10 @@
 <script lang="ts">
-  // Konto-Menü in der Leiste: Lieblingsgenres, Verwaltung (nur mit Recht) und Abmelden.
+  // Konto-Menü in der Leiste: Lieblingsgenres, Konto (nur mit eigenen Konten), Verwaltung (nur mit Recht) und
+  // Abmelden. Abmelden ruft `/api/web/abmelden`; unter eigenen Konten widerruft der Server dabei den Token.
   import Verweis from '../Verweis.svelte';
   import { abmelden, sitzung } from '../sitzung.svelte';
-  import { irgendeinRecht } from '../../verwaltung/rechte.svelte';
+  import { irgendeinRecht, kann } from '../../verwaltung/rechte.svelte';
+  import { FAEHIGKEIT } from '../api/modelle';
 
   let offen = $state(false);
 
@@ -36,6 +38,11 @@
       <Verweis ziel={{ seite: 'genres' }} role="menuitem" class="eintrag" onclick={() => (offen = false)}>
         {#snippet kinder()}Lieblingsgenres{/snippet}
       </Verweis>
+      {#if kann(FAEHIGKEIT.KONTO)}
+        <Verweis ziel={{ seite: 'konto' }} role="menuitem" class="eintrag" onclick={() => (offen = false)}>
+          {#snippet kinder()}Konto{/snippet}
+        </Verweis>
+      {/if}
       {#if irgendeinRecht()}
         <Verweis ziel={{ seite: 'verwaltung' }} role="menuitem" class="eintrag" onclick={() => (offen = false)}>
           {#snippet kinder()}Verwaltung{/snippet}

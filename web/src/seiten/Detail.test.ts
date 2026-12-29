@@ -42,6 +42,7 @@ const ALLE: VerwaltungsRechte = {
   hochladen: true,
   coverImBuchordner: false,
   absWebUrl: 'https://abs.test/audiobookshelf',
+  faehigkeiten: [],
 };
 const LESER: VerwaltungsRechte = {
   admin: false,
@@ -50,6 +51,7 @@ const LESER: VerwaltungsRechte = {
   hochladen: false,
   coverImBuchordner: false,
   absWebUrl: null,
+  faehigkeiten: [],
 };
 
 type Aufruf = { pfad: string; methode: string; body?: BodyInit | null };

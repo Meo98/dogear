@@ -1,6 +1,16 @@
 <script lang="ts">
-  // Anmeldung mit ABS-Benutzername und Passwort; der Server liegt am selben Origin.
+  // Anmeldung mit Benutzername und Passwort (ABS oder eigenes Konto); der Server liegt am selben Origin.
   import { anmelden } from '../lib/sitzung.svelte';
+  import { ApiFehler } from '../lib/api/fehler';
+
+  /** Text zu einem Fehler; bei 429 mit `Retry-After` die Wartezeit in ganzen Minuten (aufgerundet). */
+  function fehlerText(err: unknown): string {
+    if (err instanceof ApiFehler && err.status === 429 && err.retryAfter != null) {
+      const min = Math.max(1, Math.ceil(err.retryAfter / 60));
+      return `Zu viele Versuche – bitte in ${min} min noch einmal`;
+    }
+    return err instanceof Error && err.message ? err.message : 'Anmelden fehlgeschlagen';
+  }
 
   let benutzer = $state('');
   let passwort = $state('');
@@ -15,7 +25,7 @@
     try {
       await anmelden(benutzer.trim(), passwort);
     } catch (err) {
-      fehler = err instanceof Error ? err.message : 'Anmelden fehlgeschlagen';
+      fehler = fehlerText(err);
     } finally {
       laeuft = false;
     }
