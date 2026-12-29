@@ -11,6 +11,7 @@ import app.liber.shared.BuchFormat
 import app.liber.shared.BuchKurz
 import app.liber.shared.ComicInhalt
 import app.liber.shared.ComicSeite
+import app.liber.shared.Faehigkeit
 import app.liber.shared.FalscheVersion
 import app.liber.shared.Fehler
 import app.liber.shared.Fortschritt
@@ -181,7 +182,10 @@ class VertragTest {
         eintrag("GenreAuswahl", GenreAuswahl(listOf("krimi", "fantasy"))),
         eintrag(
             "VerwaltungsRechte",
-            VerwaltungsRechte(admin = true, aendern = true, loeschen = false, hochladen = true, coverImBuchordner = false, absWebUrl = null),
+            VerwaltungsRechte(
+                admin = true, aendern = true, loeschen = false, hochladen = true, coverImBuchordner = false, absWebUrl = null,
+                faehigkeiten = listOf(Faehigkeit.KONTO, Faehigkeit.KONTEN),
+            ),
         ),
         eintrag(
             "VerwaltungUebersicht",

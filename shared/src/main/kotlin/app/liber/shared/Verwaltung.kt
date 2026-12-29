@@ -3,9 +3,10 @@ package app.liber.shared
 import kotlinx.serialization.Serializable
 
 /**
- * Was der angemeldete Benutzer in der Verwaltung darf; abgeleitet aus seinen ABS-Rechten.
+ * Was der angemeldete Benutzer in der Verwaltung darf; abgeleitet aus seinen ABS-Rechten bzw. seinem eigenen Konto.
  * `coverImBuchordner`: ABS speichert Cover im Buchordner (`storeCoverWithItem`); dann bietet Liber keine Cover an.
  * `absWebUrl`: Adresse der ABS-Weboberfläche für Dinge, die Liber nicht selbst kann; null = keine.
+ * `faehigkeiten`: Werte aus [Faehigkeit], die der Server zusätzlich kann (nur unter eigenen Konten, sonst leer).
  */
 @Serializable
 data class VerwaltungsRechte(
@@ -15,6 +16,7 @@ data class VerwaltungsRechte(
     val hochladen: Boolean,
     val coverImBuchordner: Boolean,
     val absWebUrl: String?,
+    val faehigkeiten: List<String> = emptyList(),
 ) {
     companion object {
         /** Ohne Anmeldung oder ohne passende ABS-Rechte. */

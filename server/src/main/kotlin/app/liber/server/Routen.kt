@@ -44,6 +44,8 @@ import app.liber.server.verwaltung.NUR_LESEN
 import app.liber.server.verwaltung.RechteCache
 import app.liber.server.verwaltung.TrefferRegister
 import app.liber.server.verwaltung.VERWALTUNG_WEG
+import app.liber.server.verwaltung.eigen.EigeneVerwaltung
+import app.liber.server.verwaltung.eigen.eigeneVerwaltungRouten
 import app.liber.server.verwaltung.verwaltungRouten
 import app.liber.server.bibliothek.SchattenVergleich
 import app.liber.server.web.CsrfAbgelehnt
@@ -184,6 +186,8 @@ fun Application.liber(
     schatten: SchattenVergleich? = null,
     /** Eigene Konten (`nativ`+`eigen`) für `/api/konto/…`; null = `/api/konto/…` antwortet 503. */
     eigeneKonten: EigeneKonten? = null,
+    /** Eigene Verwaltung (`nativ`+`eigen`); gesetzt ersetzt sie die ABS-Verwaltung bzw. deren 503-Stummel. */
+    eigeneVerwaltung: EigeneVerwaltung? = null,
 ) {
     val comics = ComicDienst(einst.cacheDir)
     val bib = backend.bibliothek
@@ -572,7 +576,9 @@ fun Application.liber(
                 }
             }
             kontoRouten(eigeneKonten)
-            if (abs != null && verwaltung != null && rechte != null) {
+            if (eigeneVerwaltung != null) {
+                eigeneVerwaltungRouten(eigeneVerwaltung, einst, anfragenDb, vorschlaege)
+            } else if (abs != null && verwaltung != null && rechte != null) {
                 verwaltungRouten(bib, backend.konten, verwaltung, rechte, einst, anfragenDb, vorschlaege, trefferRegister, coverVorschau, coverUploads, schatten)
             } else {
                 route("/verwaltung/{...}") {

@@ -9,8 +9,12 @@ import app.liber.server.backend.NichtGefunden
 import app.liber.server.backend.UngueltigeEingabe
 import app.liber.server.bibliothek.Aufrufer
 import app.liber.server.bibliothek.Ich
+import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
 import app.liber.shared.AnmeldeAntwort
 import app.liber.shared.Geraet
+import app.liber.shared.KontoAendern
+import app.liber.shared.KontoAnlegen
+import app.liber.shared.KontoInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -251,6 +255,87 @@ class EigeneKonten(
             if (gelungen) versuch.erfolg() else versuch.fehlschlag()
         }
     }
+
+    /** Alle Konten nach Name (nur Admins, sonst [KeinZugriff] mit [KEINE_BERECHTIGUNG]). */
+    suspend fun konten(a: Aufrufer): List<KontoInfo> {
+        nurAdmin(a)
+        return withContext(Dispatchers.IO) { db.alle() }.map { it.info() }
+    }
+
+    /**
+     * Legt ein Konto an (nur Admins). Name nach [nameFehler], Passwort nach [Passwoerter.passwortFehler], beides
+     * vor dem Hashen ([UngueltigeEingabe]); [NameVergeben] bei gleichem Namen in anderer Schreibung.
+     */
+    suspend fun kontoAnlegen(a: Aufrufer, k: KontoAnlegen): KontoInfo {
+        nurAdmin(a)
+        nameFehler(k.name)?.let { throw UngueltigeEingabe(it) }
+        Passwoerter.passwortFehler(k.passwort)?.let { throw UngueltigeEingabe(it) }
+        // Vergebener Name: ohne Rechnung ablehnen (die Datenbank prüft beim Anlegen trotzdem noch einmal).
+        if (withContext(Dispatchers.IO) { db.nachName(k.name) } != null) throw NameVergeben()
+        val hash = passwortRechnen { passwoerter.hashen(k.passwort) }
+        val typ = if (k.admin) KontoTyp.ADMIN else KontoTyp.NORMAL
+        val rechte = Rechte(admin = k.admin, aendern = k.aendern, loeschen = k.loeschen, hochladen = k.hochladen)
+        val konto = withContext(Dispatchers.IO) { db.anlegen(k.name, hash, typ, rechte) }
+        log.info("Konto angelegt ({})", typ.name.lowercase())
+        return konto.info()
+    }
+
+    /**
+     * Setzt Typ, Rechte und Aktiv-Schalter des Kontos [id] (nur Admins). [LetzterAdmin], wenn kein aktiver Admin
+     * bliebe; [NichtGefunden] ohne Konto. Gesperrt: alle Tokens des Kontos sind sofort widerrufen. Sonst vergisst
+     * der Cache das Konto, die neuen Rechte gelten mit der nächsten Anfrage.
+     */
+    suspend fun kontoAendern(a: Aufrufer, id: String, k: KontoAendern): KontoInfo {
+        nurAdmin(a)
+        val typ = if (k.admin) KontoTyp.ADMIN else KontoTyp.NORMAL
+        val rechte = Rechte(admin = k.admin, aendern = k.aendern, loeschen = k.loeschen, hochladen = k.hochladen)
+        val konto = withContext(Dispatchers.IO) { db.aendern(id, typ, rechte, k.aktiv) }
+        if (!k.aktiv) widerrufen(withContext(Dispatchers.IO) { db.tokensLoeschen(id) })
+        kontoVergessen(id)
+        return konto.info()
+    }
+
+    /**
+     * Ein Admin setzt dem Konto [id] ein neues Passwort (ohne das alte). Regeln wie [kontoAnlegen]; danach sind alle
+     * Tokens des Kontos widerrufen (auch der eigene, wenn [id] das eigene Konto ist). [NichtGefunden] ohne Konto.
+     */
+    suspend fun kontoPasswortSetzen(a: Aufrufer, id: String, neu: String) {
+        nurAdmin(a)
+        Passwoerter.passwortFehler(neu)?.let { throw UngueltigeEingabe(it) }
+        if (withContext(Dispatchers.IO) { db.nachId(id) } == null) throw NichtGefunden()
+        val hash = passwortRechnen { passwoerter.hashen(neu) }
+        // Zuerst der Hash: eine Anmeldung mit dem alten Passwort, die gerade rechnet, schliesst danach nicht mehr ab.
+        val weg = withContext(Dispatchers.IO) {
+            db.pwHashSetzen(id, hash)
+            db.tokensLoeschen(id)
+        }
+        widerrufen(weg)
+        kontoVergessen(id)
+    }
+
+    /** Löscht das Konto [id] samt seinen Zeilen (nur Admins); seine Tokens sind sofort widerrufen. [LetzterAdmin], [NichtGefunden]. */
+    suspend fun kontoLoeschen(a: Aufrufer, id: String) {
+        nurAdmin(a)
+        widerrufen(withContext(Dispatchers.IO) { db.loeschen(id) })
+        kontoVergessen(id)
+        log.info("Konto gelöscht")
+    }
+
+    private suspend fun nurAdmin(a: Aufrufer) {
+        if (!konto(a).rechte().admin) throw KeinZugriff(KEINE_BERECHTIGUNG)
+    }
+
+    private fun Konto.info() = KontoInfo(
+        id = id,
+        name = name,
+        admin = typ == KontoTyp.ADMIN,
+        aendern = darfAendern,
+        loeschen = darfLoeschen,
+        hochladen = darfHochladen,
+        aktiv = aktiv,
+        erstellt = erstellt,
+        zuletztGesehen = zuletztGesehen,
+    )
 
     /** Entfernt [hashes] sofort aus dem Cache und meldet sie den Hörern (die Tokens selbst löscht der Aufrufer). */
     fun widerrufen(hashes: Set<String>) {

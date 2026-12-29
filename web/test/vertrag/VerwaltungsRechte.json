@@ -4,5 +4,9 @@
     "loeschen": false,
     "hochladen": true,
     "coverImBuchordner": false,
-    "absWebUrl": null
+    "absWebUrl": null,
+    "faehigkeiten": [
+        "konto",
+        "konten"
+    ]
 }

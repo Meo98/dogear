@@ -1,0 +1,181 @@
+package app.liber.server.verwaltung.eigen
+
+import app.liber.server.Einstellungen
+import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.aufrufer
+import app.liber.server.backend.Bibliothek
+import app.liber.server.bibliothek.Aufrufer
+import app.liber.server.konten.EigeneKonten
+import app.liber.server.konten.LETZTER_ADMIN
+import app.liber.server.konten.LetzterAdmin
+import app.liber.server.konten.NAME_VERGEBEN
+import app.liber.server.konten.NameVergeben
+import app.liber.server.konten.Rechte
+import app.liber.server.konten.rechte
+import app.liber.server.nichtAngemeldet
+import app.liber.server.verwaltung.KEINE_BERECHTIGUNG
+import app.liber.server.verwaltung.NUR_LESEN
+import app.liber.server.verwaltung.VERWALTUNG_WEG
+import app.liber.server.verwaltung.dateinamenTitel
+import app.liber.server.verwaltung.doppelteGruppen
+import app.liber.server.verwaltung.fehlend
+import app.liber.server.verwaltung.jsonLesen
+import app.liber.server.verwaltung.zuEintrag
+import app.liber.server.vorschlag.VorschlagDienst
+import app.liber.shared.Faehigkeit
+import app.liber.shared.Fehler
+import app.liber.shared.KontoAendern
+import app.liber.shared.KontoAnlegen
+import app.liber.shared.PasswortSetzen
+import app.liber.shared.VerwaltungUebersicht
+import app.liber.shared.VerwaltungsRechte
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.createRouteScopedPlugin
+import io.ktor.server.response.respond
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.put
+import io.ktor.server.routing.route
+
+/** Höchstgrösse der Konto-Bodys (Name ≤ 64, Passwort ≤ 256 Zeichen und ein paar Schalter passen gut). */
+private const val MAX_KONTO_BODY = 4L * 1024
+
+/**
+ * Die Verwaltung unter eigenen Konten (`nativ`+`eigen`, Entscheid 12). Tasks 11–14 hängen weitere Felder mit
+ * Vorgabe an (Ignorierliste, Anbieter, Löschen mit Dateien).
+ */
+class EigeneVerwaltung(val konten: EigeneKonten, val bibliothek: Bibliothek)
+
+/**
+ * Was die eigene Verwaltung zusätzlich kann (Entscheid 18); gleich für jedes Konto, `konten` zeigt die Oberfläche
+ * nur Admins. Unter `abs` und `nativ`+`abs` bleibt [VerwaltungsRechte.faehigkeiten] leer.
+ */
+private val FAEHIGKEITEN = listOf(Faehigkeit.KONTO, Faehigkeit.KONTEN, Faehigkeit.IGNORIERLISTE, Faehigkeit.EIGENE_ANBIETER)
+
+class EigenerVerwaltungKontextKonfiguration {
+    /** Prüfmodus (`VERWALTUNG_NUR_LESEN=1`): nur GET und HEAD kommen durch. */
+    var nurLesen: Boolean = false
+}
+
+private val LESENDE_METHODEN = setOf(HttpMethod.Get, HttpMethod.Head)
+
+/**
+ * Prüfmodus der eigenen Verwaltung: jede nicht lesende Methode bekommt sofort 503 [NUR_LESEN], vor Anmeldung,
+ * Rechten und Datenbank. So kann keine ändernde Route den Prüfmodus vergessen. Ohne `RechteCache` und `AbsRechte`:
+ * Rechte kommen hier aus dem Konto des Aufrufers.
+ */
+internal val EigenerVerwaltungKontext =
+    createRouteScopedPlugin("EigenerVerwaltungKontext", ::EigenerVerwaltungKontextKonfiguration) {
+        val nurLesen = pluginConfig.nurLesen
+        onCall { call ->
+            if (nurLesen && call.request.local.method !in LESENDE_METHODEN) {
+                call.respond(HttpStatusCode.ServiceUnavailable, Fehler(NUR_LESEN))
+            }
+        }
+    }
+
+/**
+ * Hängt `/verwaltung/…` unter eigenen Konten an (innerhalb von `route("/api")`): Pfade, Codes und Texte wie unter
+ * ABS, dazu die Benutzerverwaltung `/konten`. Der Aufrufer kommt aus Bearer oder Web-Sitzung ([aufrufer]), nie aus
+ * `call.token()` (unter `eigen` trägt die Web-Sitzung nur einen Verweis). Fehler aus [EigeneKonten] (401, 403, 404,
+ * 422) setzt StatusPages; [LetzterAdmin] und [NameVergeben] werden hier zu 409.
+ *
+ * [anfragenDb] und [vorschlaege] brauchen erst die Routen zum Entfernen (Task 11).
+ */
+@Suppress("UNUSED_PARAMETER")
+fun Route.eigeneVerwaltungRouten(e: EigeneVerwaltung, einst: Einstellungen, anfragenDb: AnfrageDb?, vorschlaege: VorschlagDienst?) {
+    val konten = e.konten
+    route("/verwaltung") {
+        install(EigenerVerwaltungKontext) { nurLesen = einst.verwaltungNurLesen }
+        get("/rechte") {
+            val a = call.aufrufer(konten) ?: return@get call.nichtAngemeldet()
+            val r = konten.konto(a).rechte()
+            call.respond(VerwaltungsRechte(r.admin, r.aendern, r.loeschen, r.hochladen, false, null, faehigkeiten = FAEHIGKEITEN))
+        }
+        // Lesend, auch im Prüfmodus: fehlende, doppelte und Einträge mit Dateinamen als Titel.
+        get("/uebersicht") {
+            val a = call.mitRecht(konten) { it.admin || it.aendern || it.loeschen } ?: return@get
+            val buecher = e.bibliothek.buecher(a)
+            call.respond(
+                VerwaltungUebersicht(
+                    fehlend = fehlend(buecher).map { it.zuEintrag() },
+                    doppelt = doppelteGruppen(buecher).map { g -> g.map { it.zuEintrag() } },
+                    dateinamenTitel = dateinamenTitel(buecher).map { it.zuEintrag() },
+                ),
+            )
+        }
+        // Scan aller Wurzeln, nur für Admins; läuft im Hintergrund weiter.
+        post("/scan") {
+            val a = call.mitRecht(konten) { it.admin } ?: return@post
+            e.bibliothek.scanAnstossen(a)
+            call.respond(HttpStatusCode.Accepted)
+        }
+        // Benutzerverwaltung (Entscheid 18 `konten`): das Admin-Recht prüft EigeneKonten (403 KEINE_BERECHTIGUNG).
+        route("/konten") {
+            get {
+                val a = call.aufrufer(konten) ?: return@get call.nichtAngemeldet()
+                call.respond(konten.konten(a))
+            }
+            post {
+                val a = call.aufrufer(konten) ?: return@post call.nichtAngemeldet()
+                val k = call.jsonLesen(KontoAnlegen.serializer(), MAX_KONTO_BODY) ?: return@post
+                val info = call.konflikt { konten.kontoAnlegen(a, k) } ?: return@post
+                call.respond(HttpStatusCode.Created, info)
+            }
+            route("/{id}") {
+                put {
+                    val a = call.aufrufer(konten) ?: return@put call.nichtAngemeldet()
+                    val k = call.jsonLesen(KontoAendern.serializer(), MAX_KONTO_BODY) ?: return@put
+                    val info = call.konflikt { konten.kontoAendern(a, call.parameters["id"]!!, k) } ?: return@put
+                    call.respond(info)
+                }
+                delete {
+                    val a = call.aufrufer(konten) ?: return@delete call.nichtAngemeldet()
+                    call.konflikt { konten.kontoLoeschen(a, call.parameters["id"]!!) } ?: return@delete
+                    call.respond(HttpStatusCode.NoContent)
+                }
+                put("/passwort") {
+                    val a = call.aufrufer(konten) ?: return@put call.nichtAngemeldet()
+                    val p = call.jsonLesen(PasswortSetzen.serializer(), MAX_KONTO_BODY) ?: return@put
+                    konten.kontoPasswortSetzen(a, call.parameters["id"]!!, p.neu)
+                    call.respond(HttpStatusCode.NoContent)
+                }
+            }
+        }
+        // Noch nicht nachgebaute Verwaltungswege (Tasks 11–14): wie bisher 503 statt 404.
+        route("{...}") {
+            handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }
+        }
+    }
+}
+
+/**
+ * Aufrufer mit seinen Rechten, wenn [pruefen] sie erlaubt; sonst antwortet die Funktion selbst (401 ohne Anmeldung,
+ * 403 [KEINE_BERECHTIGUNG]) und gibt null.
+ */
+private suspend fun ApplicationCall.mitRecht(konten: EigeneKonten, pruefen: (Rechte) -> Boolean): Aufrufer? {
+    val a = aufrufer(konten) ?: run {
+        nichtAngemeldet()
+        return null
+    }
+    if (!pruefen(konten.konto(a).rechte())) {
+        respond(HttpStatusCode.Forbidden, Fehler(KEINE_BERECHTIGUNG))
+        return null
+    }
+    return a
+}
+
+/** Führt [block] aus; [LetzterAdmin] und [NameVergeben] beantwortet die Funktion mit 409 und gibt null. */
+private suspend fun <T : Any> ApplicationCall.konflikt(block: suspend () -> T): T? = try {
+    block()
+} catch (_: LetzterAdmin) {
+    respond(HttpStatusCode.Conflict, Fehler(LETZTER_ADMIN))
+    null
+} catch (_: NameVergeben) {
+    respond(HttpStatusCode.Conflict, Fehler(NAME_VERGEBEN))
+    null
+}
