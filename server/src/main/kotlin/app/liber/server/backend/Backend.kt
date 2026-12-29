@@ -37,6 +37,11 @@ class KeinZugriff(meldung: String) : Exception(meldung)
 /** Eingabe des Clients unbrauchbar, z. B. ein zu langer Locator (422, mit [meldung] für den Nutzer). */
 class UngueltigeEingabe(meldung: String) : Exception(meldung)
 
+internal const val ZU_VIELE_VERSUCHE = "Zu viele Versuche – bitte später noch einmal"
+
+/** Anmeldebremse greift (429 mit `Retry-After`); [bisMs] ist das Ende der Sperre in Serverzeit (ms). */
+class ZuVieleVersuche(val bisMs: Long) : Exception(ZU_VIELE_VERSUCHE)
+
 /** Buch, Datei oder Spur gibt es nicht (404). */
 class NichtGefunden(meldung: String = "Nicht gefunden") : Exception(meldung)
 
