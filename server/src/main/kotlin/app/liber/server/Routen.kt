@@ -8,6 +8,7 @@ import app.liber.server.backend.Backend
 import app.liber.server.backend.KeinZugriff
 import app.liber.server.backend.Herkunft
 import app.liber.server.backend.Konten
+import app.liber.server.backend.Konflikt
 import app.liber.server.backend.NichtAngemeldet
 import app.liber.server.backend.ZU_VIELE_VERSUCHE
 import app.liber.server.backend.ZuVieleVersuche
@@ -220,6 +221,9 @@ fun Application.liber(
         }
         exception<KeinZugriff> { call, e ->
             call.respond(HttpStatusCode.Forbidden, Fehler(e.message ?: KEINE_BERECHTIGUNG))
+        }
+        exception<Konflikt> { call, e ->
+            call.respond(HttpStatusCode.Conflict, Fehler(e.message.orEmpty()))
         }
         exception<UngueltigeEingabe> { call, e ->
             call.respond(HttpStatusCode.UnprocessableEntity, Fehler(e.message.orEmpty()))

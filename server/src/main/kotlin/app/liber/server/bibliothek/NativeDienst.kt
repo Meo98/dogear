@@ -2,6 +2,7 @@ package app.liber.server.bibliothek
 
 import app.liber.server.Einstellungen
 import app.liber.server.backend.AbsIdQuelle
+import app.liber.server.backend.KontenArt
 import app.liber.server.bibliothek.lesen.AudioLeser
 import app.liber.server.bibliothek.lesen.Extraktion
 import app.liber.server.bibliothek.scan.Scanner
@@ -60,6 +61,8 @@ class NativeDienst(
 
     val scanner: Scanner = Scanner(db, wurzeln, extraktion, cover, absIds = absIds, gesperrt = scanGesperrt, absWartenMs = einst.absWartenMs,
         nachlaufScope = scope,
+        // Ignorierliste nach Wurzel und Grösse, Pfad-Wiederverwendung: nur unter eigenen Konten (Entscheid 14).
+        eigeneRegeln = einst.konten == KontenArt.EIGEN,
     )
 
     val bibliothek: NativeBibliothek = NativeBibliothek(db, wurzeln, cover, scanner, istAdmin)

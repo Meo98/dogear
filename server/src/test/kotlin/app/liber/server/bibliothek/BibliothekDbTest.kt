@@ -208,13 +208,18 @@ class BibliothekDbTest {
     @Test
     fun ignorierListe() {
         // Ab Schema 12 gehört jeder Eintrag zu einer Wurzel; ein relativer Pfad gilt für jede vorhandene.
-        hoerbuecher()
-        db.ignorieren("Autor/Buch", 2049, 77, "entfernt", 10)
-        db.ignorieren("Datei.epub", null, null, "doppelt", 11)
+        val w = hoerbuecher()
+        val autorBuch = zeile(buch("b1", w, relPfad = "Autor/Buch"))
+        val datei = zeile(buch("b2", w, relPfad = "Datei.epub")).copy(dev = null, ino = null, fingerprint = null)
+        db.ignorieren(autorBuch, "entfernt", 10)
+        db.ignorieren(datei, "doppelt", 11)
         // Derselbe Pfad nochmals: ersetzt den Eintrag statt einen zweiten anzulegen.
-        db.ignorieren("Autor/Buch", 2050, 88, "entfernt", 12)
+        db.ignorieren(autorBuch.copy(dev = 2050, ino = 88), "entfernt", 12)
         assertEquals(
-            listOf(IgnoriertEintrag("Autor/Buch", 2050, 88), IgnoriertEintrag("Datei.epub", null, null)),
+            listOf(
+                Ignoriert(1, w.id, "Autor/Buch", 2050, 88, 12345, "12345:abcd", "Titel b1", "entfernt", 12),
+                Ignoriert(2, w.id, "Datei.epub", null, null, 12345, null, "Titel b2", "doppelt", 11),
+            ),
             db.ignoriert(),
         )
     }

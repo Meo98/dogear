@@ -46,7 +46,7 @@ fun ohneLinks(text: String): String = LINK.replace(text, "[Link entfernt]")
 
 /**
  * Wurzeln (id, relpfad) zu einem Pfad der alten Ignorierliste (bis Schema 11 ohne Wurzel), für die Migration auf
- * Schema 12 und den Übergang in `BibliothekDb.ignorieren` bis Task 11. Ein absoluter Pfad geht an die Wurzel mit
+ * Schema 12. Ein absoluter Pfad geht an die Wurzel mit
  * dem längsten passenden Präfix (`/w/bb/…` gehört nicht zu `/w/b`); ohne Treffer oder ohne Rest: leer. Ein
  * relativer Pfad gilt für jede Wurzel. [wurzeln] sind (id, absoluter Pfad), ein abschliessender `/` zählt nicht.
  */

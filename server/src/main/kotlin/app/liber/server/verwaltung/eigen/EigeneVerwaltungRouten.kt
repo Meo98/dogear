@@ -1,6 +1,13 @@
 package app.liber.server.verwaltung.eigen
 
+import app.liber.server.BuchIdPruefen
 import app.liber.server.Einstellungen
+import app.liber.server.anfrage.GELOESCHT_MELDUNG
+import app.liber.server.backend.NichtGefunden
+import app.liber.server.nachAbsLoeschung
+import app.liber.shared.EntfernGrund
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.aufrufer
 import app.liber.server.backend.Bibliothek
@@ -45,10 +52,15 @@ import io.ktor.server.routing.route
 private const val MAX_KONTO_BODY = 4L * 1024
 
 /**
- * Die Verwaltung unter eigenen Konten (`nativ`+`eigen`, Entscheid 12). Tasks 11–14 hängen weitere Felder mit
- * Vorgabe an (Ignorierliste, Anbieter, Löschen mit Dateien).
+ * Die Verwaltung unter eigenen Konten (`nativ`+`eigen`, Entscheid 12). Tasks 12–14 hängen weitere Felder mit
+ * Vorgabe an (Anbieter, Löschen mit Dateien). Ohne [verwaltung] antworten Eintrag entfernen und Ignorierliste 503.
  */
-class EigeneVerwaltung(val konten: EigeneKonten, val bibliothek: Bibliothek)
+class EigeneVerwaltung(
+    val konten: EigeneKonten,
+    val bibliothek: Bibliothek,
+    /** Eintrag entfernen und Ignorierliste (Task 11). */
+    val verwaltung: NativeVerwaltung? = null,
+)
 
 /**
  * Was die eigene Verwaltung zusätzlich kann (Entscheid 18); gleich für jedes Konto, `konten` zeigt die Oberfläche
@@ -84,9 +96,9 @@ internal val EigenerVerwaltungKontext =
  * `call.token()` (unter `eigen` trägt die Web-Sitzung nur einen Verweis). Fehler aus [EigeneKonten] (401, 403, 404,
  * 422) setzt StatusPages; [LetzterAdmin] und [NameVergeben] werden hier zu 409.
  *
- * [anfragenDb] und [vorschlaege] brauchen erst die Routen zum Entfernen (Task 11).
+ * Nach «Eintrag entfernen» werden wie unter ABS die Anfragen des Aufrufers zum Buch ([anfragenDb]) und seine
+ * Vorschläge ([vorschlaege]) nachgeführt; ein Fehler dort kippt die Antwort nicht.
  */
-@Suppress("UNUSED_PARAMETER")
 fun Route.eigeneVerwaltungRouten(e: EigeneVerwaltung, einst: Einstellungen, anfragenDb: AnfrageDb?, vorschlaege: VorschlagDienst?) {
     val konten = e.konten
     route("/verwaltung") {
@@ -146,7 +158,43 @@ fun Route.eigeneVerwaltungRouten(e: EigeneVerwaltung, einst: Einstellungen, anfr
                 }
             }
         }
-        // Noch nicht nachgebaute Verwaltungswege (Tasks 11–14): wie bisher 503 statt 404.
+        // Entfernt nur den Eintrag (Zeile, Fortschritt, Cover), nie Dateien; der Grund wird frisch geprüft (Entscheid 15).
+        route("/eintrag/{id}") {
+            install(BuchIdPruefen)
+            delete {
+                val a = call.mitRecht(konten) { it.loeschen } ?: return@delete
+                val v = e.verwaltung ?: return@delete call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG))
+                val id = call.parameters["id"]!!
+                val grund = when (call.request.queryParameters["grund"]) {
+                    "fehlt" -> EntfernGrund.FEHLT
+                    "doppelt" -> EntfernGrund.DOPPELT
+                    else -> return@delete call.respond(HttpStatusCode.BadRequest, Fehler("Ungültig: grund"))
+                }
+                v.eintragEntfernen(id, grund, e.bibliothek.buecher(a))
+                val benutzer = konten.konto(a).id
+                nachAbsLoeschung("Eintrag entfernen") {
+                    withContext(Dispatchers.IO) { anfragenDb?.buchGeloescht(benutzer, id, GELOESCHT_MELDUNG) }
+                    vorschlaege?.veraltet(benutzer)
+                }
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+        // Ignorierliste (Entscheid 18 `ignorierliste`): lesen und zurücknehmen mit Recht «löschen» (Admin hat es immer).
+        route("/ignoriert") {
+            get {
+                call.mitRecht(konten) { it.admin || it.loeschen } ?: return@get
+                val v = e.verwaltung ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG))
+                call.respond(v.ignoriertListe())
+            }
+            delete("/{id}") {
+                call.mitRecht(konten) { it.admin || it.loeschen } ?: return@delete
+                val v = e.verwaltung ?: return@delete call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG))
+                val id = call.parameters["id"]?.toLongOrNull() ?: throw NichtGefunden()
+                v.ignoriertZuruecknehmen(id)
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+        // Noch nicht nachgebaute Verwaltungswege (Tasks 12–14): wie bisher 503 statt 404.
         route("{...}") {
             handle { call.respond(HttpStatusCode.ServiceUnavailable, Fehler(VERWALTUNG_WEG)) }
         }

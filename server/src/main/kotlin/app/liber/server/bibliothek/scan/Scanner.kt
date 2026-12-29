@@ -128,6 +128,10 @@ private object Feld {
  * Ohne [absIds] (nur Tests; im Betrieb sperrt [gesperrt] dann jeden Scan) gibt es sofort eigene IDs.
  * Wiedererkannte Bücher behalten ihre ID. Ist [gesperrt] gesetzt (Grund, z. B. kein Admin-Token für die
  * ID-Übernahme), läuft kein Scan: jeder Lauf und [anstossen] werfen [NichtVerfuegbar] mit diesem Grund.
+ *
+ * Mit [eigeneRegeln] gilt die Ignorierliste nur für dasselbe Buch (Wurzel + relpfad mit Grösse oder Fingerprint,
+ * `(dev, ino)` mit Grösse); veraltete Einträge löscht der Lauf. Liegt am Pfad eines fehlenden Buchs ein anderes,
+ * bekommt es eine neue ID (eine WARN), und das fehlende bleibt samt Fortschritt stehen (Entscheid 14).
  */
 class Scanner(
     private val db: BibliothekDb,
@@ -144,6 +148,11 @@ class Scanner(
     private val nachlaufScope: CoroutineScope? = null,
     /** Abstände zwischen den Nach-Teilscans (zusammengezählt 2, 5, 15, 60 min). */
     private val nachlaufMs: List<Long> = NACHLAUF_MS,
+    /**
+     * Eigene Regeln (nur unter eigenen Konten, Entscheid 14): Ignorierliste nach Wurzel und Grösse, Pfad-Wiederverwendung
+     * durch ein anderes Buch gibt eine neue ID. Ohne gilt die Etappe-1-Regel (`nativ`+`abs` unverändert).
+     */
+    private val eigeneRegeln: Boolean = false,
 ) {
     init {
         require(parallel >= 1) { "parallel muss mindestens 1 sein" }
@@ -323,7 +332,12 @@ class Scanner(
             w == null || z.wurzelId in unsicher || (z.wurzelId in gelistetNach && z.wurzelId !in sicher) || existiert(w, z)
         }
         val gesehen = HashSet<String>()
-        val bestand = Bestand(zeilen, db.ignoriert(), gesehen, bestandExistiert)
+        // Unter eigenen Regeln darf eine fehlende Zeile, deren Pfad ein anderes Buch belegt, nur in sicher und
+        // vollständig gelisteten Wurzeln über ino oder Fingerprint woanders wiedererkannt werden (E15).
+        val frei: (BuchZeile) -> Boolean = { z ->
+            nachWurzel[z.wurzelId] != null && z.wurzelId !in unsicher && !(z.wurzelId in gelistetNach && z.wurzelId !in sicher)
+        }
+        val bestand = Bestand(zeilen, db.ignoriert(), eigeneRegeln, gesehen, frei, bestandExistiert)
 
         val fingerprints = ConcurrentHashMap<Kandidat, String>()
         val unlesbar = HashSet<Kandidat>()
@@ -343,6 +357,13 @@ class Scanner(
             log.error("Zuordnung gescheitert, Lauf gilt als unvollständig: {}", e.message)
             gelistet.forEach { it.vollstaendig = false }
             einzelnZuordnen(kandidaten, zeilen, bestand, gesehen, fp)
+        }
+        // Ohne Pfade im Log: nur die ID des fehlenden Buchs.
+        for (id in bestand.wiederverwendet) {
+            log.warn("Pfad des fehlenden Buchs {} trägt jetzt ein anderes Buch: neue ID, das fehlende bleibt samt Fortschritt", id)
+        }
+        for (id in bestand.veralteteIgnorierte) {
+            if (db.ignoriertEntfernen(id) != null) log.info("Eintrag {} der Ignorierliste gelöscht: an seinem Ort liegt ein anderes Buch", id)
         }
 
         val nachId = zeilen.associateBy { it.buch.id }

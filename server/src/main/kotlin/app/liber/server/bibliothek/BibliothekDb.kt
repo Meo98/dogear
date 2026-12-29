@@ -1,7 +1,6 @@
 package app.liber.server.bibliothek
 
 import app.liber.server.anfrage.AnfrageDb
-import app.liber.server.anfrage.ignoriertZiele
 import app.liber.shared.BuchFormat
 import app.liber.shared.LiberJson
 import kotlinx.serialization.builtins.ListSerializer
@@ -58,7 +57,22 @@ data class SpurZeile(val idx: Int, val datei: String, val start: Double, val dau
 
 data class KapitelZeile(val idx: Int, val start: Double, val ende: Double, val titel: String)
 
-data class IgnoriertEintrag(val pfad: String, val dev: Long?, val ino: Long?)
+/**
+ * Ein Eintrag der Ignorierliste (Schema 12, Entscheid 14): Wurzel und relpfad, dazu dev/ino, Grösse und Fingerprint
+ * des entfernten Buchs, damit ein anderes Buch am selben Pfad nicht mitgemeint ist. [titel] nur zur Anzeige.
+ */
+data class Ignoriert(
+    val id: Long,
+    val wurzelId: Long,
+    val relPfad: String,
+    val dev: Long?,
+    val ino: Long?,
+    val groesse: Long?,
+    val fingerprint: String?,
+    val titel: String?,
+    val grund: String,
+    val seit: Long,
+)
 
 /**
  * Ein Buch zum Schreiben mit [BibliothekDb.speichernStapel]; Felder wie bei [BibliothekDb.speichern].
@@ -309,40 +323,70 @@ class BibliothekDb(private val db: AnfrageDb) {
         }
     }
 
-    /**
-     * Ignorierliste nach Etappe-1-Regel: je relpfad ein Eintrag, ohne Wurzel (gilt in jeder Wurzel). Die Tabelle hat
-     * ab Schema 12 eine Wurzel-Spalte; die Wurzel-genauen Regeln kommen mit Task 11 (Etappe 2).
-     */
-    fun ignoriert(): List<IgnoriertEintrag> = synchronized(db) {
-        // Nackte Spalten mit MIN(): Werte der ältesten Zeile des relpfads (alle Zeilen eines relpfads schreibt [ignorieren] gleich).
-        liste("SELECT relpfad, dev, ino, MIN(id) FROM ignoriert GROUP BY relpfad ORDER BY MIN(id)") { rs ->
-            IgnoriertEintrag(rs.getString("relpfad"), rs.langOderNull("dev"), rs.langOderNull("ino"))
+    /** Alle Wurzeln, nach ID. */
+    fun wurzeln(): List<Wurzel> = synchronized(db) {
+        liste("SELECT id, pfad, art FROM wurzel ORDER BY id") { rs ->
+            Wurzel(rs.getLong(1), Path.of(rs.getString(2)), WurzelArt.valueOf(rs.getString(3).uppercase()))
         }
     }
 
-    /**
-     * Setzt [pfad] auf die Ignorierliste; ein schon vorhandener Eintrag zum Pfad wird ersetzt. Ein absoluter Pfad geht
-     * an die Wurzel mit dem längsten passenden Präfix (ohne passende Wurzel: kein Eintrag), ein relativer an jede
-     * Wurzel – wie die Abbildung alter Zeilen in Schema 12. Übergang bis Task 11.
-     */
-    fun ignorieren(pfad: String, dev: Long?, ino: Long?, grund: String, seit: Long) {
-        synchronized(db) {
-            val wurzeln = liste("SELECT id, pfad FROM wurzel ORDER BY id") { rs -> rs.getLong(1) to rs.getString(2) }
-            val ziele = ignoriertZiele(pfad, wurzeln)
-            transaktion {
-                verbindung.prepareStatement(
-                    "INSERT INTO ignoriert (wurzel, relpfad, dev, ino, grund, seit) VALUES (?, ?, ?, ?, ?, ?) " +
-                        "ON CONFLICT (wurzel, relpfad) DO UPDATE SET dev = excluded.dev, ino = excluded.ino, grund = excluded.grund, seit = excluded.seit",
-                ).use { ps ->
-                    for ((wurzel, rel) in ziele) {
-                        ps.setLong(1, wurzel); ps.setString(2, rel); ps.langOderNull(3, dev); ps.langOderNull(4, ino)
-                        ps.setString(5, grund); ps.setLong(6, seit)
-                        ps.executeUpdate()
-                    }
-                }
-            }
-        }
+    /** Die Ignorierliste, älteste zuerst. */
+    fun ignoriert(): List<Ignoriert> = synchronized(db) {
+        liste("SELECT * FROM ignoriert ORDER BY id") { it.ignoriert() }
     }
+
+    /**
+     * Setzt das Buch [z] auf die Ignorierliste (Wurzel, relpfad, dev/ino, Grösse, Fingerprint, Titel); ein schon
+     * vorhandener Eintrag am selben Ort wird ersetzt und behält seine ID. Gibt die ID des Eintrags.
+     */
+    fun ignorieren(z: BuchZeile, grund: String, seit: Long): Long = synchronized(db) {
+        verbindung.prepareStatement(
+            "INSERT INTO ignoriert (wurzel, relpfad, dev, ino, groesse, fingerprint, titel, grund, seit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+                "ON CONFLICT (wurzel, relpfad) DO UPDATE SET dev = excluded.dev, ino = excluded.ino, groesse = excluded.groesse, " +
+                "fingerprint = excluded.fingerprint, titel = excluded.titel, grund = excluded.grund, seit = excluded.seit",
+        ).use { ps ->
+            ps.setLong(1, z.wurzelId); ps.setString(2, z.buch.relPfad); ps.langOderNull(3, z.dev); ps.langOderNull(4, z.ino)
+            ps.langOderNull(5, z.buch.groesse); ps.setString(6, z.fingerprint); ps.setString(7, z.buch.titel)
+            ps.setString(8, grund); ps.setLong(9, seit)
+            ps.executeUpdate()
+        }
+        liste("SELECT id FROM ignoriert WHERE wurzel = ? AND relpfad = ?", z.wurzelId, z.buch.relPfad) { it.getLong(1) }.single()
+    }
+
+    /** Löscht den Eintrag [id] der Ignorierliste; gibt ihn zurück, null wenn es ihn nicht gab. */
+    fun ignoriertEntfernen(id: Long): Ignoriert? = synchronized(db) {
+        val e = liste("SELECT * FROM ignoriert WHERE id = ?", id) { it.ignoriert() }.firstOrNull() ?: return@synchronized null
+        verbindung.prepareStatement("DELETE FROM ignoriert WHERE id = ?").use { ps ->
+            ps.setLong(1, id)
+            ps.executeUpdate()
+        }
+        e
+    }
+
+    /**
+     * Löscht die Zeile [id] aus `buch`; Dateien, Spuren, Kapitel, Personen, Reihen und Fortschritt folgen per Kaskade,
+     * der Suchtext über den Trigger `buch_suche_loeschen`. Die Dateien auf der Platte bleiben.
+     */
+    fun buchLoeschen(id: String) = synchronized(db) {
+        verbindung.prepareStatement("DELETE FROM buch WHERE id = ?").use { ps ->
+            ps.setString(1, id)
+            ps.executeUpdate()
+        }
+        Unit
+    }
+
+    private fun ResultSet.ignoriert(): Ignoriert = Ignoriert(
+        id = getLong("id"),
+        wurzelId = getLong("wurzel"),
+        relPfad = getString("relpfad"),
+        dev = langOderNull("dev"),
+        ino = langOderNull("ino"),
+        groesse = langOderNull("groesse"),
+        fingerprint = getString("fingerprint"),
+        titel = getString("titel"),
+        grund = getString("grund"),
+        seit = getLong("seit"),
+    )
 
     /**
      * Buch-IDs zum FTS5-Ausdruck [ausdruck] (schon escaped, siehe `Suche.kt`), beste zuerst. Die ID kommt

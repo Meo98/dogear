@@ -1,7 +1,7 @@
 package app.liber.server.bibliothek.scan
 
 import app.liber.server.bibliothek.BuchZeile
-import app.liber.server.bibliothek.IgnoriertEintrag
+import app.liber.server.bibliothek.Ignoriert
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
@@ -69,24 +69,70 @@ private fun fingerprintSumme(fp: String?): Long? = fp?.substringBefore(':', "")?
  * IDs; es wird bei jedem [zuordnen] neu gelesen, darf also eine mitwachsende Menge sein.
  * [existiert] prüft den gespeicherten Pfad einer Zeile; es wird je Zeile höchstens einmal und erst bei
  * Bedarf aufgerufen.
+ *
+ * [eigeneRegeln] (nur unter eigenen Konten, Entscheid 14) schaltet die Ignorierliste nach Wurzel und Grösse und die
+ * Pfad-Wiederverwendung ein; ohne gilt die Etappe-1-Regel. [frei] sagt, ob eine Zeile unter eigenen Regeln über ino
+ * oder Fingerprint vergeben werden darf, obwohl ihr Pfad existiert (ihre Wurzel ist sicher und vollständig gelistet,
+ * E15): eine fehlende Zeile, deren Pfad ein anderes Buch belegt.
  */
 class Bestand(
     zeilen: List<BuchZeile>,
-    ignoriert: List<IgnoriertEintrag>,
+    ignoriert: List<Ignoriert>,
+    internal val eigeneRegeln: Boolean,
     internal val gesehen: Set<String>,
+    private val frei: (BuchZeile) -> Boolean = { true },
     existiert: (BuchZeile) -> Boolean,
 ) {
-    internal val nachPfad: Map<Pair<Long, String>, BuchZeile> = zeilen.associateBy { it.wurzelId to it.buch.relPfad }
-    internal val ignoriertPfade: Set<String> = ignoriert.mapTo(HashSet()) { it.pfad }
+    /** Je Ort eine Zeile; stehen dort mehrere (fehlende neben einer vorhandenen), gilt die vorhandene. */
+    internal val nachPfad: Map<Pair<Long, String>, BuchZeile> =
+        zeilen.sortedBy { if (it.fehltSeit == null) 1 else 0 }.associateBy { it.wurzelId to it.buch.relPfad }
+
+    /** Alle Zeilen je Ort, die vorhandene zuerst, dann die zuletzt gescannten fehlenden. */
+    internal val allePfad: Map<Pair<Long, String>, List<BuchZeile>> = zeilen
+        .sortedWith(compareBy<BuchZeile> { it.fehltSeit != null }.thenByDescending { it.gescannt })
+        .groupBy { it.wurzelId to it.buch.relPfad }
+
+    // Etappe-1-Regel: Pfad in irgendeiner Wurzel oder (dev, ino).
+    internal val ignoriertPfade: Set<String> = ignoriert.mapTo(HashSet()) { it.relPfad }
     internal val ignoriertInodes: Set<Pair<Long, Long>> =
         ignoriert.mapNotNullTo(HashSet()) { e -> if (e.dev != null && e.ino != null) e.dev to e.ino else null }
+
+    // Eigene Regeln: Wurzel + relpfad bzw. (dev, ino) mit Grösse.
+    internal val ignoriertNachOrt: Map<Pair<Long, String>, Ignoriert> = ignoriert.associateBy { it.wurzelId to it.relPfad }
+    internal val ignoriertNachInode: Map<Pair<Long, Long>, List<Ignoriert>> =
+        ignoriert.filter { it.dev != null && it.ino != null }.groupBy { it.dev!! to it.ino!! }
+
+    /** Einträge der Ignorierliste, an deren Ort jetzt ein anderes Buch liegt (Grösse und Fingerprint verschieden). */
+    internal val veralteteIgnorierte: MutableSet<Long> = HashSet()
+
+    /** Fehlende Zeilen, deren Pfad in diesem Lauf ein anderes Buch belegt hat (neue ID statt Übernahme). */
+    internal val wiederverwendet: MutableSet<String> = LinkedHashSet()
+
+    /** Abgewiesene Pfadtreffer, die über ino oder Fingerprint woanders wiedererkannt werden dürfen. */
+    internal val abgewiesen: MutableMap<String, BuchZeile> = LinkedHashMap()
+
+    /** Unter eigenen Regeln: fehlende Zeilen, deren Ort eine vorhandene Zeile belegt. */
+    private val verdraengt: Set<String> = if (!eigeneRegeln) emptySet() else allePfad.values
+        .filter { liste -> liste.any { it.fehltSeit == null } }
+        .flatMap { liste -> liste.filter { it.fehltSeit != null } }
+        .mapTo(HashSet()) { it.buch.id }
 
     /**
      * Bücher, deren gespeicherter Pfad nicht mehr existiert. Ein Buch mit `fehlt_seit`, dessen Pfad
      * wieder existiert, gehört nicht dazu: Es holt sich sein eigener Kandidat über den Pfad, und ein
      * anderer Kandidat (Kopie, Hardlink) darf es vorher nicht über ino oder Fingerprint wegnehmen.
+     * Unter eigenen Regeln gehört eine fehlende Zeile dazu, deren Ort ein anderes Buch belegt ([frei]).
      */
-    internal val fehlende: List<BuchZeile> by lazy { zeilen.filter { !existiert(it) } }
+    internal val fehlende: List<BuchZeile> by lazy {
+        zeilen.filter { !existiert(it) || (it.buch.id in verdraengt && frei(it)) }
+    }
+
+    /** [fehlende] und die in diesem Lauf am eigenen Pfad abgewiesenen Zeilen. */
+    internal fun offen(): List<BuchZeile> {
+        if (abgewiesen.isEmpty()) return fehlende
+        val schon = fehlende.mapTo(HashSet()) { it.buch.id }
+        return fehlende + abgewiesen.values.filter { it.buch.id !in schon && frei(it) }
+    }
 }
 
 /**
@@ -99,7 +145,8 @@ fun zuordnen(k: Kandidat, b: Bestand, fp: () -> String): Zuordnung = zuordnenAll
 /**
  * Ordnet alle [kandidaten] eines Laufs gespeicherten Büchern zu (Ruling 11/12); Ergebnis in derselben
  * Reihenfolge. Drei Durchgänge, damit ein stärkerer Treffer nie einem schwächeren weichen muss:
- * 1. Ignorierliste (Pfad oder `(dev, ino)`), dann exakter Pfad (Wurzel + relpfad).
+ * 1. Ignorierliste (Pfad oder `(dev, ino)`), dann exakter Pfad (Wurzel + relpfad); unter eigenen Regeln
+ *    [ignoriertEigen] und [pfadTrefferEigen].
  * 2. Unter den fehlenden, noch nicht vergebenen Büchern eindeutig `(dev, ino)`.
  * 3. Für den Rest eindeutig der Fingerprint, sonst [Zuordnung.Neu].
  *
@@ -119,18 +166,16 @@ fun zuordnen(k: Kandidat, b: Bestand, fp: () -> String): Zuordnung = zuordnenAll
 fun zuordnenAlle(kandidaten: List<Kandidat>, b: Bestand, fp: (Kandidat) -> String): List<Zuordnung> {
     val ergebnis = arrayOfNulls<Zuordnung>(kandidaten.size)
     val vergeben = HashSet(b.gesehen)
-    fun offen(k: Kandidat) = b.fehlende.filter { it.buch.id !in vergeben && it.istDatei == k.istDatei }
+    fun offen(k: Kandidat) = b.offen().filter { it.buch.id !in vergeben && it.istDatei == k.istDatei }
 
     // 1. Ignorierliste und Pfad.
     kandidaten.forEachIndexed { i, k ->
-        // Pfad relativ zur Wurzel oder absolut; die Pflege der Liste (Etappe 2) legt die Form fest.
-        if (k.relPfad in b.ignoriertPfade || k.pfad.toString() in b.ignoriertPfade ||
-            (k.dev != null && k.ino != null && (k.dev to k.ino) in b.ignoriertInodes)
-        ) {
+        if (if (b.eigeneRegeln) ignoriertEigen(k, b, fp) else ignoriertEtappe1(k, b)) {
             ergebnis[i] = Zuordnung.Ignoriert
             return@forEachIndexed
         }
-        val z = b.nachPfad[k.wurzel.id to k.relPfad] ?: return@forEachIndexed
+        val z = (if (b.eigeneRegeln) pfadTrefferEigen(k, b, vergeben, fp) else b.nachPfad[k.wurzel.id to k.relPfad])
+            ?: return@forEachIndexed
         check(vergeben.add(z.buch.id)) { "Buch ${z.buch.id} in diesem Lauf schon vergeben (Pfad ${k.relPfad})" }
         ergebnis[i] = Zuordnung.Bekannt(z.buch.id, Treffer.PFAD)
     }
@@ -163,4 +208,58 @@ fun zuordnenAlle(kandidaten: List<Kandidat>, b: Bestand, fp: (Kandidat) -> Strin
     }
 
     return ergebnis.map { it!! }
+}
+
+
+/** Etappe-1-Regel (auch `nativ`+`abs`): relpfad in irgendeiner Wurzel, absoluter Pfad oder `(dev, ino)`. */
+private fun ignoriertEtappe1(k: Kandidat, b: Bestand): Boolean =
+    k.relPfad in b.ignoriertPfade || k.pfad.toString() in b.ignoriertPfade ||
+        (k.dev != null && k.ino != null && (k.dev to k.ino) in b.ignoriertInodes)
+
+/** Ob [z] (gespeicherte Grösse bzw. Fingerprint) zum Kandidaten mit Grössensumme [summe] passt; [fp] nur bei Bedarf. */
+private fun gleicheGroesseOderInhalt(groesse: Long?, fingerprint: String?, summe: Long, fp: () -> String): Boolean =
+    groesse == summe || (fingerprint != null && fingerprintSumme(fingerprint) == summe && fp() == fingerprint)
+
+/**
+ * Eigene Regel (Entscheid 14): ignoriert ist ein Kandidat mit gleicher Wurzel und relpfad, wenn der Eintrag keine
+ * Grösse kennt oder Grösse bzw. Fingerprint gleich sind, und ebenso bei gleichem `(dev, ino)` mit gleicher Grösse.
+ * Liegt am ignorierten Ort ein anderes Buch (Grösse und Fingerprint verschieden), gilt der Eintrag als veraltet
+ * ([Bestand.veralteteIgnorierte]); der Scanner löscht ihn.
+ */
+private fun ignoriertEigen(k: Kandidat, b: Bestand, fp: (Kandidat) -> String): Boolean {
+    val summe = k.dateien.sumOf { it.groesse }
+    b.ignoriertNachOrt[k.wurzel.id to k.relPfad]?.let { e ->
+        if (e.groesse == null || gleicheGroesseOderInhalt(e.groesse, e.fingerprint, summe) { fp(k) }) return true
+        b.veralteteIgnorierte += e.id
+    }
+    if (k.dev == null || k.ino == null || summe == 0L) return false
+    return b.ignoriertNachInode[k.dev to k.ino].orEmpty().any { it.groesse == summe }
+}
+
+/**
+ * Eigene Regel (Entscheid 14) für den Pfadtreffer: Eine vorhandene Zeile am Ort trifft immer (eine ohne Unterbruch
+ * ersetzte Datei behält ihre ID). Von den fehlenden trifft die erste, deren Grösse oder Fingerprint passt (ohne
+ * gespeicherte Grösse jede), bei mehreren die mit gleichem Fingerprint. Passt keine, liegt am Ort ein anderes Buch:
+ * kein Treffer, die fehlenden Zeilen bleiben samt Fortschritt stehen ([Bestand.wiederverwendet]) und dürfen woanders
+ * wiedererkannt werden ([Bestand.abgewiesen]).
+ */
+private fun pfadTrefferEigen(k: Kandidat, b: Bestand, vergeben: Set<String>, fp: (Kandidat) -> String): BuchZeile? {
+    val amOrt = b.allePfad[k.wurzel.id to k.relPfad] ?: return null
+    amOrt.firstOrNull { it.fehltSeit == null }?.let { return it }
+    val summe = k.dateien.sumOf { it.groesse }
+    val offen = amOrt.filter { it.buch.id !in vergeben }
+    // Alle schon vergeben (zweimal derselbe Pfad): wie bisher als Fehler des Aufrufers melden (check in zuordnenAlle).
+    if (offen.isEmpty()) return amOrt.first()
+    val passend = offen.filter { z ->
+        val groesse = z.buch.groesse ?: fingerprintSumme(z.fingerprint)
+        groesse == null || gleicheGroesseOderInhalt(groesse, z.fingerprint, summe) { fp(k) }
+    }
+    if (passend.isNotEmpty()) {
+        return if (passend.size == 1) passend.single() else passend.firstOrNull { it.fingerprint == fp(k) } ?: passend.first()
+    }
+    for (z in offen) {
+        b.wiederverwendet += z.buch.id
+        b.abgewiesen[z.buch.id] = z
+    }
+    return null
 }

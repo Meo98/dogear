@@ -3,7 +3,7 @@ package app.liber.server.bibliothek.scan
 import app.liber.server.bibliothek.Buch
 import app.liber.shared.BuchFormat
 import app.liber.server.bibliothek.BuchZeile
-import app.liber.server.bibliothek.IgnoriertEintrag
+import app.liber.server.bibliothek.Ignoriert
 import app.liber.server.bibliothek.Wurzel
 import app.liber.server.bibliothek.WurzelArt
 import java.nio.file.Files
@@ -58,9 +58,12 @@ class IdentitaetTest {
     private fun bestand(
         zeilen: List<BuchZeile>,
         vorhanden: Set<String> = emptySet(),
-        ignoriert: List<IgnoriertEintrag> = emptyList(),
+        ignoriert: List<Ignoriert> = emptyList(),
         gesehen: Set<String> = emptySet(),
-    ) = Bestand(zeilen, ignoriert, gesehen) { it.buch.relPfad in vorhanden }
+    ) = Bestand(zeilen, ignoriert, false, gesehen) { it.buch.relPfad in vorhanden }
+
+    /** Eintrag der Ignorierliste (Etappe-1-Regel: nur Pfad und dev/ino zählen). */
+    private fun ignoriertEintrag(pfad: String, dev: Long?, ino: Long?) = Ignoriert(0, 1, pfad, dev, ino, null, null, null, "entfernt", 0)
 
     private val keinFp: () -> String = { error("Fingerprint darf hier nicht berechnet werden") }
 
@@ -164,7 +167,7 @@ class IdentitaetTest {
     fun schonGesehenWirdNichtDoppeltVergeben() {
         val zeilen = listOf(zeile("a", "Alt.epub", ino = 42, fingerprint = "100:aa"))
         val gesehen = mutableSetOf<String>()
-        val b = Bestand(zeilen, emptyList(), gesehen) { false }
+        val b = Bestand(zeilen, emptyList(), false, gesehen) { false }
         assertEquals(Zuordnung.Bekannt("a", Treffer.INODE), zuordnen(kandidat("Neu.epub", ino = 42), b, keinFp))
         gesehen += "a"
         // Zweiter Kandidat mit gleicher ino bzw. gleichem Fingerprint bekommt die ID nicht nochmals.
@@ -178,14 +181,14 @@ class IdentitaetTest {
     @Test
     fun ignoriertUeberPfadUndInode() {
         val zeilen = listOf(zeile("a", "Buch.epub", ino = 42), zeile("b", "Alt.epub", ino = 43, fingerprint = "100:aa"))
-        val ignoriert = listOf(IgnoriertEintrag("Buch.epub", null, null), IgnoriertEintrag("Sonstwo", 2049, 43))
+        val ignoriert = listOf(ignoriertEintrag("Buch.epub", null, null), ignoriertEintrag("Sonstwo", 2049, 43))
         val b = bestand(zeilen, vorhanden = setOf("Buch.epub"), ignoriert = ignoriert)
         // Pfad steht auf der Liste: Ignoriert, obwohl ein Pfadtreffer möglich wäre.
         assertEquals(Zuordnung.Ignoriert, zuordnen(kandidat("Buch.epub", ino = 42), b, keinFp))
         // (dev, ino) steht auf der Liste, Pfad egal.
         assertEquals(Zuordnung.Ignoriert, zuordnen(kandidat("Umbenannt.epub", ino = 43), b, keinFp))
         // Absoluter Pfad wird ebenfalls erkannt.
-        val c = bestand(emptyList(), ignoriert = listOf(IgnoriertEintrag(ordner.resolve("X.epub").toString(), null, null)))
+        val c = bestand(emptyList(), ignoriert = listOf(ignoriertEintrag(ordner.resolve("X.epub").toString(), null, null)))
         assertEquals(Zuordnung.Ignoriert, zuordnen(kandidat("X.epub", ino = 1), c, keinFp))
         // Anderes Gerät mit gleicher ino ist nicht ignoriert.
         assertEquals(Zuordnung.Neu, zuordnen(kandidat("Y.epub", dev = 9, ino = 43), b) { "100:zz" })
@@ -228,7 +231,7 @@ class IdentitaetTest {
     @Test
     fun pfadVorInodeUeberAlleKandidaten() {
         // Kandidat 1 hat die ino von "b", Kandidat 2 liegt auf dem Pfad von "b": der Pfad gewinnt.
-        val b = Bestand(listOf(zeile("b", "B.epub", ino = 42, fingerprint = "100:aa")), emptyList(), emptySet()) { false }
+        val b = Bestand(listOf(zeile("b", "B.epub", ino = 42, fingerprint = "100:aa")), emptyList(), false, emptySet()) { false }
         val ergebnis = zuordnenAlle(listOf(kandidat("A.epub", ino = 42), kandidat("B.epub", ino = 99)), b) { "100:aa" }
         assertEquals(listOf(Zuordnung.Neu, Zuordnung.Bekannt("b", Treffer.PFAD)), ergebnis)
     }

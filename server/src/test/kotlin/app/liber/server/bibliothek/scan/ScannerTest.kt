@@ -2,6 +2,7 @@ package app.liber.server.bibliothek.scan
 
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.bibliothek.BibliothekDb
+import app.liber.server.bibliothek.Buch
 import app.liber.server.bibliothek.BuchZeile
 import app.liber.server.bibliothek.CoverAblage
 import app.liber.server.bibliothek.SpurZeile
@@ -69,6 +70,18 @@ class ScannerTest {
     /** Speichert [z] (mit unveränderten Dateien) wie eine Änderung von Hand. */
     private fun vonHandSpeichern(z: BuchZeile, spuren: List<SpurZeile>? = null) =
         db.speichern(z, db.dateien(z.buch.id), spuren, null, ftsText(z.buch))
+
+    /** Eine Buchzeile nur für die Ignorierliste (ohne Grösse, dev/ino): Etappe-1-Regel nach Pfad. */
+    private fun ignorierZeile(rel: String) = BuchZeile(
+        buch = Buch(
+            id = "x", titel = rel, untertitel = null, autoren = emptyList(), sprecher = emptyList(), reihen = emptyList(),
+            format = BuchFormat.EPUB, hinzugefuegt = 0, geaendert = 0, dauer = null, groesse = null, beschreibung = null,
+            isbn = null, genres = emptyList(), gruppe = buecher.id.toString(), relPfad = rel, fehlt = false, ungueltig = false,
+        ),
+        wurzelId = buecher.id, istDatei = true, dev = null, ino = null, fingerprint = null, beschreibungHtml = null,
+        asin = null, sprache = null, verlag = null, jahr = null, tags = emptyList(), cover = null, coverHash = null,
+        gescannt = 0, fehltSeit = null, vonHand = emptySet(),
+    )
 
     private fun sha256(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
 
@@ -260,7 +273,7 @@ class ScannerTest {
     fun ignoriertWirdNichtAngelegt() = runBlocking {
         epub("Gewollt.epub")
         epub("Ungewollt.epub")
-        db.ignorieren("Ungewollt.epub", null, null, "entfernt", 1)
+        db.ignorieren(ignorierZeile("Ungewollt.epub"), "entfernt", 1)
 
         val b = scanner().vollscan()
 
