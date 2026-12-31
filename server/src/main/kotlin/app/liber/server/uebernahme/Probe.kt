@@ -14,7 +14,8 @@ internal const val KEINE_LIBER_DB = "Keine liber.db unter %s – nichts zu vergl
 
 /**
  * Probelauf (Entscheid 4): derselbe Ablauf [anwenden] wie im echten Lauf, aber auf einer Wegwerfkopie von
- * `liber.db` (`VACUUM INTO <uebernahme>/.probe-<zeit>.db` über eine nur lesende Verbindung) mit einer eigenen
+ * `liber.db` (`VACUUM INTO <uebernahme>/.probe-<zeit>.db`, siehe [wegwerfkopie]: eine gewöhnliche Verbindung, die
+ * nur diese Anweisung ausführt; eine nur lesende liesse bei gestopptem Server `-wal`/`-shm` liegen) mit einer eigenen
  * Cover-Ablage und einem eigenen Vorschau-Cache (`.probe-<zeit>-state/`, `.probe-<zeit>-cache/`, F6), danach
  * [vergleichen]. Alles Wegwerf wird im `finally` gelöscht. In `liber.db`, die echte Cover-Ablage, den Cache und die
  * ABS-Kopie schreibt er nichts; er läuft auch neben dem Server (keine Dienstsperre). Gibt den Bericht zurück.

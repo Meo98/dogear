@@ -118,6 +118,9 @@ private class Abbildung(
     /** ABS-Bücher mit blockierendem Befund; spätere Schritte übergehen sie (F10). */
     private val buchBlockiert = HashSet<String>()
 
+    /** ABS-Bücher, die in ABS fehlen und kein Liber-Gegenstück haben (Hinweis, kein Block); ihr Fortschritt wird gemeldet. */
+    private val buchFehlt = HashMap<String, AbsKopieBuch>()
+
     private fun melden(art: Art, wo: String, feld: String, abs: String?, liber: String?) {
         aus += Abweichung(art, wo, feld, abs, liber)
     }
@@ -228,6 +231,7 @@ private class Abbildung(
             // In ABS als fehlend markiert und in Liber nicht da: nichts zu übernehmen, nur ein Hinweis.
             if (b.fehlt) {
                 melden(Art.HINWEIS, orte.absWo(b), "buch", "fehlt in ABS", "nicht in Liber")
+                buchFehlt[b.id] = b
             } else {
                 melden(Art.BLOCKIERT, orte.absWo(b), "buch", kurz(b.titel ?: "(ohne Titel)"), "kein Gegenstück")
             }
@@ -395,8 +399,17 @@ private class Abbildung(
         val nameVon = daten.benutzer.associate { it.id to anzeigeName(it.name) }
         for (f in daten.fortschritte) {
             // Blockierte Benutzer und Bücher stehen schon im Bericht (F10).
-            if (f.benutzer !in benutzerOk || f.buch in buchBlockiert) continue
+            if (f.benutzer !in benutzerOk) continue
             val wer = nameVon[f.benutzer] ?: f.benutzer
+            val fehlt = buchFehlt[f.buch]
+            if (fehlt != null) {
+                // Der Stand geht nicht über (kein Buch in Liber), soll aber sichtbar bleiben, bevor ABS wegfällt:
+                // Titel, ID und Position, nie ein Pfad.
+                val stand = Lesestand(f.buch, f.anteil, f.locator, f.fertig, f.fertigAm, f.sekunden, f.aktualisiert)
+                melden(Art.HINWEIS, wer, "fortschritt", "«${kurz(fehlt.titel ?: "(ohne Titel)")}» (${f.buch}) fehlt in ABS: ${standText(stand)}", "nicht in Liber")
+                continue
+            }
+            if (f.buch in buchBlockiert) continue
             val z = if (f.buch in buchOk) bib.zeile(f.buch) else null
             if (z == null) {
                 melden(Art.HINWEIS, wer, "fortschritt", "Buch ${f.buch} fehlt in der Kopie", null)

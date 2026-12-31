@@ -455,6 +455,35 @@ class ProbeTest {
         assertEquals(0, b.umgeschluesselt)
     }
 
+    /**
+     * Controller-Ruling (Task-3-Review): Ein Buch, das ABS als fehlend führt und das Liber nicht hat, ist ein Hinweis,
+     * kein Block. Sein Fortschritt geht nicht über, steht aber je Benutzer im Bericht (Titel, ID, Position; kein Pfad).
+     */
+    @Test
+    fun fehlendesAbsBuchOhneGegenstueckIstHinweis() {
+        admin()
+        fx.benutzer()
+        fx.buch(id = "li-9", relPfad = "Verschwunden", ino = "9090", fehlt = true, titel = "Verschwundenes Buch")
+        fx.fortschritt(id = "mp-1", benutzer = "u-root", mediaItemId = "b-li-9", sekunden = 75.0, extraData = """{"libraryItemId":"li-9","progress":0.4}""")
+        fx.fortschritt(id = "mp-2", benutzer = "u-leser1", mediaItemId = "b-li-9", sekunden = 12.0, extraData = """{"libraryItemId":"li-9","progress":0.1}""")
+
+        val b = probe(ort, einst, uhr)
+
+        assertFalse(b.blockiert, b.alsText())
+        assertTrue(b.abweichungen.none { it.art == Art.BLOCKIERT }, b.alsText())
+        assertEquals(1, b.abweichungen.mit(Art.HINWEIS, "buch").size, b.alsText())
+        val staende = b.abweichungen.mit(Art.HINWEIS, "fortschritt")
+        assertEquals(setOf("admin1", "leser1"), staende.map { it.wo }.toSet(), b.alsText())
+        val root = staende.single { it.wo == "admin1" }
+        assertTrue(root.abs!!.contains("Verschwundenes Buch") && root.abs!!.contains("li-9"), root.toString())
+        assertTrue(root.abs!!.contains("Anteil 0.400") && root.abs!!.contains("75.0 s"), root.toString())
+        for (a in staende) {
+            assertFalse(a.abs!!.contains(AbsFixture.ORDNER_PFAD), a.toString())
+            assertFalse(a.abs!!.contains("Verschwunden/"), a.toString())
+        }
+        assertEquals(Ausgang.OK, befehl("--probe").first)
+    }
+
     // --- Benutzer (Entscheid 5) ---
 
     @Test
