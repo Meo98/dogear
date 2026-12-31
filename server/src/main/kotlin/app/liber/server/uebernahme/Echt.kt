@@ -28,9 +28,13 @@ data class Lauf(val zeit: Long, val kopieSha256: String, val umgeschluesselt: Ma
 internal const val ABGEBROCHEN_TEXT =
     "Übernahme abgebrochen nach Schritt «%s» (%s): liber.db und Cover sind wieder auf dem Stand vor dem Lauf"
 
-/** Meldung, wenn auch die Rückkehr scheitert; nennt nur den festen eigenen Ort (F17). */
+/**
+ * Meldung, wenn auch die Rückkehr scheitert: Schritt, Fehlerart des Laufs und der Rückkehr (ohne deren Meldungen,
+ * Review Focus 5) und der feste eigene Ort des Vorher-Stands (F17).
+ */
 internal const val RUECKKEHR_GESCHEITERT =
-    "Übernahme abgebrochen, Rückkehr gescheitert: Vorher-Stand liegt unter %s – liber.db und %s von Hand zurückkopieren"
+    "Übernahme abgebrochen nach Schritt «%s» (%s), Rückkehr gescheitert (%s): Vorher-Stand liegt unter %s – " +
+        "liber.db und %s von Hand zurückkopieren"
 
 /** Meldung, wenn es den Vorher-Stand dieser Sekunde schon gibt (zwei Läufe in derselben Sekunde). */
 internal const val VORHER_DA = "Vorher-Stand %s gibt es schon – in einer Sekunde nochmals starten"
@@ -86,17 +90,23 @@ fun echt(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long, nachSchritt:
                 .associate { it.liber!! to it.abs!! }
             vorher.laufSchreiben(Lauf(zeit, sha256(kopie), umgeschluesselt))
             return bericht
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Jeder Fehler, auch ein Error (OOM, StackOverflow, NotImplementedError), führt zurück.
             try {
                 vorher.zurueck(liberDb)
-            } catch (z: Exception) {
+            } catch (z: Throwable) {
                 e.addSuppressed(z)
-                throw UebernahmeFehler(RUECKKEHR_GESCHEITERT.format(vorher.db, vorher.cover.fileName))
+                throw UebernahmeFehler(
+                    RUECKKEHR_GESCHEITERT.format(letzter, e.javaClass.simpleName, z.javaClass.simpleName, vorher.db, vorher.cover.fileName),
+                    cause = e,
+                )
             }
             // Erst nach gelungener Rückkehr: Der Vorher-Stand eines gescheiterten Laufs bleibt nicht liegen (F20).
             vorher.loeschen()
+            // Ein Error geht nach der Rückkehr unverändert weiter; der Prozess soll ihn sehen.
+            if (e !is Exception) throw e
             // Nur Schritt und Fehlerart, nie die Meldung selbst: Sie könnte Pfade oder Werte enthalten (Review Focus 5).
-            throw UebernahmeFehler(ABGEBROCHEN_TEXT.format(letzter, e.javaClass.simpleName))
+            throw UebernahmeFehler(ABGEBROCHEN_TEXT.format(letzter, e.javaClass.simpleName), cause = e)
         }
     }
 }

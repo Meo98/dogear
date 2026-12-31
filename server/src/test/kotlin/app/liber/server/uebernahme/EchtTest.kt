@@ -372,6 +372,50 @@ class EchtTest {
     @Test
     fun fehlerNachLetztemSchrittStelltWiederHer() = fehlerNach(Schritt.FORTSCHRITT)
 
+    /** Fix-Runde 1: Auch ein Error (hier NotImplementedError) führt zurück und geht danach unverändert weiter. */
+    @Test
+    fun errorImHakenStelltWiederHer() {
+        bestand()
+        val inhaltVor = inhalt(liberDb)
+        val coverVor = baum(stateDir.resolve("cover"))
+
+        assertFailsWith<NotImplementedError> {
+            echt(ort, einst, uhr) { s -> if (s == Schritt.COVER) throw NotImplementedError("Test-Error nach $s") }
+        }
+
+        assertEquals(inhaltVor, inhalt(liberDb))
+        assertEquals(coverVor, baum(stateDir.resolve("cover")))
+        mitDb { db -> assertNull(KontenDb(db).nachId("u-leser1")) }
+        assertEquals(emptyList(), vorherDateien())
+        assertEquals(emptyList(), laufDateien())
+    }
+
+    /** Fix-Runde 1: Scheitert auch die Rückkehr, nennt die Meldung Schritt und beide Fehlerarten, keine Werte. */
+    @Test
+    fun rueckkehrGescheitertNenntSchrittUndUrsachen() {
+        bestand()
+        val e = assertFailsWith<UebernahmeFehler> {
+            echt(ort, einst, uhr) { s ->
+                if (s == Schritt.METADATEN) {
+                    // Den Vorher-Stand wegnehmen: Die Rückkehr kann ihn nicht mehr kopieren.
+                    Files.delete(ort.ordner.resolve("vorher-20270115T080000Z.db"))
+                    throw IllegalStateException("Testfehler GEHEIM-MARKER")
+                }
+            }
+        }
+        val text = assertNotNull(e.message)
+        assertEquals(Ausgang.ABWEICHUNG, e.ausgang)
+        assertTrue(text.contains("«${Schritt.METADATEN}»"), text)
+        assertTrue(text.contains("IllegalStateException"), text)
+        assertTrue(text.contains("NoSuchFileException"), text)
+        assertFalse(text.contains("GEHEIM-MARKER"), text)
+        assertTrue(text.contains("vorher-20270115T080000Z.db"), text)
+        // Die Ursache hängt am Fehler, die gescheiterte Rückkehr daran als unterdrückt.
+        val ursache = assertNotNull(e.cause)
+        assertTrue(ursache is IllegalStateException, ursache.toString())
+        assertTrue(ursache.suppressed.any { it is java.nio.file.NoSuchFileException }, ursache.suppressed.toList().toString())
+    }
+
     // --- Ktor: Spurfolge und Anmeldung nach der Übernahme (Review Focus 1, 2) ---
 
     private val json = headersOf(HttpHeaders.ContentType, "application/json")

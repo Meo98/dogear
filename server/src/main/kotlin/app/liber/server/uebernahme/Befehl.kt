@@ -43,7 +43,7 @@ internal const val KOPIE_WARNUNG =
  * Erwarteter Abbruch des Werkzeugs: [uebernahmeBefehl] schreibt die Meldung auf stderr und endet mit [ausgang].
  * Die Meldung nennt nie Hashes, Tokens oder fremde Pfade (höchstens den festen eigenen Ort, F17).
  */
-class UebernahmeFehler(meldung: String, val ausgang: Int = Ausgang.ABWEICHUNG) : Exception(meldung)
+class UebernahmeFehler(meldung: String, val ausgang: Int = Ausgang.ABWEICHUNG, cause: Throwable? = null) : Exception(meldung, cause)
 
 /**
  * Unterbefehl `liber-server uebernahme …` (Entscheid 1): Übernahme von Konten, Metadaten und Fortschritt aus einer
