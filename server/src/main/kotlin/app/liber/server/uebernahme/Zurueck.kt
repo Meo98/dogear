@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.sql.Connection
 import java.sql.Types
 import java.time.Instant
@@ -33,6 +34,10 @@ internal const val ZURUECK_KEINE_LIBER_DB = "Keine liber.db unter %s – nichts 
 internal const val ZURUECK_DA = "Sicherung %s gibt es schon – in einer Sekunde nochmals starten"
 
 internal const val ZURUECK_GESCHEITERT = "Zurücknehmen gescheitert (%s): liber.db ist unverändert"
+
+/** Meldung, wenn nach dem `COMMIT` etwas scheitert (Umbenennen, `DETACH`, Schliessen): Der Stand ist geschrieben. */
+internal const val ZURUECK_ABSCHLUSS_GESCHEITERT =
+    "Zurücknehmen geschrieben, aber der Abschluss scheiterte (%s): liber.db ist zurückgenommen, Sicherung %s bleibt"
 
 /**
  * Ein Lesestand, der seit dem Lauf in Liber entstanden ist oder sich geändert hat: [benutzer] ist der Name, [wo]
@@ -112,14 +117,32 @@ private fun offeneLaeufe(ort: UebernahmeOrt): List<Pair<String, Lauf>> {
  * [Ausgang.SERVER_LAEUFT]); ohne Lauf [KEIN_LAUF]. ABS und die ABS-Kopie fasst es nicht an.
  *
  * 1. Sicherung `vor-zurueck-<stempel>.db` (`VACUUM INTO`); sie markiert zugleich, dass die Läufe davor zurückgenommen
- *    sind. Scheitert das Zurücknehmen, geht sie wieder weg (die Transaktion hat nichts geändert).
+ *    sind, und heisst darum erst nach dem `COMMIT` so (siehe [zurueckMit]). Scheitert das Zurücknehmen davor, geht
+ *    die Zwischenkopie weg (die Transaktion hat nichts geändert); scheitert danach etwas, bleibt sie.
  * 2. In einer Transaktion mit dem Vorher-Stand per `ATTACH`: Konten aus dem Rückfallfenster (weder im Vorher-Stand
  *    noch aus einem Lauf) samt ihren Zeilen ohne Fremdschlüssel löschen wie `KontenDb.loeschen` (F22);
  *    `DELETE FROM benutzer` kaskadiert `token`, `web_sitzung` (über `token_hash`) und `fortschritt`; dann
  *    `benutzer`, `token`, die Web-Sitzungen mit Token und `fortschritt` aus dem Vorher-Stand neu einfügen, Buch-IDs
  *    über `lauf.umgeschluesselt` abgebildet (F21). Bücher, Metadaten, Spuren und Cover bleiben wie nach dem Lauf.
  */
-fun zurueck(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long): ZurueckBericht {
+fun zurueck(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long): ZurueckBericht = zurueckMit(ort, einst, uhr)
+
+/**
+ * [zurueck] mit Testhaken: [kopieren] legt die Sicherung an (sonst [wegwerfkopie]), [nachCommit] läuft nach dem
+ * Festschreiben und dem Umbenennen der Sicherung, noch vor `DETACH` und dem Schliessen.
+ *
+ * Die Sicherung entsteht unter einem Zwischennamen (`.vor-zurueck-<stempel>.db.tmp`, zählt nie als Marke) und
+ * bekommt ihren Namen `vor-zurueck-<stempel>.db` erst nach dem `COMMIT`. So markiert nur ein geschriebenes
+ * Zurücknehmen die Läufe als erledigt; eine halbe oder gescheiterte Sicherung nie. Bricht der Prozess zwischen
+ * `COMMIT` und Umbenennen ab, gelten die Läufe weiter als offen; ein zweites `--zurueck` schreibt denselben Stand nochmals.
+ */
+internal fun zurueckMit(
+    ort: UebernahmeOrt,
+    einst: Einstellungen,
+    uhr: () -> Long,
+    kopieren: (Path, Path) -> Unit = ::wegwerfkopie,
+    nachCommit: () -> Unit = {},
+): ZurueckBericht {
     val sperre = Dienstsperre.nehmen(einst.stateDir) ?: throw UebernahmeFehler(SERVER_LAEUFT_TEXT, Ausgang.SERVER_LAEUFT)
     sperre.use {
         val liberDb = einst.stateDir.resolve("liber.db")
@@ -132,23 +155,53 @@ fun zurueck(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long): ZurueckB
 
         val stempel = STEMPEL.format(Instant.ofEpochMilli(uhr()))
         val sicherung = ort.ordner.resolve("vor-zurueck-$stempel.db")
+        val zwischen = ort.ordner.resolve(".vor-zurueck-$stempel.db.tmp")
         if (Files.exists(sicherung, LinkOption.NOFOLLOW_LINKS)) throw UebernahmeFehler(ZURUECK_DA.format(sicherung.fileName))
-        wegwerfkopie(liberDb, sicherung)
+        var geschrieben = false
         try {
-            return AnfrageDb(liberDb).use { db -> zuruecknehmen(db, vorherDb, laeufe.map { it.second }) }
+            zwischenWeg(zwischen)
+            kopieren(liberDb, zwischen)
+            return AnfrageDb(liberDb).use { db ->
+                zuruecknehmen(db, vorherDb, laeufe.map { it.second }) {
+                    // Ab hier ist liber.db zurückgenommen: Die Sicherung bleibt, was auch folgt.
+                    geschrieben = true
+                    Files.move(zwischen, sicherung, StandardCopyOption.ATOMIC_MOVE)
+                    nachCommit()
+                }
+            }
         } catch (e: Throwable) {
-            Files.deleteIfExists(sicherung)
-            if (e !is Exception || e is UebernahmeFehler) throw e
-            // Nur die Fehlerart, nie die Meldung (Review Focus 5).
-            throw UebernahmeFehler(ZURUECK_GESCHEITERT.format(e.javaClass.simpleName), cause = e)
+            if (!geschrieben) {
+                // Nichts geschrieben (Rollback): keine Marke, keine Reste; die Läufe bleiben offen.
+                zwischenWeg(zwischen)
+                if (e !is Exception || e is UebernahmeFehler) throw e
+                // Nur die Fehlerart, nie die Meldung (Review Focus 5).
+                throw UebernahmeFehler(ZURUECK_GESCHEITERT.format(e.javaClass.simpleName), cause = e)
+            }
+            // Geschrieben, aber der Abschluss scheiterte: Sicherung und Marke behalten, ehrlich melden.
+            if (!Files.exists(sicherung, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    Files.move(zwischen, sicherung, StandardCopyOption.ATOMIC_MOVE)
+                } catch (z: Exception) {
+                    e.addSuppressed(z)
+                }
+            }
+            if (e !is Exception) throw e
+            val name = if (Files.exists(sicherung, LinkOption.NOFOLLOW_LINKS)) sicherung.fileName else zwischen.fileName
+            throw UebernahmeFehler(ZURUECK_ABSCHLUSS_GESCHEITERT.format(e.javaClass.simpleName, name), cause = e)
         }
     }
+}
+
+/** Entfernt die Zwischenkopie samt `-wal`/`-shm`/`-journal`, falls da. */
+private fun zwischenWeg(zwischen: Path) {
+    for (endung in listOf("", "-wal", "-shm", "-journal")) Files.deleteIfExists(zwischen.resolveSibling(zwischen.fileName.toString() + endung))
 }
 
 /** Tabellen mit Benutzerzeilen ohne Fremdschlüssel auf `benutzer`, wie in `KontenDb.loeschen` (F22). */
 private val OHNE_FREMDSCHLUESSEL = listOf("fortschritt_lokal", "anfrage", "gesperrt", "lieblingsgenre", "vorschlag_cache")
 
-private fun zuruecknehmen(db: AnfrageDb, vorherDb: Path, laeufe: List<Lauf>): ZurueckBericht {
+/** Schreibt das Zurücknehmen in einer Transaktion; [nachCommit] läuft direkt nach dem `COMMIT`. */
+private fun zuruecknehmen(db: AnfrageDb, vorherDb: Path, laeufe: List<Lauf>, nachCommit: () -> Unit): ZurueckBericht {
     val c = db.verbindung
     val bib = BibliothekDb(db)
     val orte = Orte(bib.wurzeln())
@@ -185,9 +238,12 @@ private fun zuruecknehmen(db: AnfrageDb, vorherDb: Path, laeufe: List<Lauf>): Zu
                 }
                 val ohneBuch = fortschrittEinfuegen(c, ::abbilden, ::buchWo)
                 c.commit()
+                c.autoCommit = true
+                nachCommit()
                 return bericht.first.copy(fortschrittOhneBuch = ohneBuch)
             } catch (e: Throwable) {
-                c.rollback()
+                // Nach dem COMMIT (autoCommit wieder an) gibt es nichts zurückzurollen.
+                if (!c.autoCommit) c.rollback()
                 throw e
             } finally {
                 c.autoCommit = true

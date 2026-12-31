@@ -289,6 +289,52 @@ class ZurueckTest {
         assertTrue(anfragen.single().contains("benutzer=u-leser1"), anfragen.toString())
     }
 
+    /** Fix-Runde 1: Eine halbe oder gescheiterte Sicherung zählt nie als Marke; der Lauf bleibt zurücknehmbar. */
+    @Test
+    fun gescheiterteSicherungIstKeineMarke() {
+        bestand()
+        echtOk()
+        jetzt += 60_000
+        val vor = liberDateien()
+
+        val e = assertFailsWith<UebernahmeFehler> {
+            zurueckMit(ort, einst, uhr, kopieren = { _, ziel ->
+                Files.writeString(ziel, "halbe Kopie")
+                throw java.io.IOException("Platte voll")
+            })
+        }
+
+        assertEquals(ZURUECK_GESCHEITERT.format("IOException"), e.message)
+        assertEquals(vor, liberDateien())
+        assertEquals(emptyList(), dateien("vor-zurueck-") + dateien(".vor-zurueck-"))
+        // Der nächste Versuch findet den Lauf noch.
+        jetzt += 1_000
+        assertEquals(start, zurueck(ort, einst, uhr).lauf)
+        assertEquals(1, dateien("vor-zurueck-").size)
+    }
+
+    /** Fix-Runde 1: Scheitert nach dem COMMIT etwas, bleibt die Sicherung als Marke, die Meldung sagt «geschrieben». */
+    @Test
+    fun fehlerNachCommitBehaeltSicherung() {
+        bestand()
+        echtOk()
+        val vorher = ort.ordner.resolve("vorher-$stempel.db")
+        jetzt += 60_000
+
+        val e = assertFailsWith<UebernahmeFehler> {
+            zurueckMit(ort, einst, uhr, nachCommit = { throw IllegalStateException("DETACH gescheitert") })
+        }
+
+        assertEquals(ZURUECK_ABSCHLUSS_GESCHEITERT.format("IllegalStateException", "vor-zurueck-20270115T080100Z.db"), e.message)
+        assertTrue(Files.isRegularFile(ort.ordner.resolve("vor-zurueck-20270115T080100Z.db")))
+        assertEquals(emptyList(), dateien(".vor-zurueck-"))
+        assertEquals(zeilen(vorher, "benutzer"), zeilen(liberDb, "benutzer"), "liber.db ist zurückgenommen")
+        // Die Läufe gelten als zurückgenommen.
+        jetzt += 1_000
+        assertEquals(Ausgang.ABWEICHUNG, befehl("--zurueck").first)
+        assertTrue(fehler.toString(Charsets.UTF_8).contains(KEIN_LAUF), fehler.toString(Charsets.UTF_8))
+    }
+
     @Test
     fun zurueckOhneLaufMeldet() {
         bestand()
