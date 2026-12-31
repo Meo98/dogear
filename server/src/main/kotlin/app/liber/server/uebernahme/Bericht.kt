@@ -1,5 +1,8 @@
 package app.liber.server.uebernahme
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -27,6 +30,7 @@ enum class Art {
 data class Abweichung(val art: Art, val wo: String, val feld: String, val abs: String?, val liber: String?)
 
 /** Bericht eines Probelaufs ([echt] false) bzw. eines echten Laufs. [erstellt] in ms UTC. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class UebernahmeBericht(
     val erstellt: Long,
@@ -40,7 +44,10 @@ data class UebernahmeBericht(
     val weiterGleich: Boolean,
     val abweichungen: List<Abweichung>,
 ) {
-    val blockiert get() = abweichungen.any { it.art == Art.BLOCKIERT }
+    /** Steht ausdrücklich im JSON (Fix-Welle J1): mit Backing-Feld und [EncodeDefault], auch wenn es false ist. */
+    @SerialName("blockiert")
+    @EncodeDefault
+    val blockiert: Boolean = abweichungen.any { it.art == Art.BLOCKIERT }
 }
 
 private val BERICHT_JSON = Json { prettyPrint = true }

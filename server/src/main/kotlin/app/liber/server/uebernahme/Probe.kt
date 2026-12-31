@@ -19,12 +19,14 @@ internal const val KEINE_LIBER_DB = "Keine liber.db unter %s – nichts zu vergl
  * Cover-Ablage und einem eigenen Vorschau-Cache (`.probe-<zeit>-state/`, `.probe-<zeit>-cache/`, F6), danach
  * [vergleichen]. Alles Wegwerf wird im `finally` gelöscht. In `liber.db`, die echte Cover-Ablage, den Cache und die
  * ABS-Kopie schreibt er nichts; er läuft auch neben dem Server (keine Dienstsperre). Gibt den Bericht zurück.
+ * [gelesen] sind die schon gelesenen Daten der Kopie ([echt] liest sie nur einmal, Fix-Welle M1); ohne sie liest
+ * er die Kopie selbst.
  */
-fun probe(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long): UebernahmeBericht {
+fun probe(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long, gelesen: AbsKopieDaten? = null): UebernahmeBericht {
     val kopie = ort.pruefen()
     val liberDb = einst.stateDir.resolve("liber.db")
     if (!Files.isRegularFile(liberDb)) throw UebernahmeFehler(KEINE_LIBER_DB.format(einst.stateDir))
-    val daten = AbsKopie(kopie).use { it.lesen() }
+    val daten = gelesen ?: AbsKopie(kopie).use { it.lesen() }
     val zeit = uhr()
     val wegDb = ort.ordner.resolve(".probe-$zeit.db")
     val wegState = ort.ordner.resolve(".probe-$zeit-state")

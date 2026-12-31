@@ -18,7 +18,8 @@ import kotlin.math.roundToInt
 
 /** Letzte Zeile des Berichts von `--zurueck`: die Schritte für den Rückfall (Entscheid 14). */
 const val RUECKFALL_SCHRITTE =
-    "Rückfall: `eigen = false` in liber.nix, ABS starten, `fr`, in App und Web neu anmelden; diese Stände von Hand in ABS nachtragen"
+    "Rückfall: `eigen = false` in liber.nix, ABS starten, `fr`, in App und Web neu anmelden; diese Stände von Hand in ABS nachtragen. " +
+        "Stände zu Büchern, die ABS nicht kennt, landen im Hybrid in fortschritt_lokal: über App oder Web nachtragen, nicht in ABS"
 
 /** Satz in `--hilfe` (F25, Betreiber 31.12.): `--zurueck` schreibt nie nach ABS. */
 internal const val ZURUECK_NUR_LISTE =
@@ -100,8 +101,14 @@ private val VOR_ZURUECK_DB = Regex("""vor-zurueck-(${STEMPEL_TEIL.pattern})\.db"
 /**
  * Die Läufe, die `--zurueck` zurücknimmt (F20): alle mit `vorher-<stempel>.db` und `lauf-<stempel>.json`, deren
  * Stempel jünger ist als die letzte Sicherung `vor-zurueck-*.db`, ältester zuerst. Der erste liefert den Vorher-Stand.
+ * Unfertige Läufe ([Lauf.fertig] false, harter Abbruch) zählen mit (Fix-Welle I1); [echt] verweigert, solange einer
+ * offen ist.
+ *
+ * Die Stempel haben Sekunden: Ein Lauf in derselben Sekunde wie eine Sicherung `vor-zurueck-*` gilt als
+ * zurückgenommen (nicht «jünger»). Beide nehmen die Dienstsperre, darum liegt das in der Praxis höchstens bei einem
+ * Lauf direkt nach einem `--zurueck` in derselben Sekunde vor; dann eine Sekunde warten und den Lauf wiederholen.
  */
-private fun offeneLaeufe(ort: UebernahmeOrt): List<Pair<String, Lauf>> {
+internal fun offeneLaeufe(ort: UebernahmeOrt): List<Pair<String, Lauf>> {
     if (!Files.isDirectory(ort.ordner, LinkOption.NOFOLLOW_LINKS)) return emptyList()
     val namen = ort.ordner.listDirectoryEntries().map { it.name }.toSet()
     val letztesZurueck = namen.mapNotNull { VOR_ZURUECK_DB.matchEntire(it)?.groupValues?.get(1) }.maxOrNull()
@@ -319,11 +326,17 @@ private fun fortschrittEinfuegen(
                     "SELECT ${spalten.joinToString(", ") { "f.$it" }}, COALESCE(b.name, f.benutzer), f.anteil, f.sekunden, f.fertig " +
                         "FROM vorher.fortschritt f LEFT JOIN vorher.benutzer b ON b.id = f.benutzer",
                 ).use { rs ->
+                    fun gibt(id: String): Boolean {
+                        gibtEs.setString(1, id)
+                        return gibtEs.executeQuery().use { it.next() }
+                    }
                     while (rs.next()) {
-                        val buch = abbilden(rs.getString(buchIdx + 1))
-                        gibtEs.setString(1, buch)
-                        val da = gibtEs.executeQuery().use { it.next() }
-                        if (!da) {
+                        val alt = rs.getString(buchIdx + 1)
+                        val abgebildet = abbilden(alt)
+                        // Ein hart abgebrochener Lauf (I1) hat womöglich nicht alle geplanten Umschlüsselungen
+                        // geschrieben: Gibt es die neue ID nicht, die alte aber noch, bleibt der Stand an der alten.
+                        val buch = if (abgebildet != alt && !gibt(abgebildet) && gibt(alt)) alt else abgebildet
+                        if (!gibt(buch)) {
                             val n = spalten.size
                             ohneBuch += FortschrittSeither(
                                 rs.getString(n + 1), buch, buchWo(buch).second, rs.getDouble(n + 2),
@@ -363,9 +376,21 @@ private fun java.sql.Statement.ausfuehren(sql: String, wert: String) {
 }
 
 /**
- * `--aufraeumen` (Entscheid 15): löscht die ABS-Kopie (`absdatabase.sqlite` mit `-wal`/`-shm`/`-journal`) und die
- * Cover-Kopie (`cover/`) im Übernahme-Ordner, ohne Links zu folgen. `vorher-*`, `vor-zurueck-*` und `lauf-*` bleiben
- * ([AUFRAEUMEN_BLEIBT]). Gibt die gelöschten Pfade zurück; ein zweiter Lauf gibt eine leere Liste.
+ * Reste abgebrochener Läufe im Übernahme-Ordner (Fix-Welle M6): Wegwerfkopien des Probelaufs (`.probe-<zeit>.db*`,
+ * `.probe-<zeit>-state/`, `.probe-<zeit>-cache/`), halbe Protokolle (`.lauf-<stempel>.json.tmp`) und halbe
+ * Sicherungen (`.vor-zurueck-<stempel>.db.tmp*`). Sie enthalten Hashes und Tokens wie `liber.db`.
+ */
+private val REST = Regex(
+    """\.probe-\d+(\.db(-wal|-shm|-journal)?|-state|-cache)|""" +
+        """\.lauf-${STEMPEL_TEIL.pattern}\.json\.tmp|\.vor-zurueck-${STEMPEL_TEIL.pattern}\.db\.tmp(-wal|-shm|-journal)?""",
+)
+
+/**
+ * `--aufraeumen` (Entscheid 15): löscht die ABS-Kopie (`absdatabase.sqlite` mit `-wal`/`-shm`/`-journal`), die
+ * Cover-Kopie (`cover/`) und die Reste abgebrochener Läufe ([REST], nach Namen sortiert) im Übernahme-Ordner, ohne
+ * Links zu folgen. `vorher-*`, `vor-zurueck-*` und `lauf-*` bleiben ([AUFRAEUMEN_BLEIBT]). Ein Probelauf, der
+ * gerade daneben läuft (er nimmt keine Dienstsperre), verliert dabei seine Wegwerfkopie und bricht ab; geschrieben
+ * hat er nichts. Gibt die gelöschten Pfade zurück; ein zweiter Lauf gibt eine leere Liste.
  */
 fun aufraeumen(ort: UebernahmeOrt): List<Path> {
     if (!Files.exists(ort.ordner, LinkOption.NOFOLLOW_LINKS)) return emptyList()
@@ -373,7 +398,8 @@ fun aufraeumen(ort: UebernahmeOrt): List<Path> {
     if (Files.isSymbolicLink(ort.ordner)) throw UebernahmeFehler(KOPIE_UNSICHER.format("${ort.ordner} ist ein Symlink"))
     // Path ist selbst Iterable<Path>: «Liste + Pfad» hängte seine Namensteile an, darum listOf.
     val ziele = listOf("", "-wal", "-shm", "-journal").map { ort.kopie.resolveSibling(ort.kopie.fileName.toString() + it) } +
-        listOf(ort.coverKopie)
+        listOf(ort.coverKopie) +
+        ort.ordner.listDirectoryEntries().filter { REST.matches(it.name) }.sortedBy { it.name }
     return ziele.filter { p ->
         if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) return@filter false
         if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {

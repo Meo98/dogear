@@ -6,6 +6,8 @@ import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.bibliothek.BibliothekDb
 import app.liber.server.bibliothek.CoverAblage
 import app.liber.server.konten.KontenDb
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.nio.file.Files
@@ -23,13 +25,21 @@ import java.time.format.DateTimeFormatter
  * Fortschritt braucht (F21), und die IDs der ABS-Konten, die nach dem Lauf in Liber stehen: `--zurueck` löscht
  * sie ohne ihre Zeilen aus dem Hybrid (gleiche ABS-ID), Konten aus dem Rückfallfenster dagegen ganz (F22).
  * Enthält keine Hashes, Tokens oder Pfade.
+ *
+ * [fertig] ist false, solange der Lauf schreibt (Fix-Welle I1): Das Protokoll entsteht vor dem ersten Schritt mit
+ * den geplanten Werten aus dem Probelauf (alle Konten der Kopie, alle geplanten Umschlüsselungen) und wird am Ende
+ * mit den tatsächlichen überschrieben. Bricht der Prozess hart ab, bleibt das unfertige Protokoll liegen: `--zurueck`
+ * nimmt den Lauf zurück, `--echt` verweigert bis dahin ([LAUF_UNFERTIG]). Fehlt das Feld (ältere Protokolle), gilt
+ * der Lauf als fertig.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class Lauf(
     val zeit: Long,
     val kopieSha256: String,
     val umgeschluesselt: Map<String, String>,
     val konten: List<String> = emptyList(),
+    @EncodeDefault val fertig: Boolean = true,
 )
 
 /** Meldung, wenn der echte Lauf mittendrin scheitert und die Rückkehr gelungen ist (ohne Pfade, ohne Werte). */
@@ -44,6 +54,18 @@ internal const val RUECKKEHR_GESCHEITERT =
     "Übernahme abgebrochen nach Schritt «%s» (%s), Rückkehr gescheitert (%s): Vorher-Stand liegt unter %s – " +
         "liber.db und %s von Hand zurückkopieren"
 
+/** Meldung, wenn ein früherer echter Lauf hart abbrach (unfertiges `lauf-*.json`, Fix-Welle I1); %s ist dessen Name. */
+internal const val LAUF_UNFERTIG =
+    "Übernahme verweigert: Der frühere echte Lauf %s brach ab, ohne fertig zu werden – zuerst «--zurueck», dann nochmals «--echt»"
+
+/**
+ * Meldung, wenn erst der echte Lauf eine blockierende Abweichung findet, die der Probelauf nicht hatte (Fix-Welle M1):
+ * Der Lauf kehrt zurück wie bei einem Fehler.
+ */
+internal const val BLOCKIERT_IM_LAUF =
+    "Übernahme abgebrochen: blockierende Abweichungen erst im echten Lauf (siehe «--probe»): " +
+        "liber.db und Cover sind wieder auf dem Stand vor dem Lauf"
+
 /** Meldung, wenn es den Vorher-Stand dieser Sekunde schon gibt (zwei Läufe in derselben Sekunde). */
 internal const val VORHER_DA = "Vorher-Stand %s gibt es schon – in einer Sekunde nochmals starten"
 
@@ -55,34 +77,46 @@ internal val LAUF_JSON = Json { prettyPrint = true }
 /**
  * Echter Lauf (`--echt`, Entscheid 13). Nimmt die [Dienstsperre] (sonst [Ausgang.SERVER_LAEUFT]) und hält sie bis
  * zum Ende, dann:
- * 1. [probe]: Ist der Bericht blockiert, endet der Lauf ohne Vorher-Stand und ohne Schreiben; zurück kommt der
- *    Bericht des Probelaufs (`echt = false`), der Befehl meldet [BLOCKIERT_TEXT].
+ * 0. Liegt ein unfertiges Protokoll eines offenen Laufs (harter Abbruch, Fix-Welle I1), verweigert er mit
+ *    [LAUF_UNFERTIG], bevor etwas gelesen oder geschrieben ist.
+ * 1. Die Kopie einmal lesen (Fix-Welle M1: Probelauf und Lauf arbeiten mit denselben Daten, das sha256 im
+ *    Protokoll gehört zu ihnen), dann [probe]: Ist der Bericht blockiert, endet der Lauf ohne Vorher-Stand und ohne
+ *    Schreiben; zurück kommt der Bericht des Probelaufs (`echt = false`), der Befehl meldet [BLOCKIERT_TEXT].
  * 2. Vorher-Stand im Übernahme-Ordner: `vorher-<stempel>.db` (`VACUUM INTO`) und `vorher-<stempel>-cover/` (Kopie
  *    der Cover-Originale, F7). Die Dateien sind gleich schutzwürdig wie `liber.db` (Tokens aus dem Hybrid, F28):
- *    Sie liegen im 0700-Ordner, nie in Syncthing; `--zurueck` braucht sie, Task 12 löscht sie.
+ *    Sie liegen im 0700-Ordner, nie in Syncthing; `--zurueck` braucht sie, Task 12 löscht sie. Danach das
+ *    Protokoll `lauf-<stempel>.json` als unfertig ([Lauf.fertig]).
  * 3. [anwenden] auf `liber.db` und die echte Cover-Ablage; nur hier läuft [nachSchritt] (Testhaken, F19).
- * 4. [vergleichen], Bericht, zuletzt `lauf-<stempel>.json` ([Lauf]).
+ * 4. [vergleichen], Bericht; ist er jetzt blockiert, ist das ein Fehler ([BLOCKIERT_IM_LAUF]). Zuletzt das
+ *    Protokoll als fertig überschreiben.
  *
  * Wirft ein Schritt nach dem Anlegen des Vorher-Stands, kehrt der Lauf zurück: Verbindung zu, `liber.db` und
- * `cover/` aus Kopien des Vorher-Stands ersetzen, danach den eigenen Vorher-Stand löschen (F20: ein gescheiterter
- * Lauf ist für `--zurueck` kein Lauf). Wiederholbar: Ein zweiter Lauf mit derselben Kopie ändert nichts (F14).
+ * `cover/` aus Kopien des Vorher-Stands ersetzen, danach den eigenen Vorher-Stand samt Protokoll löschen (F20: ein
+ * gescheiterter Lauf ist für `--zurueck` kein Lauf). Wiederholbar: Ein zweiter Lauf mit derselben Kopie ändert
+ * nichts (F14).
  */
 fun echt(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long, nachSchritt: (String) -> Unit = {}): UebernahmeBericht {
     val sperre = Dienstsperre.nehmen(einst.stateDir) ?: throw UebernahmeFehler(SERVER_LAEUFT_TEXT, Ausgang.SERVER_LAEUFT)
     sperre.use {
-        // Der Probelauf bekommt den Haken nicht: Sonst würfe er schon dort, und der Rückkehr-Test bestünde leer (F19).
-        val vorab = probe(ort, einst, uhr)
-        if (vorab.blockiert) return vorab
+        // Ein hart abgebrochener Lauf: Ein neuer Vorher-Stand hielte nur den halben Zustand fest (Fix-Welle I1).
+        offeneLaeufe(ort).firstOrNull { !it.second.fertig }?.let { throw UebernahmeFehler(LAUF_UNFERTIG.format("lauf-${it.first}.json")) }
 
         val kopie = ort.pruefen()
-        val liberDb = einst.stateDir.resolve("liber.db")
+        val kopieSha = sha256(kopie)
         val daten = AbsKopie(kopie).use { it.lesen() }
+        // Der Probelauf bekommt den Haken nicht: Sonst würfe er schon dort, und der Rückkehr-Test bestünde leer (F19).
+        val vorab = probe(ort, einst, uhr, daten)
+        if (vorab.blockiert) return vorab
+
+        val liberDb = einst.stateDir.resolve("liber.db")
         val zeit = uhr()
         val vorher = VorherStand(ort, einst.stateDir, STEMPEL.format(Instant.ofEpochMilli(zeit)))
         vorher.anlegen(liberDb)
 
         var letzter = "vor dem ersten Schritt"
         try {
+            // Vor dem ersten Schreiben: Bricht der Prozess hart ab, findet --zurueck den Lauf (Fix-Welle I1).
+            vorher.laufSchreiben(Lauf(zeit, kopieSha, umgeschluesselt(vorab), daten.benutzer.map { it.id }, fertig = false))
             val (bericht, konten) = AnfrageDb(liberDb).use { db ->
                 val wurzeln = BibliothekDb(db).wurzeln()
                 val cover = CoverAblage(einst.stateDir, einst.cacheDir)
@@ -94,11 +128,9 @@ fun echt(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long, nachSchritt:
                 berichtBauen(daten, db, echt = true, erstellt = zeit, abweichungen = abweichungen) to
                     daten.benutzer.map { it.id }.filter { kdb.nachId(it) != null }
             }
+            if (bericht.blockiert) throw BlockiertImLauf()
             letzter = "protokoll"
-            val umgeschluesselt = bericht.abweichungen
-                .filter { it.art == Art.UEBERNOMMEN && it.feld == "id" && it.liber != null && it.abs != null }
-                .associate { it.liber!! to it.abs!! }
-            vorher.laufSchreiben(Lauf(zeit, sha256(kopie), umgeschluesselt, konten))
+            vorher.laufSchreiben(Lauf(zeit, kopieSha, umgeschluesselt(bericht), konten))
             return bericht
         } catch (e: Throwable) {
             // Jeder Fehler, auch ein Error (OOM, StackOverflow, NotImplementedError), führt zurück.
@@ -115,15 +147,25 @@ fun echt(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long, nachSchritt:
             vorher.loeschen()
             // Ein Error geht nach der Rückkehr unverändert weiter; der Prozess soll ihn sehen.
             if (e !is Exception) throw e
+            if (e is BlockiertImLauf) throw UebernahmeFehler(BLOCKIERT_IM_LAUF)
             // Nur Schritt und Fehlerart, nie die Meldung selbst: Sie könnte Pfade oder Werte enthalten (Review Focus 5).
             throw UebernahmeFehler(ABGEBROCHEN_TEXT.format(letzter, e.javaClass.simpleName), cause = e)
         }
     }
 }
 
+/** Der echte Lauf fand eine blockierende Abweichung, die der Probelauf nicht hatte (Fix-Welle M1). */
+private class BlockiertImLauf : Exception()
+
+/** Die Umschlüsselungen eines Berichts (alte Liber-ID → ABS-ID), wie [Lauf.umgeschluesselt] sie führt. */
+private fun umgeschluesselt(bericht: UebernahmeBericht): Map<String, String> =
+    bericht.abweichungen
+        .filter { it.art == Art.UEBERNOMMEN && it.feld == "id" && it.liber != null && it.abs != null }
+        .associate { it.liber!! to it.abs!! }
+
 /**
- * Vorher-Stand eines echten Laufs im Übernahme-Ordner: `vorher-<stempel>.db`, `vorher-<stempel>-cover/` und nach
- * Erfolg `lauf-<stempel>.json`. Die Rückkehr arbeitet mit Zwischenkopien im State-Ordner (selber Dateisystem,
+ * Vorher-Stand eines echten Laufs im Übernahme-Ordner: `vorher-<stempel>.db`, `vorher-<stempel>-cover/` und
+ * `lauf-<stempel>.json` (erst unfertig, nach Erfolg fertig). Die Rückkehr arbeitet mit Zwischenkopien im State-Ordner (selber Dateisystem,
  * atomares Umbenennen), der Vorher-Stand selbst bleibt dabei unberührt.
  */
 private class VorherStand(ort: UebernahmeOrt, private val stateDir: Path, private val stempel: String) {
@@ -152,7 +194,7 @@ private class VorherStand(ort: UebernahmeOrt, private val stateDir: Path, privat
     fun laufSchreiben(l: Lauf) {
         val tmp = lauf.resolveSibling(".${lauf.fileName}.tmp")
         Files.writeString(tmp, LAUF_JSON.encodeToString(Lauf.serializer(), l))
-        Files.move(tmp, lauf, StandardCopyOption.ATOMIC_MOVE)
+        Files.move(tmp, lauf, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
 
     /**

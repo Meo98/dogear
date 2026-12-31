@@ -15,6 +15,7 @@ import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -43,7 +44,7 @@ class BefehlTest {
             text,
         )
         assertTrue(text.contains(UebernahmeOrt(stateDir).kopie.toString()), text)
-        for (option in listOf("--probe", "--json", "--echt", "--zurueck", "--aufraeumen", "--neu-lesen", "--hilfe")) {
+        for (option in listOf("--probe", "--json", "--echt", "--zurueck", "--aufraeumen", "--neu-lesen", "--sperre-pruefen", "--hilfe")) {
             assertTrue(text.contains(option), option)
         }
     }
@@ -65,6 +66,45 @@ class BefehlTest {
     @Test
     fun ausgangsCodes() {
         assertEquals(listOf(0, 1, 2, 3), listOf(Ausgang.OK, Ausgang.ABWEICHUNG, Ausgang.AUFRUF, Ausgang.SERVER_LAEUFT))
+    }
+
+    /**
+     * Fix-Welle I2: `--sperre-pruefen` prüft nur die Dienstsperre (Rauchtest des Exit-Codes): 3 bei laufendem
+     * Server, sonst 0. Es liest keine Kopie und schreibt nichts in den Übernahme-Ordner oder nach `liber.db`.
+     */
+    @Test
+    fun sperrePruefenNurDieSperre() {
+        Dienstsperre.nehmen(stateDir)!!.use {
+            assertEquals(Ausgang.SERVER_LAEUFT, aufrufen("--sperre-pruefen"))
+        }
+        assertEquals(SERVER_LAEUFT_TEXT, fehler.toString(Charsets.UTF_8).trim())
+        assertEquals(Ausgang.OK, aufrufen("--sperre-pruefen"))
+        assertEquals(SPERRE_FREI, aus.toString(Charsets.UTF_8).trim())
+        assertFalse(Files.exists(UebernahmeOrt(stateDir).ordner))
+        assertFalse(Files.exists(stateDir.resolve("liber.db")))
+        // Die Sperre ist danach wieder frei.
+        Dienstsperre.nehmen(stateDir)!!.close()
+    }
+
+    /**
+     * Fix-Welle M2: Ein unerwarteter Fehler (hier AccessDeniedException beim Löschen, ihre Meldung ist der absolute
+     * Pfad) endet mit Exit 1 und nur der Fehlerart auf stderr, ohne Pfad und ohne Stacktrace (Review Focus 5).
+     */
+    @Test
+    fun unerwarteterFehlerNurMitFehlerart() {
+        val ort = UebernahmeOrt(stateDir)
+        Files.createDirectory(ort.ordner)
+        Files.writeString(ort.kopie, "kopie")
+        Files.setPosixFilePermissions(ort.ordner, PosixFilePermissions.fromString("r-x------"))
+        try {
+            assertEquals(Ausgang.ABWEICHUNG, aufrufen("--aufraeumen"))
+        } finally {
+            Files.setPosixFilePermissions(ort.ordner, PosixFilePermissions.fromString("rwx------"))
+        }
+        val text = fehler.toString(Charsets.UTF_8)
+        assertEquals(UNERWARTET_TEXT.format("AccessDeniedException"), text.trim())
+        assertFalse(text.contains(stateDir.toString()), text)
+        assertTrue(Files.exists(ort.kopie))
     }
 
     // --- --neu-lesen (Task 2) ---

@@ -20,6 +20,9 @@ import app.liber.server.konten.KontenDb
 import app.liber.server.konten.KontoTyp
 import app.liber.server.konten.Rechte
 import app.liber.shared.BuchFormat
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.nio.file.Files
@@ -367,6 +370,17 @@ class ProbeTest {
         assertTrue(b.blockiert)
         assertEquals(0, b.zugeordnet)
         assertEquals(Ausgang.ABWEICHUNG, befehl("--probe").first)
+    }
+
+    /** Fix-Welle J1: `--json` trägt das Feld `blockiert` ausdrücklich, ob wahr oder falsch. */
+    @Test
+    fun jsonNenntBlockiert() {
+        admin()
+        assertEquals(JsonPrimitive(false), Json.parseToJsonElement(befehl("--probe", "--json").second).jsonObject["blockiert"])
+        fx.buch(id = "li-9", relPfad = "Nirgends", ino = "9090")
+        val (code, json) = befehl("--probe", "--json")
+        assertEquals(Ausgang.ABWEICHUNG, code)
+        assertEquals(JsonPrimitive(true), Json.parseToJsonElement(json).jsonObject["blockiert"])
     }
 
     @Test

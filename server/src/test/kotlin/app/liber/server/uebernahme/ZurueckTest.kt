@@ -335,6 +335,82 @@ class ZurueckTest {
         assertTrue(fehler.toString(Charsets.UTF_8).contains(KEIN_LAUF), fehler.toString(Charsets.UTF_8))
     }
 
+    /** Ein Error, den [echt] nach der Rückkehr unverändert weiterreicht: steht für den harten Abbruch. */
+    private class HarterAbbruch : Error("harter Abbruch")
+
+    /**
+     * Fix-Welle I1: simuliert einen harten Abbruch (SIGKILL, OOM, Stromausfall) nach [schritt]. Der Haken hält den
+     * Zustand in diesem Moment fest (`liber.db` per `VACUUM INTO`, Vorher-Stand, Protokoll, Cover-Ablage), dann
+     * wirft er; nach der Rückkehr legt der Test genau diesen Zustand wieder hin, als hätte der Prozess nie
+     * aufgeräumt. [umgeschluesselt] sagt, ob der Lauf `eigen-2` schon auf `li-2` umgeschlüsselt hatte.
+     */
+    private fun harterAbbruchNach(schritt: String, umgeschluesselt: Boolean) {
+        bestand()
+        val vorLauf = listOf("benutzer", "token", "fortschritt").associateWith { zeilen(liberDb, it) }
+        val abbild = Files.createDirectories(stateDir.resolve("abbild"))
+        val namen = listOf("vorher-$stempel.db", "lauf-$stempel.json")
+        val cover = stateDir.resolve("cover")
+        val vorherCover = ort.ordner.resolve("vorher-$stempel-cover")
+
+        assertFailsWith<HarterAbbruch> {
+            echt(ort, einst, uhr) { s ->
+                if (s == schritt) {
+                    wegwerfkopie(liberDb, abbild.resolve("liber.db"))
+                    for (n in namen) if (Files.exists(ort.ordner.resolve(n))) Files.copy(ort.ordner.resolve(n), abbild.resolve(n))
+                    if (Files.exists(vorherCover)) vorherCover.toFile().copyRecursively(abbild.resolve("vorher-cover").toFile())
+                    if (Files.exists(cover)) cover.toFile().copyRecursively(abbild.resolve("cover").toFile())
+                    throw HarterAbbruch()
+                }
+            }
+        }
+        // Der Zustand im Moment des Abbruchs, ohne die Rückkehr des Prozesses.
+        for (p in stateDir.listDirectoryEntries("liber.db*")) Files.delete(p)
+        Files.copy(abbild.resolve("liber.db"), liberDb)
+        for (n in namen) if (Files.exists(abbild.resolve(n))) Files.copy(abbild.resolve(n), ort.ordner.resolve(n))
+        if (Files.exists(abbild.resolve("vorher-cover"))) abbild.resolve("vorher-cover").toFile().copyRecursively(vorherCover.toFile())
+        cover.toFile().deleteRecursively()
+        if (Files.exists(abbild.resolve("cover"))) abbild.resolve("cover").toFile().copyRecursively(cover.toFile())
+        abbild.toFile().deleteRecursively()
+
+        // Das Protokoll liegt schon vor dem ersten Schritt, als unfertig.
+        assertEquals(listOf("lauf-$stempel.json"), dateien("lauf-"))
+        val lauf = LAUF_JSON.decodeFromString(Lauf.serializer(), Files.readString(ort.ordner.resolve("lauf-$stempel.json")))
+        assertFalse(lauf.fertig)
+        assertEquals(mapOf("eigen-2" to "li-2"), lauf.umgeschluesselt)
+        assertEquals(listOf("u-leser1"), lauf.konten)
+
+        // Ein neues --echt verweigert, statt einen Vorher-Stand vom halben Zustand anzulegen.
+        jetzt += 1_000
+        val vor = liberDateien()
+        val vorherVor = dateien("vorher-")
+        val (code, _) = befehl("--echt")
+        assertEquals(Ausgang.ABWEICHUNG, code)
+        assertEquals(LAUF_UNFERTIG.format("lauf-$stempel.json"), fehler.toString(Charsets.UTF_8).trim())
+        assertEquals(vor, liberDateien())
+        assertEquals(vorherVor, dateien("vorher-"))
+
+        // --zurueck findet den unfertigen Lauf und stellt Konten, Tokens und Fortschritt wie vor dem Lauf her.
+        jetzt += 1_000
+        val bericht = zurueck(ort, einst, uhr)
+        assertEquals(start, bericht.lauf)
+        assertEquals(vorLauf.getValue("benutzer"), zeilen(liberDb, "benutzer"))
+        assertEquals(vorLauf.getValue("token"), zeilen(liberDb, "token"))
+        val fortschritt = vorLauf.getValue("fortschritt")
+        assertEquals(if (umgeschluesselt) fortschritt.map { it.replace("buch=eigen-2", "buch=li-2") }.sorted() else fortschritt, zeilen(liberDb, "fortschritt"))
+        assertEquals(emptyList(), bericht.fortschrittOhneBuch)
+
+        // Danach ist --echt wieder frei.
+        jetzt += 1_000
+        echtOk()
+        mitDb { db -> assertEquals(AbsFixture.TESTHASH, KontenDb(db).nachName("leser1")?.second) }
+    }
+
+    @Test
+    fun harterAbbruchNachBenutzernZuruecknehmbar() = harterAbbruchNach(Schritt.BENUTZER, umgeschluesselt = false)
+
+    @Test
+    fun harterAbbruchNachUmschluesselnZuruecknehmbar() = harterAbbruchNach(Schritt.UMSCHLUESSELN, umgeschluesselt = true)
+
     @Test
     fun zurueckOhneLaufMeldet() {
         bestand()
@@ -388,6 +464,13 @@ class ZurueckTest {
         bestand()
         echtOk()
         Files.writeString(ort.kopie.resolveSibling("absdatabase.sqlite-wal"), "wal")
+        // Fix-Welle M6: Reste abgebrochener Läufe (Kopien mit Hashes) gehen mit.
+        Files.writeString(ort.ordner.resolve(".probe-1800000000000.db"), "probe")
+        Files.createDirectories(ort.ordner.resolve(".probe-1800000000000-state/cover"))
+        Files.writeString(ort.ordner.resolve(".probe-1800000000000-state/cover/x.png"), "x")
+        Files.writeString(ort.ordner.resolve(".lauf-$stempel.json.tmp"), "{}")
+        Files.writeString(ort.ordner.resolve(".vor-zurueck-$stempel.db.tmp"), "halb")
+        Files.writeString(ort.ordner.resolve(".vor-zurueck-$stempel.db.tmp-wal"), "wal")
         val bleiben = dateien("vorher-") + dateien("lauf-")
         assertTrue(bleiben.isNotEmpty())
 
@@ -400,9 +483,15 @@ class ZurueckTest {
         // Genau diese drei, sonst nichts (kein Namensteil eines Pfads, kein Vorher-Stand).
         val geloescht = text.lines().filter { it.startsWith("Gelöscht: ") }
         assertEquals(
-            listOf("Gelöscht: uebernahme/absdatabase.sqlite", "Gelöscht: uebernahme/absdatabase.sqlite-wal", "Gelöscht: uebernahme/cover"),
+            listOf(
+                "Gelöscht: uebernahme/absdatabase.sqlite", "Gelöscht: uebernahme/absdatabase.sqlite-wal", "Gelöscht: uebernahme/cover",
+                "Gelöscht: uebernahme/.lauf-$stempel.json.tmp", "Gelöscht: uebernahme/.probe-1800000000000-state",
+                "Gelöscht: uebernahme/.probe-1800000000000.db", "Gelöscht: uebernahme/.vor-zurueck-$stempel.db.tmp",
+                "Gelöscht: uebernahme/.vor-zurueck-$stempel.db.tmp-wal",
+            ),
             geloescht,
         )
+        assertEquals(emptyList(), dateien("."))
         assertEquals(bleiben, dateien("vorher-") + dateien("lauf-"))
         assertTrue(text.contains("absdatabase.sqlite") && text.contains("vorher-"), text)
         assertFalse(text.contains(stateDir.toString()), "keine absoluten Pfade")

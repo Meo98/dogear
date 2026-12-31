@@ -297,6 +297,7 @@ class EchtTest {
         assertEquals(jetzt, lauf.zeit)
         assertEquals(sha(ort.kopie), lauf.kopieSha256)
         assertEquals(mapOf("eigen-2" to "li-2"), lauf.umgeschluesselt)
+        assertTrue(lauf.fertig)
         // Keine Reste des Probelaufs oder der Rückkehr.
         assertTrue(ort.ordner.listDirectoryEntries().none { it.name.startsWith(".") }, ort.ordner.listDirectoryEntries().toString())
         assertTrue(stateDir.listDirectoryEntries().none { it.name.startsWith(".") }, stateDir.listDirectoryEntries().toString())
@@ -337,9 +338,11 @@ class EchtTest {
         val e = assertFailsWith<UebernahmeFehler> {
             echt(ort, einst, uhr) { s ->
                 if (s == schritt) {
-                    // Der Haken läuft nur im echten Lauf: Der Vorher-Stand liegt schon, das Protokoll noch nicht (F19).
+                    // Der Haken läuft nur im echten Lauf: Der Vorher-Stand liegt schon (F19), das Protokoll als unfertig (I1).
                     assertEquals(listOf("vorher-20270115T080000Z-cover", "vorher-20270115T080000Z.db"), vorherDateien())
-                    assertEquals(emptyList(), laufDateien())
+                    assertEquals(listOf("lauf-20270115T080000Z.json"), laufDateien())
+                    val unfertig = Json.decodeFromString(Lauf.serializer(), Files.readString(ort.ordner.resolve("lauf-20270115T080000Z.json")))
+                    assertFalse(unfertig.fertig)
                     geworfen.incrementAndGet()
                     throw IllegalStateException("Testfehler nach $s")
                 }
@@ -371,6 +374,36 @@ class EchtTest {
 
     @Test
     fun fehlerNachLetztemSchrittStelltWiederHer() = fehlerNach(Schritt.FORTSCHRITT)
+
+    /**
+     * Fix-Welle M1: Blockiert erst der Lauf selbst (hier: eine Spur kommt zwischen Probelauf und Spur-Schritt dazu),
+     * ist das ein Fehler: Rückkehr, kein Vorher-Stand, kein Protokoll, eigene Meldung statt «nichts geschrieben».
+     */
+    @Test
+    fun blockiertErstImLaufKehrtZurueck() {
+        bestand()
+        val inhaltVor = inhalt(liberDb)
+        val coverVor = baum(stateDir.resolve("cover"))
+
+        val e = assertFailsWith<UebernahmeFehler> {
+            echt(ort, einst, uhr) { s ->
+                if (s == Schritt.COVER) {
+                    DriverManager.getConnection("jdbc:sqlite:${liberDb.toAbsolutePath()}").use { c ->
+                        c.createStatement().use {
+                            it.executeUpdate("INSERT INTO spur (buch, idx, datei, start, dauer, mime) VALUES ('li-1', 2, '03.mp3', 200.75, 1.0, 'audio/mpeg')")
+                        }
+                    }
+                }
+            }
+        }
+
+        assertEquals(Ausgang.ABWEICHUNG, e.ausgang)
+        assertEquals(BLOCKIERT_IM_LAUF, e.message)
+        assertEquals(inhaltVor, inhalt(liberDb))
+        assertEquals(coverVor, baum(stateDir.resolve("cover")))
+        assertEquals(emptyList(), vorherDateien())
+        assertEquals(emptyList(), laufDateien())
+    }
 
     /** Fix-Runde 1: Auch ein Error (hier NotImplementedError) führt zurück und geht danach unverändert weiter. */
     @Test

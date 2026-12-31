@@ -34,6 +34,12 @@ const val KOPIE_UNSICHER = "ABS-Kopie liegt nicht sicher: %s"
 const val BLOCKIERT_TEXT = "Übernahme verweigert: blockierende Abweichungen (siehe Bericht)"
 const val KEIN_LAUF = "Kein früherer Lauf – nichts zurückzunehmen"
 
+/** Meldung für jeden anderen Fehler (Fix-Welle M2): nur die Fehlerart, nie Meldung, Pfad oder Stacktrace. */
+internal const val UNERWARTET_TEXT = "Übernahme-Werkzeug abgebrochen (%s)"
+
+/** Ausgabe von `--sperre-pruefen`, wenn die Dienstsperre frei ist (Fix-Welle I2). */
+internal const val SPERRE_FREI = "Liber-Server läuft nicht: Sperre frei (nichts gelesen, nichts geschrieben)"
+
 /** Satz, den `--hilfe` und das README wörtlich tragen (Global Constraints). */
 internal const val KOPIE_WARNUNG =
     "Die Kopie enthält Passwort-Hashes und Tokens: nie ins Repo, nie in Syncthing, " +
@@ -64,6 +70,12 @@ fun uebernahmeBefehl(
                 Ausgang.OK
             }
             listOf("--neu-lesen") -> neuLesen(einst, aus)
+            listOf("--sperre-pruefen") -> {
+                // Rauchtest des Exit-Codes (Fix-Welle I2): nur die Sperre, sonst nichts; harmlos auch bei gestopptem Server.
+                Dienstsperre.nehmen(einst.stateDir)?.close() ?: throw UebernahmeFehler(SERVER_LAEUFT_TEXT, Ausgang.SERVER_LAEUFT)
+                aus.println(SPERRE_FREI)
+                Ausgang.OK
+            }
             listOf("--probe"), listOf("--probe", "--json"), listOf("--json", "--probe") -> {
                 val bericht = probe(ort, einst, uhr)
                 aus.println(if ("--json" in args) bericht.alsJson() else bericht.alsText())
@@ -73,7 +85,8 @@ fun uebernahmeBefehl(
                 val bericht = echt(ort, einst, uhr)
                 aus.println(bericht.alsText())
                 if (bericht.blockiert) {
-                    // Blockiert im Probelauf: nichts geschrieben, kein Vorher-Stand.
+                    // Nur der Probelauf kann blockiert zurückkommen (nichts geschrieben, kein Vorher-Stand); blockiert
+                    // erst der Lauf, wirft echt nach der Rückkehr (BLOCKIERT_IM_LAUF, Fix-Welle M1).
                     fehler.println(BLOCKIERT_TEXT)
                     Ausgang.ABWEICHUNG
                 } else {
@@ -103,6 +116,11 @@ fun uebernahmeBefehl(
     } catch (e: UebernahmeFehler) {
         fehler.println(e.message)
         e.ausgang
+    } catch (e: Exception) {
+        // Jeder andere Fehler: nur die Fehlerart, nie Meldung oder Stacktrace (sie können absolute Pfade oder Werte
+        // enthalten, Review Focus 5).
+        fehler.println(UNERWARTET_TEXT.format(e.javaClass.simpleName))
+        Ausgang.ABWEICHUNG
     }
 }
 
@@ -162,6 +180,7 @@ private fun hilfe(aus: PrintStream, ort: UebernahmeOrt) {
         |  --aufraeumen      ABS-Kopie und Cover-Kopie löschen (nur bei gestopptem Server)
         |                    $AUFRAEUMEN_BLEIBT
         |  --neu-lesen       alle Bücher einmal neu lesen (nur bei gestopptem Server)
+        |  --sperre-pruefen  nur prüfen, ob der Server läuft (Exit ${Ausgang.SERVER_LAEUFT}) oder nicht (Exit ${Ausgang.OK}); ändert nichts
         |  --hilfe           diese Hilfe
         |
         |Exit: ${Ausgang.OK} ok, ${Ausgang.ABWEICHUNG} Abweichung/Fehler, ${Ausgang.AUFRUF} falscher Aufruf, ${Ausgang.SERVER_LAEUFT} Server läuft
