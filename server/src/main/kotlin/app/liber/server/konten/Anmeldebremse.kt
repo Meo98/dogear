@@ -3,6 +3,9 @@ package app.liber.server.konten
 import app.liber.server.backend.ZuVieleVersuche
 import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Rate-Limit für Anmeldung und unbekannte Tokens (Entscheid 7), nur im Speicher.
@@ -203,18 +206,73 @@ fun istLoopback(adresse: String): Boolean {
 /** Ein Zählschlüssel aus `X-Forwarded-For` wird auf so viele Zeichen gekürzt (IPv6 mit Zone passt hinein). */
 private const val MAX_IP = 64
 
+/** Zeichen einer IPv6-Zone (`%eth0`): nur ASCII-Buchstaben, Ziffern und `._-`. */
+private fun zonenZeichen(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "._-"
+
+/**
+ * Ist [s] ein IP-Literal: IPv4 mit vier Oktetten 0–255 oder IPv6 nur aus Hex und `:` (mit `::`), optional mit
+ * nicht leerer `%zone`? Kein DNS, keine Klammern, kein eingebettetes IPv4 (`::ffff:192.0.2.5` gilt nicht; Tailscale
+ * Serve liefert reine Literale).
+ */
+internal fun istIpLiteral(s: String): Boolean {
+    if (':' !in s) return ipv4(s) != null
+    val adresse = s.substringBefore('%')
+    if ('%' in s && s.substringAfter('%').let { it.isEmpty() || !it.all(::zonenZeichen) }) return false
+    if (!adresse.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' }) return false
+    return ipv6(adresse) != null
+}
+
+/** Letzter nicht leerer Eintrag aller `X-Forwarded-For`-Header ([forwardedFor] in Reihenfolge), sonst null. */
+private fun letzterEintrag(forwardedFor: List<String>): String? =
+    forwardedFor.flatMap { it.split(',') }.map { it.trim() }.lastOrNull { it.isNotEmpty() }
+
 /**
  * IP des Clients: [gegenstelle], ausser sie ist Loopback (Tailscale Serve), dann der letzte Eintrag aus
- * [forwardedFor] (alle `X-Forwarded-For`-Header in Reihenfolge). Ein direkter Client kann so keine fremde IP
+ * [forwardedFor] (alle `X-Forwarded-For`-Header in Reihenfolge), aber nur, wenn er ein IP-Literal ist
+ * ([istIpLiteral]); sonst gilt wieder die [gegenstelle]. Ein direkter Client kann so keine fremde IP
  * vortäuschen; der letzte Eintrag ist der, den der Proxy selbst angehängt hat. Er dient nur als Zählschlüssel und
- * wird auf [MAX_IP] Zeichen gekürzt.
+ * wird auf [MAX_IP] Zeichen gekürzt (lange Zonen).
  */
 fun clientIp(gegenstelle: String, forwardedFor: List<String>): String {
     if (!istLoopback(gegenstelle)) return gegenstelle
-    val letzter = forwardedFor.flatMap { it.split(',') }.map { it.trim() }.lastOrNull { it.isNotEmpty() } ?: return gegenstelle
-    return letzter.take(MAX_IP)
+    val letzter = letzterEintrag(forwardedFor) ?: return gegenstelle
+    return if (istIpLiteral(letzter)) letzter.take(MAX_IP) else gegenstelle
 }
 
+/** INFO beim ersten Aufruf über den Proxy mit brauchbarem `X-Forwarded-For` (Prüfliste nach dem Umschalten). */
+const val IP_AUS_XFF = "IP aus X-Forwarded-For"
+
+/** WARN beim ersten Aufruf über Loopback ohne brauchbares `X-Forwarded-For`: die Bremse zählt alle als eine IP. */
+const val LOOPBACK_OHNE_XFF = "Loopback ohne X-Forwarded-For: alle Anfragen teilen einen IP-Zähler"
+
+/**
+ * Meldet einmal, woher [clientIp] die IP nimmt (Entscheid 19): beim ersten Aufruf von einer Loopback-Gegenstelle
+ * INFO [IP_AUS_XFF] oder WARN [LOOPBACK_OHNE_XFF] (auch wenn der letzte Eintrag kein IP-Literal ist). Direkte
+ * Gegenstellen melden nichts und verbrauchen die Meldung nicht. Eine Instanz je Prozess ([ipQuelleMelden]); Tests
+ * nehmen eine eigene, damit die Reihenfolge der Tests nichts ausmacht.
+ */
+class IpQuelleMelder(private val log: Logger = LoggerFactory.getLogger(IpQuelleMelder::class.java)) {
+    private val gemeldet = AtomicBoolean(false)
+
+    fun melden(gegenstelle: String, forwardedFor: List<String>) {
+        if (gemeldet.get() || !istLoopback(gegenstelle)) return
+        val ausXff = letzterEintrag(forwardedFor)?.let(::istIpLiteral) == true
+        if (!gemeldet.compareAndSet(false, true)) return
+        if (ausXff) log.info(IP_AUS_XFF) else log.warn(LOOPBACK_OHNE_XFF)
+    }
+}
+
+/** Der Melder dieses Prozesses: einmal je Start. */
+private val prozessMelder = IpQuelleMelder()
+
+/** Meldet die IP-Quelle einmal je Prozess (oder einmal je [melder]); siehe [IpQuelleMelder]. */
+internal fun ipQuelleMelden(gegenstelle: String, forwardedFor: List<String>, melder: IpQuelleMelder = prozessMelder) =
+    melder.melden(gegenstelle, forwardedFor)
+
 /** [clientIp] für diesen Aufruf, aus `request.local.remoteAddress` (ohne DNS) und `X-Forwarded-For`. */
-fun ApplicationCall.clientIp(): String =
-    clientIp(request.local.remoteAddress, request.headers.getAll(HttpHeaders.XForwardedFor) ?: emptyList())
+fun ApplicationCall.clientIp(): String {
+    val gegenstelle = request.local.remoteAddress
+    val forwardedFor = request.headers.getAll(HttpHeaders.XForwardedFor) ?: emptyList()
+    ipQuelleMelden(gegenstelle, forwardedFor)
+    return clientIp(gegenstelle, forwardedFor)
+}
