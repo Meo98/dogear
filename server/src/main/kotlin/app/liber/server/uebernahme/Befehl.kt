@@ -1,0 +1,96 @@
+package app.liber.server.uebernahme
+
+import app.liber.server.Einstellungen
+import java.io.PrintStream
+
+/** Exit-Codes des Unterbefehls `uebernahme`. */
+object Ausgang {
+    const val OK = 0
+
+    /** Blockierende Abweichung, unsichere oder fehlende Kopie, Fehler im Lauf. */
+    const val ABWEICHUNG = 1
+
+    /** Falscher Aufruf (Hilfetext). */
+    const val AUFRUF = 2
+
+    /** Der Server hält `liber.sperre`. */
+    const val SERVER_LAEUFT = 3
+}
+
+const val SERVER_LAEUFT_TEXT = "Liber-Server läuft – zuerst «systemctl stop liber»"
+const val KOPIE_FEHLT = "Keine ABS-Kopie unter %s – zuerst «sudo liber-uebernahme-kopie»"
+const val KOPIE_UNSICHER = "ABS-Kopie liegt nicht sicher: %s"
+const val BLOCKIERT_TEXT = "Übernahme verweigert: blockierende Abweichungen (siehe Bericht)"
+const val KEIN_LAUF = "Kein früherer Lauf – nichts zurückzunehmen"
+
+/** Satz, den `--hilfe` und das README wörtlich tragen (Global Constraints). */
+internal const val KOPIE_WARNUNG =
+    "Die Kopie enthält Passwort-Hashes und Tokens: nie ins Repo, nie in Syncthing, " +
+        "nach dem Umschalten mit --aufraeumen löschen."
+
+/**
+ * Erwarteter Abbruch des Werkzeugs: [uebernahmeBefehl] schreibt die Meldung auf stderr und endet mit [ausgang].
+ * Die Meldung nennt nie Hashes, Tokens oder fremde Pfade (höchstens den festen eigenen Ort, F17).
+ */
+class UebernahmeFehler(meldung: String, val ausgang: Int = Ausgang.ABWEICHUNG) : Exception(meldung)
+
+/**
+ * Unterbefehl `liber-server uebernahme …` (Entscheid 1): Übernahme von Konten, Metadaten und Fortschritt aus einer
+ * Kopie der ABS-Datenbank. Der Bericht geht auf [aus], Fehlermeldungen auf [fehler]. Gibt den Exit-Code zurück.
+ */
+fun uebernahmeBefehl(
+    args: List<String>,
+    einst: Einstellungen,
+    aus: PrintStream,
+    uhr: () -> Long = System::currentTimeMillis,
+    fehler: PrintStream = System.err,
+): Int {
+    val ort = UebernahmeOrt(einst.stateDir)
+    return try {
+        when (args) {
+            listOf("--hilfe") -> {
+                hilfe(aus, ort)
+                Ausgang.OK
+            }
+            listOf("--probe"), listOf("--probe", "--json"), listOf("--echt"), listOf("--zurueck"),
+            listOf("--aufraeumen"), listOf("--neu-lesen"),
+            -> {
+                // Die Zweige kommen mit den folgenden Teilen der Etappe dazu.
+                fehler.println("${args.first()} ist in dieser Fassung noch nicht umgesetzt")
+                Ausgang.AUFRUF
+            }
+            else -> {
+                if (args.isNotEmpty()) fehler.println("Unbekannter Aufruf: ${args.joinToString(" ")}")
+                hilfe(aus, ort)
+                Ausgang.AUFRUF
+            }
+        }
+    } catch (e: UebernahmeFehler) {
+        fehler.println(e.message)
+        e.ausgang
+    }
+}
+
+private fun hilfe(aus: PrintStream, ort: UebernahmeOrt) {
+    aus.println(
+        """
+        |Aufruf: liber-server uebernahme <option>
+        |
+        |Übernimmt Konten, Metadaten und Fortschritt aus einer Kopie der ABS-Datenbank in liber.db.
+        |Die Kopie liegt nur am festen Ort ${ort.kopie}
+        |(Ordner 0700, kein Symlink, nicht in einem Syncthing-Ordner); «sudo liber-uebernahme-kopie» legt sie an.
+        |$KOPIE_WARNUNG
+        |ABS wird nie beschrieben.
+        |
+        |  --probe [--json]  Probelauf auf einer Wegwerfkopie, schreibt nichts, gibt den Bericht aus
+        |  --echt            Übernahme in liber.db (nur bei gestopptem Server)
+        |  --zurueck         Konten und Fortschritt in liber.db auf den Stand vor der Übernahme
+        |                    (nur bei gestopptem Server; ABS bleibt unberührt)
+        |  --aufraeumen      ABS-Kopie und Cover-Kopie löschen
+        |  --neu-lesen       alle Bücher einmal neu lesen (nur bei gestopptem Server)
+        |  --hilfe           diese Hilfe
+        |
+        |Exit: ${Ausgang.OK} ok, ${Ausgang.ABWEICHUNG} Abweichung/Fehler, ${Ausgang.AUFRUF} falscher Aufruf, ${Ausgang.SERVER_LAEUFT} Server läuft
+        """.trimMargin(),
+    )
+}

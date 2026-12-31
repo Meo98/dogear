@@ -23,6 +23,7 @@ import app.liber.server.quelle.CoverRegister
 import app.liber.server.quelle.ShelfmarkClient
 import app.liber.server.quelle.sprachCode
 import app.liber.server.quelle.coverSchluessel
+import app.liber.server.uebernahme.uebernahmeBefehl
 import app.liber.server.vorschlag.Aufloeser
 import app.liber.server.vorschlag.FluechtigerAufloesungsCache
 import app.liber.server.vorschlag.OpenLibraryQuelle
@@ -72,6 +73,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
 import kotlin.concurrent.thread
+import kotlin.system.exitProcess
 
 /**
  * HTTP-Clients des Servers; Vorgaben sind die Fabriken des Betriebs, Tests setzen `MockEngine`s ein.
@@ -140,12 +142,25 @@ class EigeneTeile(
     val anbieterCache: AnbieterCache,
 )
 
-fun main() {
+fun main(args: Array<String>) {
+    // `liber-server uebernahme …`: Übernahme aus der ABS-Kopie (Etappe 3), danach endet der Prozess.
+    if (args.firstOrNull() == "uebernahme") {
+        exitProcess(uebernahmeBefehl(args.drop(1), Einstellungen.ausUmgebung(System.getenv()), System.out))
+    }
     val einst = Einstellungen.ausUmgebung(System.getenv())
-    val teile = serverTeileBauen(einst, ServerHttp())
-    teile.starten()
-    // Nur lokal erreichbar; Tailscale Serve macht den Rest.
-    embeddedServer(Netty, port = einst.port, host = "127.0.0.1") { liber(teile) }.start(wait = true)
+    // Entscheid 3: Solange der Server läuft, hält er liber.sperre; das Übernahme-Werkzeug schreibt dann nicht.
+    val sperre = Dienstsperre.nehmen(einst.stateDir)
+    if (sperre == null) {
+        System.err.println("Liber läuft schon (${Dienstsperre.DATEI})")
+        exitProcess(1)
+    }
+    // `use` hält die Sperre bis zum Ende des Servers erreichbar (sonst könnte der GC den Kanal schliessen).
+    sperre.use {
+        val teile = serverTeileBauen(einst, ServerHttp())
+        teile.starten()
+        // Nur lokal erreichbar; Tailscale Serve macht den Rest.
+        embeddedServer(Netty, port = einst.port, host = "127.0.0.1") { liber(teile) }.start(wait = true)
+    }
 }
 
 /** Hängt die Routen an [teile] an; die eigene Bibliothek endet mit der Anwendung. */
