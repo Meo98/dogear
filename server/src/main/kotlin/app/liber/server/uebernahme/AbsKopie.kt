@@ -23,6 +23,8 @@ data class AbsKopieDaten(
     val benutzer: List<AbsKopieBenutzer>,
     val buecher: List<AbsKopieBuch>,
     val fortschritte: List<AbsKopieFortschritt>,
+    /** Stände (`mediaItemType = 'book'`), die keinem Buch der Kopie zuzuordnen sind; der Bericht nennt sie. */
+    val fortschritteOhneBuch: Int = 0,
 )
 
 /** Ein ABS-Benutzer. [pash] ist der bcrypt-Hash; er gehört nie in Bericht, Log oder Fehlertext. */
@@ -116,7 +118,8 @@ class AbsKopie(datei: Path) : AutoCloseable {
 
     fun lesen(): AbsKopieDaten {
         val buecher = buecherLesen()
-        return AbsKopieDaten(benutzerLesen(), buecher.map { it.second }, fortschritteLesen(buecher))
+        val (fortschritte, ohneBuch) = fortschritteLesen(buecher)
+        return AbsKopieDaten(benutzerLesen(), buecher.map { it.second }, fortschritte, ohneBuch)
     }
 
     private fun benutzerLesen(): List<AbsKopieBenutzer> =
@@ -183,17 +186,22 @@ class AbsKopie(datei: Path) : AutoCloseable {
 
     /**
      * Fortschritt zum Buch: über `extraData.libraryItemId`, sonst über `libraryItems.mediaId = mediaItemId`
-     * (Entscheid 11). Stände ohne Buch in der Kopie fallen weg.
+     * (Entscheid 11). Stände ohne Buch in der Kopie fallen weg; ihre Zahl ist der zweite Wert.
      */
-    private fun fortschritteLesen(buecher: List<Pair<String, AbsKopieBuch>>): List<AbsKopieFortschritt> {
+    private fun fortschritteLesen(buecher: List<Pair<String, AbsKopieBuch>>): Pair<List<AbsKopieFortschritt>, Int> {
         val itemZuMedium = buecher.associate { (buchId, buch) -> buchId to buch.id }
-        return abfrage(
+        var ohneBuch = 0
+        val liste = abfrage(
             "SELECT id, userId, mediaItemId, currentTime, duration, ebookLocation, ebookProgress, isFinished, " +
                 "finishedAt, hideFromContinueListening, extraData, createdAt, updatedAt " +
                 "FROM mediaProgresses WHERE mediaItemType = 'book' ORDER BY id",
         ) { rs ->
             val extra = json(rs.getString("extraData")) as? JsonObject
-            val buch = extra?.text("libraryItemId") ?: itemZuMedium[rs.getString("mediaItemId")] ?: return@abfrage null
+            val buch = extra?.text("libraryItemId") ?: itemZuMedium[rs.getString("mediaItemId")]
+            if (buch == null) {
+                ohneBuch++
+                return@abfrage null
+            }
             val ebook = zahl(rs.getObject("ebookProgress"))
             AbsKopieFortschritt(
                 benutzer = rs.getString("userId") ?: return@abfrage null,
@@ -209,6 +217,7 @@ class AbsKopie(datei: Path) : AutoCloseable {
                 ausgeblendet = wahr(rs.getObject("hideFromContinueListening")),
             )
         }.filterNotNull()
+        return liste to ohneBuch
     }
 
     private data class Verknuepfung(val name: String, val folge: String?, val zeit: Long?)

@@ -159,9 +159,11 @@ class AbsFixture(val datei: Path, private val mitTokenSpalte: Boolean = true) {
         coverPath: String? = null,
         ebookFile: String? = null,
         erstellt: String = ZEIT,
+        /** Absoluter ABS-Pfad des Items; Vorgabe `ORDNER_PFAD/relPfad` (Tests mit Pfad-Zuordnung setzen ihn auf die Liber-Wurzel). */
+        pfad: String = "$ORDNER_PFAD/$relPfad",
     ) = mit { c ->
         einfuegen(
-            c, "libraryItems", "id" to id, "ino" to ino, "path" to "$ORDNER_PFAD/$relPfad", "relPath" to relPfad,
+            c, "libraryItems", "id" to id, "ino" to ino, "path" to pfad, "relPath" to relPfad,
             "mediaId" to buchId, "mediaType" to mediaType, "isFile" to if (istDatei) 1 else 0,
             "isMissing" to if (fehlt) 1 else 0, "isInvalid" to 0, "size" to 1000, "libraryFiles" to "[]",
             "extraData" to "{}", "title" to titel, "createdAt" to erstellt, "updatedAt" to erstellt,

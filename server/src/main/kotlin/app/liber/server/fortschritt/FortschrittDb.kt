@@ -58,6 +58,63 @@ class FortschrittDb(private val db: AnfrageDb) {
     }
 
     /**
+     * Übernahme aus ABS (Etappe 3, Entscheid 11): schreibt [z] für [benutzer] und [buch] nur, wenn noch keine Zeile
+     * steht oder `z.aktualisiert >= vorhanden.aktualisiert` (Gleichstand: ABS gewinnt). Bei Gleichstand ohne
+     * Unterschied in einem Wert wird nichts geschrieben (F14). [dauer] null oder ≤ 0 lässt die gespeicherte Dauer
+     * stehen; `begonnen` ist der ABS-Wert. true, wenn sich die Zeile geändert hat.
+     */
+    fun uebernehmen(benutzer: String, buch: String, z: Lesestand, dauer: Double?, begonnen: Long): Boolean = synchronized(db) {
+        require(z.buchId == buch) { "Lesestand für ein anderes Buch" }
+        val d = dauer?.takeIf { it.isFinite() && it > 0 }
+        transaktion {
+            val alt = verbindung.prepareStatement(
+                "SELECT sekunden, dauer, anteil, locator, fertig, fertig_am, begonnen, aktualisiert FROM fortschritt " +
+                    "WHERE benutzer = ? AND buch = ?",
+            ).use { ps ->
+                ps.setString(1, benutzer)
+                ps.setString(2, buch)
+                ps.executeQuery().use { rs ->
+                    if (!rs.next()) {
+                        null
+                    } else {
+                        listOf(
+                            rs.getDouble(1).takeUnless { rs.wasNull() }, rs.getDouble(2).takeUnless { rs.wasNull() },
+                            rs.getDouble(3), rs.getString(4), rs.getInt(5) != 0, rs.getLong(6).takeUnless { rs.wasNull() },
+                            rs.getLong(7), rs.getLong(8),
+                        )
+                    }
+                }
+            }
+            if (alt != null) {
+                val altAktualisiert = alt[7] as Long
+                if (z.aktualisiert < altAktualisiert) return@transaktion false
+                val neu = listOf(z.sekunden, d ?: alt[1], z.anteil, z.locator, z.fertig, z.fertigAm, begonnen, z.aktualisiert)
+                if (neu == alt) return@transaktion false
+            }
+            verbindung.prepareStatement(
+                "INSERT INTO fortschritt (benutzer, buch, sekunden, dauer, anteil, locator, fertig, fertig_am, begonnen, aktualisiert) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (benutzer, buch) DO UPDATE SET " +
+                    "sekunden = excluded.sekunden, dauer = COALESCE(excluded.dauer, fortschritt.dauer), " +
+                    "anteil = excluded.anteil, locator = excluded.locator, fertig = excluded.fertig, " +
+                    "fertig_am = excluded.fertig_am, begonnen = excluded.begonnen, aktualisiert = excluded.aktualisiert",
+            ).use { ps ->
+                ps.setString(1, benutzer)
+                ps.setString(2, buch)
+                ps.zahlOderNull(3, z.sekunden)
+                ps.zahlOderNull(4, d)
+                ps.setDouble(5, z.anteil)
+                if (z.locator == null) ps.setNull(6, Types.VARCHAR) else ps.setString(6, z.locator)
+                ps.setInt(7, if (z.fertig) 1 else 0)
+                if (z.fertigAm == null) ps.setNull(8, Types.INTEGER) else ps.setLong(8, z.fertigAm)
+                ps.setLong(9, begonnen)
+                ps.setLong(10, z.aktualisiert)
+                ps.executeUpdate()
+            }
+            true
+        }
+    }
+
+    /**
      * Entscheid 10 (W6, P10): kopiert `fortschritt_lokal` (Hybrid, ABS-Benutzer-ID) nach `fortschritt`, nur für
      * Benutzer in `benutzer` und Bücher in `buch`, und nur, wo die lokale Zeile neuer ist oder noch keine eigene steht.
      * `begonnen` einer neuen Zeile = `aktualisiert` der lokalen; eine bestehende behält ihr `begonnen` und ihre Dauer.

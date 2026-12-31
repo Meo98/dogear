@@ -20,6 +20,7 @@ import app.liber.server.bibliothek.ftsText
 import app.liber.server.bibliothek.lesen.Extrakt
 import app.liber.server.bibliothek.lesen.Extraktion
 import app.liber.server.bibliothek.lesen.LeserAusgelastet
+import app.liber.server.bibliothek.umschluesselnMitCover
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -499,23 +500,9 @@ class Scanner(
                 db.absIdGeprueftSetzen(alt)
                 continue
             }
-            try {
-                cover.umbenennen(alt, abs)
-            } catch (e: Exception) {
-                log.warn("Cover von {} nicht umgezogen ({}): ID bleibt", z.buch.relPfad, e.toString())
-                continue
-            }
-            val ok = try {
-                db.umschluesseln(alt, abs)
-            } catch (e: Exception) {
-                log.error("Umschlüsseln von {} gescheitert", z.buch.relPfad, e)
-                false
-            }
-            if (ok) {
+            if (umschluesselnMitCover(db, cover, alt, abs, z.buch.relPfad)) {
                 anzahl++
                 log.info("{} übernimmt nachträglich die ABS-ID {} (vorher {})", z.buch.relPfad, abs, alt)
-            } else {
-                runCatching { cover.umbenennen(abs, alt) }.onFailure { log.error("Cover von {} nicht zurückgezogen", z.buch.relPfad, it) }
             }
         }
         return anzahl

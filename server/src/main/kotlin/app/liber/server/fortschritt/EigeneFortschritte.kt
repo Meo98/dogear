@@ -36,6 +36,16 @@ internal fun fortschrittNeu(alt: Lesestand?, id: String, f: FortschrittSetzen, j
 }
 
 /**
+ * Libers Regel für «Weiter» (Spec «Fortschritt»): nicht fertig und angefangen (Sekunden oder Anteil > 0), nach
+ * `aktualisiert` absteigend (bei Gleichstand bleibt die Folge von [staende]), nur Bücher aus [buecher]. Gibt die
+ * Buch-IDs. Die Übernahme vergleicht damit die ABS-Liste (F12).
+ */
+internal fun weiterFolge(staende: List<Lesestand>, buecher: Set<String>): List<String> =
+    staende.filter { !it.fertig && ((it.sekunden ?: 0.0) > 0 || it.anteil > 0) && it.buchId in buecher }
+        .sortedByDescending { it.aktualisiert }
+        .map { it.buchId }
+
+/**
  * [Fortschritte] aus Libers eigener Tabelle `fortschritt` (unter `nativ` + `eigen`). Jede Methode lädt zuerst den
  * Aufrufer: Anmeldefehler (401, 429) gehen unverändert weiter. Online-Schreiben geht direkt durch, auch rückwärts;
  * die Sync-Regel für offline nachgereichte Stände bleibt in der App (Spec-Entscheid 2).
@@ -57,9 +67,8 @@ class EigeneFortschritte(
     override suspend fun weiter(a: Aufrufer): List<Buch> {
         val ich = a.ich()
         return io {
-            val angefangen = db.alle(ich.id).filter { !it.fertig && ((it.sekunden ?: 0.0) > 0 || it.anteil > 0) }
             val nachId = bib.alle().associateBy { it.id }
-            angefangen.sortedByDescending { it.aktualisiert }.mapNotNull { nachId[it.buchId] }
+            weiterFolge(db.alle(ich.id), nachId.keys).map { nachId.getValue(it) }
         }
     }
 

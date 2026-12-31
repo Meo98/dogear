@@ -11,6 +11,12 @@ import java.util.UUID
 /** `zuletzt_gesehen` und `zuletzt_genutzt` werden höchstens so oft je Zeile geschrieben. */
 private const val ZULETZT_TAKT_MS = 60L * 60 * 1000
 
+/** Präfix der eigenen Hashes; ein solcher bleibt bei einer erneuten Übernahme stehen (Entscheid 5). */
+private const val ARGON_PRAEFIX = "\$argon2id\$"
+
+/** Ergebnis von [KontenDb.uebernehmen]. */
+enum class Uebernommen { NEU, GEAENDERT, GLEICH }
+
 private const val KONTO_SPALTEN =
     "id, name, typ, darf_aendern, darf_loeschen, darf_hochladen, aktiv, erstellt, zuletzt_gesehen"
 
@@ -68,6 +74,77 @@ class KontenDb(
             }
         }
         return Konto(id, anzeige, typ, rechte.aendern, rechte.loeschen, rechte.hochladen, true, jetzt, null)
+    }
+
+    /**
+     * Übernahme aus ABS (Etappe 3, Entscheid 5): legt das Konto [id] an oder gleicht es an (Upsert über die ID). Der
+     * Name wird wie bei [anlegen] NFC und getrimmt gespeichert. Ein anderes Konto mit gleichem `name_klein` wirft
+     * [NameVergeben]. Ein schon gespeicherter `$argon2id$`-Hash bleibt stehen (jünger als der bcrypt-Hash aus ABS),
+     * `erstellt` und `zuletzt_gesehen` bleiben. Ist alles gleich, wird nichts geschrieben ([Uebernommen.GLEICH], F14).
+     * Den Schutz des letzten Admins prüft der Aufrufer vorher für den ganzen Lauf.
+     */
+    fun uebernehmen(id: String, name: String, pwHash: String, typ: KontoTyp, rechte: Rechte, aktiv: Boolean): Uebernommen {
+        val anzeige = Normalizer.normalize(name, Normalizer.Form.NFC).trim()
+        val klein = nameKlein(name)
+        return synchronized(db) {
+            transaktion {
+                val vergeben = verbindung.prepareStatement("SELECT 1 FROM benutzer WHERE name_klein = ? AND id <> ?").use { ps ->
+                    ps.setString(1, klein)
+                    ps.setString(2, id)
+                    ps.executeQuery().use { it.next() }
+                }
+                if (vergeben) throw NameVergeben()
+                val alt = verbindung.prepareStatement("SELECT $KONTO_SPALTEN, pw_hash FROM benutzer WHERE id = ?").use { ps ->
+                    ps.setString(1, id)
+                    ps.executeQuery().use { rs -> if (rs.next()) rs.konto() to rs.getString("pw_hash") else null }
+                }
+                if (alt == null) {
+                    anlegenRoh(id, anzeige, klein, pwHash, typ, rechte, aktiv, uhr())
+                    return@transaktion Uebernommen.NEU
+                }
+                val (konto, altHash) = alt
+                val hash = if (altHash.startsWith(ARGON_PRAEFIX)) altHash else pwHash
+                val gleich = konto.name == anzeige && hash == altHash && konto.typ == typ && konto.aktiv == aktiv &&
+                    konto.darfAendern == rechte.aendern && konto.darfLoeschen == rechte.loeschen &&
+                    konto.darfHochladen == rechte.hochladen
+                if (gleich) return@transaktion Uebernommen.GLEICH
+                verbindung.prepareStatement(
+                    "UPDATE benutzer SET name = ?, name_klein = ?, pw_hash = ?, typ = ?, darf_aendern = ?, darf_loeschen = ?, " +
+                        "darf_hochladen = ?, aktiv = ? WHERE id = ?",
+                ).use { ps ->
+                    ps.setString(1, anzeige)
+                    ps.setString(2, klein)
+                    ps.setString(3, hash)
+                    ps.setString(4, typ.spalte())
+                    ps.setBoolean(5, rechte.aendern)
+                    ps.setBoolean(6, rechte.loeschen)
+                    ps.setBoolean(7, rechte.hochladen)
+                    ps.setBoolean(8, aktiv)
+                    ps.setString(9, id)
+                    ps.executeUpdate()
+                }
+                Uebernommen.GEAENDERT
+            }
+        }
+    }
+
+    private fun anlegenRoh(id: String, anzeige: String, klein: String, pwHash: String, typ: KontoTyp, rechte: Rechte, aktiv: Boolean, jetzt: Long) {
+        verbindung.prepareStatement(
+            "INSERT INTO benutzer (id, name, name_klein, pw_hash, typ, darf_aendern, darf_loeschen, darf_hochladen, aktiv, erstellt) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).use { ps ->
+            ps.setString(1, id)
+            ps.setString(2, anzeige)
+            ps.setString(3, klein)
+            ps.setString(4, pwHash)
+            ps.setString(5, typ.spalte())
+            ps.setBoolean(6, rechte.aendern)
+            ps.setBoolean(7, rechte.loeschen)
+            ps.setBoolean(8, rechte.hochladen)
+            ps.setBoolean(9, aktiv)
+            ps.setLong(10, jetzt)
+            ps.executeUpdate()
+        }
     }
 
     /** Konto samt `pw_hash` zum Namen (ohne Gross-/Kleinschreibung), auch inaktive. */

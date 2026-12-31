@@ -6,6 +6,7 @@ import app.liber.shared.BuchFormat
 import app.liber.shared.LiberJson
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import org.slf4j.LoggerFactory
 import java.nio.file.Path
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -236,6 +237,20 @@ class BibliothekDb(private val db: AnfrageDb) {
         ergebnis
     }
 
+    /**
+     * Ersetzt Spuren und Kapitel von [id] in einer Transaktion (Übernahme der ABS-Spurfolge, Entscheid 10). Sind beide
+     * schon so gespeichert, wird nichts geschrieben (F14). `geaendert` bleibt. true, wenn geschrieben wurde.
+     */
+    fun spurenSetzen(id: String, spuren: List<SpurZeile>, kapitel: List<KapitelZeile>): Boolean = synchronized(db) {
+        var geschrieben = false
+        transaktion {
+            if (spuren(id) == spuren && kapitel(id) == kapitel) return@transaktion
+            spurenUndKapitelSchreiben(id, spuren, kapitel)
+            geschrieben = true
+        }
+        geschrieben
+    }
+
     /** Führt den Ort unveränderter Bücher nach ([Ortsangabe]), alle in einer Transaktion; fehlende IDs werden übergangen. */
     fun ortNachfuehrenStapel(liste: List<Ortsangabe>) {
         if (liste.isEmpty()) return
@@ -261,6 +276,11 @@ class BibliothekDb(private val db: AnfrageDb) {
         inhaltSchreiben(z, fts)
         val id = z.buch.id
         dateienSchreiben(id, dateien)
+        spurenUndKapitelSchreiben(id, spuren, kapitel)
+    }
+
+    /** Ersetzt [spuren] bzw. [kapitel] von [id]; null lässt die gespeicherten Zeilen stehen. */
+    private fun spurenUndKapitelSchreiben(id: String, spuren: List<SpurZeile>?, kapitel: List<KapitelZeile>?) {
         if (spuren != null) {
             loeschen("spur", id)
             verbindung.prepareStatement("INSERT INTO spur (buch, idx, datei, start, dauer, mime) VALUES (?, ?, ?, ?, ?, ?)").use { ps ->
@@ -703,12 +723,15 @@ class BibliothekDb(private val db: AnfrageDb) {
      * Transaktion: `buch.nr` bleibt (Suche folgt über die rowid), Kindtabellen folgen per Kaskade, die Spalte
      * `buch_fts.buch` und `anfrage.buch_id` werden nachgeführt (E6). false (nichts geändert), wenn [neu] schon
      * vergeben ist, [alt] fehlt, seine ID schon übernommen ist oder es lokalen Fortschritt gibt.
+     * [auchGeprueft]: auch eine gegen ABS geprüfte eigene ID (`abs_id_offen = 2`) wird umgeschlüsselt; das nutzt die
+     * Übernahme, weil ABS dort die Quelle ist (F8).
      */
-    fun umschluesseln(alt: String, neu: String): Boolean = synchronized(db) {
+    fun umschluesseln(alt: String, neu: String, auchGeprueft: Boolean = false): Boolean = synchronized(db) {
         var ok = false
         transaktion {
             val frei = liste("SELECT 1 FROM buch WHERE id = ?", neu) { 1 }.isEmpty()
-            val nr = liste("SELECT nr FROM buch WHERE id = ? AND abs_id_offen = 1", alt) { it.getLong(1) }.singleOrNull()
+            val offen = if (auchGeprueft) "abs_id_offen IN (1, 2)" else "abs_id_offen = 1"
+            val nr = liste("SELECT nr FROM buch WHERE id = ? AND $offen", alt) { it.getLong(1) }.singleOrNull()
             val fortschritt = liste("SELECT 1 FROM fortschritt_lokal WHERE buch = ? LIMIT 1", alt) { 1 }.isNotEmpty()
             if (!frei || nr == null || fortschritt) return@transaktion
             verbindung.prepareStatement("UPDATE buch SET id = ?, abs_id_offen = 0 WHERE nr = ?").use { ps ->
@@ -817,4 +840,37 @@ class BibliothekDb(private val db: AnfrageDb) {
     private fun PreparedStatement.langOderNull(i: Int, wert: Long?) {
         if (wert == null) setNull(i, Types.INTEGER) else setLong(i, wert)
     }
+}
+
+private val umschluesselnLog = LoggerFactory.getLogger("app.liber.server.bibliothek.Umschluesseln")
+
+/**
+ * Schlüsselt [alt] samt Cover-Ordner auf [neu] um, in der Reihenfolge des Scanners (I1, F13): zuerst zieht der
+ * Cover-Ordner um, dann die Zeile ([BibliothekDb.umschluesseln]); scheitert die Zeile, zieht der Ordner zurück.
+ * [wo] steht nur im Log (relpfad, nie absolut). true = umgeschlüsselt; sonst ist nichts geändert.
+ */
+internal fun umschluesselnMitCover(
+    db: BibliothekDb,
+    cover: CoverAblage,
+    alt: String,
+    neu: String,
+    wo: String,
+    auchGeprueft: Boolean = false,
+): Boolean {
+    try {
+        cover.umbenennen(alt, neu)
+    } catch (e: Exception) {
+        umschluesselnLog.warn("Cover von {} nicht umgezogen ({}): ID bleibt", wo, e.toString())
+        return false
+    }
+    val ok = try {
+        db.umschluesseln(alt, neu, auchGeprueft)
+    } catch (e: Exception) {
+        umschluesselnLog.error("Umschlüsseln von {} gescheitert", wo, e)
+        false
+    }
+    if (!ok) {
+        runCatching { cover.umbenennen(neu, alt) }.onFailure { umschluesselnLog.error("Cover von {} nicht zurückgezogen", wo, it) }
+    }
+    return ok
 }

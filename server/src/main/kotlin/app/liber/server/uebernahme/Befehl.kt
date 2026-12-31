@@ -64,9 +64,12 @@ fun uebernahmeBefehl(
                 Ausgang.OK
             }
             listOf("--neu-lesen") -> neuLesen(einst, aus)
-            listOf("--probe"), listOf("--probe", "--json"), listOf("--echt"), listOf("--zurueck"),
-            listOf("--aufraeumen"),
-            -> {
+            listOf("--probe"), listOf("--probe", "--json"), listOf("--json", "--probe") -> {
+                val bericht = probe(ort, einst, uhr)
+                aus.println(if ("--json" in args) bericht.alsJson() else bericht.alsText())
+                if (bericht.blockiert) Ausgang.ABWEICHUNG else Ausgang.OK
+            }
+            listOf("--echt"), listOf("--zurueck"), listOf("--aufraeumen") -> {
                 // Die Zweige kommen mit den folgenden Teilen der Etappe dazu.
                 fehler.println("${args.first()} ist in dieser Fassung noch nicht umgesetzt")
                 Ausgang.AUFRUF
