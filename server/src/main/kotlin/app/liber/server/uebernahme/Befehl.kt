@@ -80,10 +80,19 @@ fun uebernahmeBefehl(
                     Ausgang.OK
                 }
             }
-            listOf("--zurueck"), listOf("--aufraeumen") -> {
-                // Die Zweige kommen mit den folgenden Teilen der Etappe dazu.
-                fehler.println("${args.first()} ist in dieser Fassung noch nicht umgesetzt")
-                Ausgang.AUFRUF
+            listOf("--zurueck") -> {
+                aus.println(zurueck(ort, einst, uhr).alsText())
+                Ausgang.OK
+            }
+            listOf("--aufraeumen") -> {
+                // Auch das Aufräumen nur bei gestopptem Server: kein Werkzeug-Schritt läuft neben dem Dienst.
+                val sperre = Dienstsperre.nehmen(einst.stateDir) ?: throw UebernahmeFehler(SERVER_LAEUFT_TEXT, Ausgang.SERVER_LAEUFT)
+                val weg = sperre.use { aufraeumen(ort) }
+                // Nur Namen im Übernahme-Ordner, keine absoluten Pfade (Review Focus 5).
+                if (weg.isEmpty()) aus.println("Nichts zu löschen: keine ABS-Kopie mehr da")
+                for (p in weg) aus.println("Gelöscht: ${ort.ordner.fileName}/${ort.ordner.relativize(p)}")
+                aus.println(AUFRAEUMEN_BLEIBT)
+                Ausgang.OK
             }
             else -> {
                 if (args.isNotEmpty()) fehler.println("Unbekannter Aufruf: ${args.joinToString(" ")}")
@@ -148,8 +157,10 @@ private fun hilfe(aus: PrintStream, ort: UebernahmeOrt) {
         |  --probe [--json]  Probelauf auf einer Wegwerfkopie, schreibt nichts, gibt den Bericht aus
         |  --echt            Übernahme in liber.db (nur bei gestopptem Server)
         |  --zurueck         Konten und Fortschritt in liber.db auf den Stand vor der Übernahme
-        |                    (nur bei gestopptem Server; ABS bleibt unberührt)
-        |  --aufraeumen      ABS-Kopie und Cover-Kopie löschen
+        |                    (nur bei gestopptem Server; legt zuerst vor-zurueck-<zeit>.db an)
+        |                    $ZURUECK_NUR_LISTE
+        |  --aufraeumen      ABS-Kopie und Cover-Kopie löschen (nur bei gestopptem Server)
+        |                    $AUFRAEUMEN_BLEIBT
         |  --neu-lesen       alle Bücher einmal neu lesen (nur bei gestopptem Server)
         |  --hilfe           diese Hilfe
         |

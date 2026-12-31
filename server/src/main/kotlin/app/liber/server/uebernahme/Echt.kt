@@ -5,6 +5,7 @@ import app.liber.server.Einstellungen
 import app.liber.server.anfrage.AnfrageDb
 import app.liber.server.bibliothek.BibliothekDb
 import app.liber.server.bibliothek.CoverAblage
+import app.liber.server.konten.KontenDb
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.nio.file.Files
@@ -18,11 +19,18 @@ import java.time.format.DateTimeFormatter
 
 /**
  * Protokoll eines echten Laufs (`lauf-<stempel>.json` neben `vorher-<stempel>.db`): [zeit] in ms UTC, sha256 der
- * ABS-Kopie, aus der übernommen wurde, und die Umschlüsselungen (alte Liber-ID → ABS-ID), die `--zurueck` für den
- * Fortschritt braucht (F21). Enthält keine Hashes, Tokens oder Pfade.
+ * ABS-Kopie, aus der übernommen wurde, die Umschlüsselungen (alte Liber-ID → ABS-ID), die `--zurueck` für den
+ * Fortschritt braucht (F21), und die IDs der ABS-Konten, die nach dem Lauf in Liber stehen: `--zurueck` löscht
+ * sie ohne ihre Zeilen aus dem Hybrid (gleiche ABS-ID), Konten aus dem Rückfallfenster dagegen ganz (F22).
+ * Enthält keine Hashes, Tokens oder Pfade.
  */
 @Serializable
-data class Lauf(val zeit: Long, val kopieSha256: String, val umgeschluesselt: Map<String, String>)
+data class Lauf(
+    val zeit: Long,
+    val kopieSha256: String,
+    val umgeschluesselt: Map<String, String>,
+    val konten: List<String> = emptyList(),
+)
 
 /** Meldung, wenn der echte Lauf mittendrin scheitert und die Rückkehr gelungen ist (ohne Pfade, ohne Werte). */
 internal const val ABGEBROCHEN_TEXT =
@@ -40,9 +48,9 @@ internal const val RUECKKEHR_GESCHEITERT =
 internal const val VORHER_DA = "Vorher-Stand %s gibt es schon – in einer Sekunde nochmals starten"
 
 /** Zeitstempel in den Dateinamen: `yyyyMMdd'T'HHmmss'Z'` (UTC). */
-private val STEMPEL = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
+internal val STEMPEL: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
 
-private val LAUF_JSON = Json { prettyPrint = true }
+internal val LAUF_JSON = Json { prettyPrint = true }
 
 /**
  * Echter Lauf (`--echt`, Entscheid 13). Nimmt die [Dienstsperre] (sonst [Ausgang.SERVER_LAEUFT]) und hält sie bis
@@ -75,20 +83,22 @@ fun echt(ort: UebernahmeOrt, einst: Einstellungen, uhr: () -> Long, nachSchritt:
 
         var letzter = "vor dem ersten Schritt"
         try {
-            val bericht = AnfrageDb(liberDb).use { db ->
+            val (bericht, konten) = AnfrageDb(liberDb).use { db ->
                 val wurzeln = BibliothekDb(db).wurzeln()
                 val cover = CoverAblage(einst.stateDir, einst.cacheDir)
                 val abweichungen = anwenden(daten, db, wurzeln, cover, ort.coverKopie, uhr) { schritt ->
                     letzter = schritt
                     nachSchritt(schritt)
                 } + vergleichen(daten, db, wurzeln)
-                berichtBauen(daten, db, echt = true, erstellt = zeit, abweichungen = abweichungen)
+                val kdb = KontenDb(db)
+                berichtBauen(daten, db, echt = true, erstellt = zeit, abweichungen = abweichungen) to
+                    daten.benutzer.map { it.id }.filter { kdb.nachId(it) != null }
             }
             letzter = "protokoll"
             val umgeschluesselt = bericht.abweichungen
                 .filter { it.art == Art.UEBERNOMMEN && it.feld == "id" && it.liber != null && it.abs != null }
                 .associate { it.liber!! to it.abs!! }
-            vorher.laufSchreiben(Lauf(zeit, sha256(kopie), umgeschluesselt))
+            vorher.laufSchreiben(Lauf(zeit, sha256(kopie), umgeschluesselt, konten))
             return bericht
         } catch (e: Throwable) {
             // Jeder Fehler, auch ein Error (OOM, StackOverflow, NotImplementedError), führt zurück.

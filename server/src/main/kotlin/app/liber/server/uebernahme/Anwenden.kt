@@ -535,7 +535,7 @@ private fun absFormat(b: AbsKopieBuch): BuchFormat =
     if (b.spuren.isNotEmpty()) BuchFormat.HOERBUCH else BuchFormat.ausEndung(b.ebookFormat)
 
 /** «Wurzelname/relpfad» für Liber-Zeilen und Ersatznamen für ABS-Bücher; nie ein absoluter Pfad. */
-private class Orte(private val wurzeln: List<Wurzel>) {
+internal class Orte(private val wurzeln: List<Wurzel>) {
     private val nachId = wurzeln.associateBy { it.id }
 
     /** Eindeutige Anzeigenamen der Wurzeln (gleicher Ordnername: mit `~<id>`), wie im Schattenbericht. */
