@@ -5,7 +5,6 @@ import app.liber.server.abs.AbsFehler
 import app.liber.server.abs.AbsItem
 import app.liber.server.abs.AbsMedia
 import app.liber.server.abs.zuBuch
-import app.liber.server.backend.pfadSchluessel
 import app.liber.server.bibliothek.lesen.AudioLeser
 import app.liber.server.bibliothek.lesen.sprecherAusNarratorErklaert
 import app.liber.server.bibliothek.scan.Scanner

@@ -1,6 +1,7 @@
 package app.liber.server.backend
 
 import app.liber.server.abs.AbsClient
+import app.liber.server.bibliothek.pfadSchluessel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -8,7 +9,6 @@ import org.slf4j.LoggerFactory
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.text.Normalizer
 
 private val log = LoggerFactory.getLogger("app.liber.server.backend.AbsIdQuelle")
 
@@ -37,13 +37,6 @@ class AbsItemQuelle(private val abs: AbsClient, private val token: String) : Abs
 
 /** Erlaubte ABS-IDs: dieselben Zeichen wie Libers eigene IDs (Cover-Ordner, URLs), höchstens 64. */
 private val ID_ERLAUBT = Regex("[A-Za-z0-9_-]{1,64}")
-
-/**
- * Normalisierter Vergleichsschlüssel eines absoluten Pfads: `normalize()` (ohne `.`, `..`, doppelte und
- * abschliessende `/`) und Unicode NFC, damit dieselbe Datei auf beiden Seiten gleich heisst.
- */
-internal fun pfadSchluessel(pfad: Path): String =
-    Normalizer.normalize(pfad.toAbsolutePath().normalize().toString(), Normalizer.Form.NFC)
 
 /**
  * Die ABS-Items eines Laufs nach Pfadschlüssel. [idFuer] liefert eine ID nur, wenn genau ein ABS-Item
