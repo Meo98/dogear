@@ -20,10 +20,15 @@ server behind it.
 > takes over an existing `dogear.db` in `STATE_DIR` as `liber.db` on its first start and
 > still reads `DOGEAR_PORT` if `LIBER_PORT` is not set.
 
-> **Status: Stage 2 of replacing Audiobookshelf: own accounts, progress, management and
-> providers (built; version 0.10.0).** With `LIBER_KONTEN=eigen` Liber runs without a single
-> Audiobookshelf call; the live default stays the hybrid of stage 1 until the takeover in
-> stage 3. See [Own accounts (preview)](#own-accounts-preview), stage 2:
+> **Status: Stage 3 of replacing Audiobookshelf, without the shutdown: takeover of accounts,
+> metadata and reading progress, daily backup (built; version 0.11.0).** The tool
+> `liber-server uebernahme` takes them over from a copy of the Audiobookshelf database; the
+> switch follows [docs/umschalten-von-abs.md](docs/umschalten-von-abs.md) (German). See
+> [Taking over from Audiobookshelf](#taking-over-from-audiobookshelf), stage 3:
+> [plan](docs/superpowers/plans/2026-12-31-liber-etappe3-uebernahme.md).
+> Stage 2 brought own accounts, progress, management and providers: with
+> `LIBER_KONTEN=eigen` Liber runs without a single Audiobookshelf call; the live default stays
+> the hybrid of stage 1 until the switch. See [Own accounts (preview)](#own-accounts-preview), stage 2:
 > [spec](docs/superpowers/specs/2026-12-28-liber-ohne-abs-design.md),
 > [plan](docs/superpowers/plans/2026-12-29-liber-etappe2-konten.md).
 > Stage 1 made Liber scan the media folders itself and serve the library from its own
@@ -289,8 +294,9 @@ systemd.services.liber = {
 Stage 2: with `LIBER_BACKEND=nativ` and `LIBER_KONTEN=eigen` Liber keeps accounts, sign-in,
 reading progress and management itself, in `liber.db`, and makes no Audiobookshelf call at
 all (`ABS_ADMIN_TOKEN_FILE` is not read; the scanner gives books IDs of its own). Live this
-stays `nativ` with `LIBER_KONTEN=abs` until stage 3 takes over the accounts and progress
-from Audiobookshelf; do not switch a production server to `eigen` before that.
+stays `nativ` with `LIBER_KONTEN=abs` until the [takeover](#taking-over-from-audiobookshelf)
+has brought over the accounts and progress from Audiobookshelf; do not switch a production
+server to `eigen` before that.
 
 - **First admin:** on a new installation (or a test copy) put `name:passwort` into a file
   readable only by the service user and point `LIBER_ERSTER_ADMIN_DATEI` at it. Liber
@@ -356,6 +362,57 @@ systemd.services.liber = {
   };
 };
 ```
+
+## Taking over from Audiobookshelf
+
+Stage 3: the subcommand `liber-server uebernahme` takes over accounts (with their existing
+password hashes), metadata, covers and reading progress from a **copy** of the Audiobookshelf
+database into `liber.db`, keeping the book IDs of Audiobookshelf. After that,
+`LIBER_KONTEN=eigen` applies. The whole procedure with parallel phase, test instance, switch,
+fallback and checklist is in [docs/umschalten-von-abs.md](docs/umschalten-von-abs.md) (German).
+
+- **The copy** lives only at the fixed place `STATE_DIR/uebernahme/absdatabase.sqlite`, with the
+  covers next to it under `cover/<item-id>/`. The folder must be 0700 and owned by the service
+  user; a symlink, a folder under `/home` or inside a Syncthing folder is refused. The tool takes
+  no path argument. The copy contains password hashes and tokens: never put it into the repo,
+  never into Syncthing, delete it with `--aufraeumen` after the switch. The tool prints this as:
+  «Die Kopie enthält Passwort-Hashes und Tokens: nie ins Repo, nie in Syncthing, nach dem Umschalten mit --aufraeumen löschen.»
+- **Audiobookshelf is never written to.** The tool only reads the copy and makes no network
+  calls.
+- **Options:** `--probe [--json]` (dry run on a throwaway copy, writes nothing to `liber.db`,
+  the cover store or the copy), `--echt`, `--zurueck`, `--aufraeumen`, `--neu-lesen`,
+  `--hilfe`. All except `--probe` and `--hilfe` need the server stopped. Exit codes: 0 ok,
+  1 difference or error, 2 wrong call, 3 server running.
+- **Dry run and WAL:** the throwaway copy is made with `VACUUM INTO` over an ordinary
+  connection. If a crashed server left a `liber.db-wal` behind, the dry run writes it back into
+  `liber.db`: the bytes change, the content does not.
+- **`--zurueck`** resets accounts and progress in `liber.db` to the state before the last real
+  run. Progress from the time since then is only listed in the report, to be entered into
+  Audiobookshelf by hand. The list goes by the client's timestamp: progress collected offline
+  before the run and synced only afterwards is missing from it.
+- **`--aufraeumen`** deletes the Audiobookshelf copy and the cover copy. `vorher-*`,
+  `vor-zurueck-*` and `lauf-*` stay for `--zurueck`; they need the same protection as
+  `liber.db`.
+- **Backup:** `nix/sicherung.nix` (package `liber-sicherung`) saves `liber.db` with
+  `VACUUM INTO` plus an integrity check, the covers and the cover key into a new snapshot and
+  keeps the 14 newest: `liber-sicherung <state-dir> <ziel-dir> [behalten=14]`. An existing
+  target with group or other permissions aborts, a missing one is created 0700. `uebernahme/`
+  is never backed up.
+
+Call: `liber-server uebernahme <option>` as the service user with the same environment variables
+as the server. [docs/umschalten-von-abs.md](docs/umschalten-von-abs.md) assumes two wrappers in
+the NixOS config: `sudo liber-uebernahme <option>` runs the tool via `systemd-run` as the service
+user with the service environment and no network, and passes the exit code on;
+`sudo liber-uebernahme-kopie` puts the copy at the fixed place.
+
+## Upgrade to 0.11.0
+
+0.11.0 does not change the schema (stays at 12). New are the subcommand `uebernahme`, the
+package `liber-sicherung` and `nix/sicherung.nix`. Coming from 0.9.0, read
+[Upgrade to 0.10.0](#upgrade-to-0100) first. On NixOS keep this order: 0.11.0 on GitHub `main`,
+`nix flake update liber` in the config repo, then the changes to `liber.nix` (which read
+`nix/sicherung.nix` from the flake input), then `nixos-rebuild switch`. The other way
+round the evaluation fails, because the old input has no `nix/sicherung.nix`.
 
 ## Upgrade to 0.10.0
 

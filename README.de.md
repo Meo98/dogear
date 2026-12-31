@@ -20,10 +20,15 @@ und nur mit dem eigenen Server dahinter.
 > übernimmt beim ersten Start eine vorhandene `dogear.db` in `STATE_DIR` als `liber.db` und
 > liest weiterhin `DOGEAR_PORT`, wenn `LIBER_PORT` fehlt.
 
-> **Stand: Etappe 2 der Ablösung von Audiobookshelf: eigene Konten, Fortschritt, Verwaltung
-> und Anbieter (gebaut; Version 0.10.0).** Mit `LIBER_KONTEN=eigen` läuft Liber ohne einen
-> einzigen Audiobookshelf-Aufruf; live bleibt bis zur Übernahme in Etappe 3 der Hybrid aus
-> Etappe 1. Siehe [Eigene Konten (Vorschau)](#eigene-konten-vorschau), Etappe 2:
+> **Stand: Etappe 3 der Ablösung von Audiobookshelf, ohne Abschalten: Übernahme von Konten,
+> Metadaten und Lesestand, tägliche Sicherung (gebaut; Version 0.11.0).** Das Werkzeug
+> `liber-server uebernahme` übernimmt aus einer Kopie der ABS-Datenbank; das Umschalten läuft
+> nach [docs/umschalten-von-abs.md](docs/umschalten-von-abs.md). Siehe
+> [Übernahme aus Audiobookshelf](#übernahme-aus-audiobookshelf), Etappe 3:
+> [Plan](docs/superpowers/plans/2026-12-31-liber-etappe3-uebernahme.md).
+> Etappe 2 brachte eigene Konten, Fortschritt, Verwaltung und Anbieter: Mit
+> `LIBER_KONTEN=eigen` läuft Liber ohne einen einzigen Audiobookshelf-Aufruf; live bleibt bis
+> zum Umschalten der Hybrid aus Etappe 1. Siehe [Eigene Konten (Vorschau)](#eigene-konten-vorschau), Etappe 2:
 > [Spec](docs/superpowers/specs/2026-12-28-liber-ohne-abs-design.md),
 > [Plan](docs/superpowers/plans/2026-12-29-liber-etappe2-konten.md).
 > Mit Etappe 1 scannt Liber die Medienordner selbst und liefert die Bibliothek standardmässig
@@ -291,8 +296,9 @@ systemd.services.liber = {
 Etappe 2: Mit `LIBER_BACKEND=nativ` und `LIBER_KONTEN=eigen` führt Liber Konten, Anmeldung,
 Lesestand und Verwaltung selbst, in `liber.db`, und ruft Audiobookshelf gar nicht mehr auf
 (`ABS_ADMIN_TOKEN_FILE` wird nicht gelesen; der Scanner vergibt eigene IDs). Live bleibt es
-bei `nativ` mit `LIBER_KONTEN=abs`, bis Etappe 3 Konten und Lesestand aus Audiobookshelf
-übernimmt; einen Betriebsserver vorher nicht auf `eigen` umstellen.
+bei `nativ` mit `LIBER_KONTEN=abs`, bis die [Übernahme](#übernahme-aus-audiobookshelf) Konten
+und Lesestand aus Audiobookshelf geholt hat; einen Betriebsserver vorher nicht auf `eigen`
+umstellen.
 
 - **Erster Admin:** Bei einer Neuinstallation (oder einer Testkopie) `name:passwort` in eine
   Datei schreiben, die nur der Dienstbenutzer lesen kann, und `LIBER_ERSTER_ADMIN_DATEI`
@@ -358,6 +364,53 @@ systemd.services.liber = {
   };
 };
 ```
+
+## Übernahme aus Audiobookshelf
+
+Etappe 3: Der Unterbefehl `liber-server uebernahme` übernimmt Konten (mit den bestehenden
+Passwort-Hashes), Metadaten, Cover und Lesestand aus einer **Kopie** der Audiobookshelf-Datenbank
+in `liber.db`, mit denselben Buch-IDs wie in Audiobookshelf. Danach gilt `LIBER_KONTEN=eigen`.
+Der ganze Ablauf mit Parallelphase, Prüfinstanz, Umschalten, Rückfall und Prüfliste steht in
+[docs/umschalten-von-abs.md](docs/umschalten-von-abs.md).
+
+- **Die Kopie** liegt nur am festen Ort `STATE_DIR/uebernahme/absdatabase.sqlite`, daneben die
+  Cover unter `cover/<item-id>/`. Der Ordner muss 0700 sein und dem Dienstbenutzer gehören; ein
+  Symlink, ein Ordner unter `/home` oder in einem Syncthing-Ordner wird abgelehnt. Das Werkzeug
+  nimmt keinen Pfad als Argument. Die Kopie enthält Passwort-Hashes und Tokens: nie ins Repo, nie in Syncthing, nach dem Umschalten mit --aufraeumen löschen.
+- **ABS wird nie beschrieben.** Das Werkzeug liest nur die Kopie und macht keine Netzaufrufe.
+- **Optionen:** `--probe [--json]` (Probelauf auf einer Wegwerfkopie, schreibt nichts in
+  `liber.db`, die Cover-Ablage oder die Kopie), `--echt`, `--zurueck`, `--aufraeumen`,
+  `--neu-lesen`, `--hilfe`. Alle ausser `--probe` und `--hilfe` brauchen einen gestoppten Server.
+  Exit-Codes: 0 ok, 1 Abweichung oder Fehler, 2 falscher Aufruf, 3 Server läuft.
+- **Probelauf und WAL:** Die Wegwerfkopie entsteht mit `VACUUM INTO` über eine gewöhnliche
+  Verbindung. Hat ein abgestürzter Server ein `liber.db-wal` hinterlassen, schreibt der
+  Probelauf es in `liber.db` zurück: Die Bytes ändern sich, der Inhalt nicht.
+- **`--zurueck`** stellt Konten und Fortschritt in `liber.db` auf den Stand vor dem letzten
+  echten Lauf. Stände aus der Zeit danach stehen nur als Liste im Bericht und sind von Hand in
+  Audiobookshelf nachzutragen. Die Liste richtet sich nach dem Zeitstempel des Clients: Ein Stand,
+  der vor dem Lauf offline gesammelt und erst danach synchronisiert wurde, fehlt darin.
+- **`--aufraeumen`** löscht die ABS-Kopie und die Cover-Kopie. `vorher-*`, `vor-zurueck-*` und
+  `lauf-*` bleiben für `--zurueck` liegen; sie sind gleich schutzwürdig wie `liber.db`.
+- **Sicherung:** `nix/sicherung.nix` (Paket `liber-sicherung`) sichert `liber.db` per
+  `VACUUM INTO` samt Integritätsprüfung, die Cover und den Cover-Schlüssel in einen neuen Stand
+  und behält die 14 jüngsten: `liber-sicherung <state-dir> <ziel-dir> [behalten=14]`. Ein
+  vorhandenes Ziel mit Gruppen- oder Fremdrechten bricht ab, ein fehlendes wird 0700 angelegt.
+  Nie gesichert wird `uebernahme/`.
+
+Aufruf: `liber-server uebernahme <option>` als Dienstbenutzer mit denselben Umgebungsvariablen
+wie der Server. [docs/umschalten-von-abs.md](docs/umschalten-von-abs.md) geht von zwei Hüllen in
+der NixOS-Config aus: `sudo liber-uebernahme <option>` startet das Werkzeug per `systemd-run` als
+Dienstbenutzer mit der Umgebung des Dienstes und ohne Netz und gibt den Exit-Code weiter;
+`sudo liber-uebernahme-kopie` legt die Kopie an den festen Ort.
+
+## Upgrade auf 0.11.0
+
+0.11.0 ändert das Schema nicht (bleibt 12). Neu sind der Unterbefehl `uebernahme`, das Paket
+`liber-sicherung` und `nix/sicherung.nix`. Wer von 0.9.0 kommt, liest zuerst
+[Upgrade auf 0.10.0](#upgrade-auf-0100). Unter NixOS diese Reihenfolge: 0.11.0 auf GitHub `main`,
+im Config-Repo `nix flake update liber`, dann die Änderungen an `liber.nix` (die
+`nix/sicherung.nix` aus dem Flake-Input lesen), dann `nixos-rebuild switch`. In
+umgekehrter Reihenfolge bricht die Auswertung ab, weil der alte Input `nix/sicherung.nix` nicht hat.
 
 ## Upgrade auf 0.10.0
 
