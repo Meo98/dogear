@@ -69,7 +69,18 @@ fun uebernahmeBefehl(
                 aus.println(if ("--json" in args) bericht.alsJson() else bericht.alsText())
                 if (bericht.blockiert) Ausgang.ABWEICHUNG else Ausgang.OK
             }
-            listOf("--echt"), listOf("--zurueck"), listOf("--aufraeumen") -> {
+            listOf("--echt") -> {
+                val bericht = echt(ort, einst, uhr)
+                aus.println(bericht.alsText())
+                if (bericht.blockiert) {
+                    // Blockiert im Probelauf: nichts geschrieben, kein Vorher-Stand.
+                    fehler.println(BLOCKIERT_TEXT)
+                    Ausgang.ABWEICHUNG
+                } else {
+                    Ausgang.OK
+                }
+            }
+            listOf("--zurueck"), listOf("--aufraeumen") -> {
                 // Die Zweige kommen mit den folgenden Teilen der Etappe dazu.
                 fehler.println("${args.first()} ist in dieser Fassung noch nicht umgesetzt")
                 Ausgang.AUFRUF
