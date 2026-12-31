@@ -16,8 +16,10 @@ Grundregeln:
   (für `--zurueck`). Sie sind gleich schutzwürdig wie `liber.db` und gehen erst beim Abschalten
   von ABS weg.
 - `--echt`, `--zurueck`, `--neu-lesen` und `--aufraeumen` laufen nur bei gestopptem Server, sonst
-  Exit 3 («Liber-Server läuft – zuerst «systemctl stop liber»»). `--probe` und `--hilfe` laufen
-  auch daneben.
+  Exit 3 («Liber-Server läuft – zuerst «systemctl stop liber»»). `--probe`, `--sperre-pruefen`
+  (prüft nur die Sperre, ändert nichts) und `--hilfe` laufen auch daneben.
+- Bricht ein `--echt` hart ab (kill, Speicher, Strom), bleibt sein `lauf-*.json` als unfertig
+  liegen; `--echt` verweigert dann, bis `--zurueck` den Lauf zurückgenommen hat.
 - Exit-Codes: 0 ok, 1 Abweichung/Fehler, 2 falscher Aufruf, 3 Server läuft.
 - `fr` steht für das Aktivieren der Config (Commit, Push, `nixos-rebuild switch`).
 
@@ -37,15 +39,18 @@ Gilt für jedes Ausrollen einer neuen Version.
    Flake-Input `liber` braucht:
    1. 0.11.0 liegt auf GitHub `main`.
    2. Im Config-Repo `nix flake update liber`; in `flake.lock` prüfen, dass der neue Rev 0.11.0 ist.
-   3. Den `liber.nix`-Patch aus dem Plan zu Etappe 3 (Task 8) anwenden. Er steht auf
+   3. Die eigene NixOS-Konfiguration lokal anpassen (`liber.nix`), wie im Plan zu Etappe 3,
+      Task 8, beschrieben; diese Änderung liegt nicht in diesem Repo. Sie steht auf
       `eigen = false`, das ist der Hybrid wie bisher.
    4. Beide Hosts bauen: `nh os build --hostname <host>` je Host.
    5. `fr`.
 4. - [ ] Rauchtest der Werkzeuge (prüft, dass `systemd-run --wait` den Exit-Code weitergibt):
    ```sh
    sudo liber-uebernahme --hilfe; echo $?    # Hilfetext, 0
-   sudo liber-uebernahme --echt; echo $?     # Server läuft: Meldung oben, 3, nichts geändert
+   sudo liber-uebernahme --sperre-pruefen; echo $?   # Server läuft: Meldung oben, 3
    ```
+   `--sperre-pruefen` prüft nur die Sperre und ändert nie etwas. Für diesen Rauchtest nie
+   `--echt` nehmen: Ist Liber gestoppt, startet `--echt` eine echte Übernahme.
 5. - [ ] Ein Lauf von `liber-sicherung` geht durch:
    ```sh
    systemctl list-timers liber-sicherung     # nächster Lauf 04:15
@@ -178,12 +183,13 @@ Der Rückfall ist der Hybrid (`eigen = false`), also der Stand vor dem Umschalte
 1. - [ ] `sudo systemctl stop liber`
 2. - [ ] `sudo liber-uebernahme --zurueck > /pfad/ausserhalb/zurueck.txt`, die Liste der Stände
    aufheben. `--zurueck` legt zuerst `vor-zurueck-<zeit>.db` an und stellt Konten und Fortschritt
-   in `liber.db` auf den Stand vor dem Lauf zurück.
+   in `liber.db` auf den Stand vor dem ersten noch nicht zurückgenommenen Lauf zurück.
 3. - [ ] In `liber.nix` `eigen = false`, `fr`.
 4. - [ ] ABS läuft (`systemctl is-active audiobookshelf`, sonst `sudo systemctl start audiobookshelf`),
    Liber läuft.
 5. - [ ] In App und Web neu anmelden.
-6. - [ ] Die Stände aus der Liste von Hand in ABS nachtragen.
+6. - [ ] Die Stände aus der Liste von Hand in ABS nachtragen. Stände zu Büchern, die ABS nicht
+   kennt, landen im Hybrid in `fortschritt_lokal`: über App oder Web nachtragen, nicht in ABS.
 
 Grenzen der Liste: `--zurueck` schreibt nie nach ABS, es listet nur. Die Liste enthält die Stände,
 deren `aktualisiert` nach dem Lauf liegt. Dieser Zeitstempel kommt vom Client: Ein Stand, der vor

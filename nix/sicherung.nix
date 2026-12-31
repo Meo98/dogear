@@ -70,11 +70,12 @@ writeShellApplication {
 
     mkdir -m 0700 -- "$teil"
 
-    # VACUUM INTO über eine Lese-Verbindung; ' im Pfad für SQL verdoppeln.
+    # VACUUM INTO über eine Lese-Verbindung; ' im Pfad für SQL verdoppeln. `.timeout` wartet bis 5 s auf eine
+    # Sperre des laufenden Servers (Checkpoint), statt sofort mit SQLITE_BUSY abzubrechen.
     dbziel=$teil/liber.db
     q="'"
     sqlziel=''${dbziel//$q/$q$q}
-    sqlite3 -readonly -bail "$state/liber.db" "VACUUM INTO '$sqlziel'" \
+    sqlite3 -readonly -bail -cmd '.timeout 5000' "$state/liber.db" "VACUUM INTO '$sqlziel'" \
       || abbruch "VACUUM INTO fehlgeschlagen"
     pruefung=$(sqlite3 -readonly "$dbziel" "PRAGMA integrity_check") \
       || abbruch "integrity_check nicht lesbar"

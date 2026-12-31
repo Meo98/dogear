@@ -380,15 +380,21 @@ Der ganze Ablauf mit Parallelphase, Prüfinstanz, Umschalten, Rückfall und Prü
 - **ABS wird nie beschrieben.** Das Werkzeug liest nur die Kopie und macht keine Netzaufrufe.
 - **Optionen:** `--probe [--json]` (Probelauf auf einer Wegwerfkopie, schreibt nichts in
   `liber.db`, die Cover-Ablage oder die Kopie), `--echt`, `--zurueck`, `--aufraeumen`,
-  `--neu-lesen`, `--hilfe`. Alle ausser `--probe` und `--hilfe` brauchen einen gestoppten Server.
+  `--neu-lesen`, `--sperre-pruefen` (prüft nur, ob der Server läuft, ändert nichts), `--hilfe`.
+  Alle ausser `--probe`, `--sperre-pruefen` und `--hilfe` brauchen einen gestoppten Server.
   Exit-Codes: 0 ok, 1 Abweichung oder Fehler, 2 falscher Aufruf, 3 Server läuft.
 - **Probelauf und WAL:** Die Wegwerfkopie entsteht mit `VACUUM INTO` über eine gewöhnliche
   Verbindung. Hat ein abgestürzter Server ein `liber.db-wal` hinterlassen, schreibt der
   Probelauf es in `liber.db` zurück: Die Bytes ändern sich, der Inhalt nicht.
-- **`--zurueck`** stellt Konten und Fortschritt in `liber.db` auf den Stand vor dem letzten
-  echten Lauf. Stände aus der Zeit danach stehen nur als Liste im Bericht und sind von Hand in
+- **`--zurueck`** stellt Konten und Fortschritt in `liber.db` auf den Stand vor dem ersten
+  noch nicht zurückgenommenen Lauf. Stände aus der Zeit danach stehen nur als Liste im Bericht und sind von Hand in
   Audiobookshelf nachzutragen. Die Liste richtet sich nach dem Zeitstempel des Clients: Ein Stand,
-  der vor dem Lauf offline gesammelt und erst danach synchronisiert wurde, fehlt darin.
+  der vor dem Lauf offline gesammelt und erst danach synchronisiert wurde, fehlt darin. Stände zu
+  Büchern, die ABS nicht kennt, landen im Hybrid in `fortschritt_lokal`: über App oder Web
+  nachtragen, nicht in ABS.
+- **Abgebrochener echter Lauf:** Das Protokoll `lauf-*.json` entsteht vor dem ersten Schritt und
+  wird am Ende als fertig markiert. Stirbt der Prozess dazwischen (kill, Speicher, Strom),
+  verweigert `--echt`, bis `--zurueck` diesen Lauf zurückgenommen hat.
 - **`--aufraeumen`** löscht die ABS-Kopie und die Cover-Kopie. `vorher-*`, `vor-zurueck-*` und
   `lauf-*` bleiben für `--zurueck` liegen; sie sind gleich schutzwürdig wie `liber.db`.
 - **Sicherung:** `nix/sicherung.nix` (Paket `liber-sicherung`) sichert `liber.db` per

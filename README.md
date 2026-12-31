@@ -381,15 +381,21 @@ fallback and checklist is in [docs/umschalten-von-abs.md](docs/umschalten-von-ab
   calls.
 - **Options:** `--probe [--json]` (dry run on a throwaway copy, writes nothing to `liber.db`,
   the cover store or the copy), `--echt`, `--zurueck`, `--aufraeumen`, `--neu-lesen`,
-  `--hilfe`. All except `--probe` and `--hilfe` need the server stopped. Exit codes: 0 ok,
+  `--sperre-pruefen` (only checks whether the server is running, changes nothing), `--hilfe`.
+  All except `--probe`, `--sperre-pruefen` and `--hilfe` need the server stopped. Exit codes: 0 ok,
   1 difference or error, 2 wrong call, 3 server running.
 - **Dry run and WAL:** the throwaway copy is made with `VACUUM INTO` over an ordinary
   connection. If a crashed server left a `liber.db-wal` behind, the dry run writes it back into
   `liber.db`: the bytes change, the content does not.
-- **`--zurueck`** resets accounts and progress in `liber.db` to the state before the last real
-  run. Progress from the time since then is only listed in the report, to be entered into
+- **`--zurueck`** resets accounts and progress in `liber.db` to the state before the first real
+  run that has not been taken back yet. Progress from the time since then is only listed in the report, to be entered into
   Audiobookshelf by hand. The list goes by the client's timestamp: progress collected offline
-  before the run and synced only afterwards is missing from it.
+  before the run and synced only afterwards is missing from it. Progress for books Audiobookshelf
+  does not know ends up in the hybrid's `fortschritt_lokal`: enter it through the app or the web,
+  not in Audiobookshelf.
+- **Aborted real run:** the run log `lauf-*.json` is written before the first step and marked
+  finished at the end. If the process dies in between (kill, out of memory, power loss), `--echt`
+  refuses until `--zurueck` has taken that run back.
 - **`--aufraeumen`** deletes the Audiobookshelf copy and the cover copy. `vorher-*`,
   `vor-zurueck-*` and `lauf-*` stay for `--zurueck`; they need the same protection as
   `liber.db`.
