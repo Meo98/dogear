@@ -287,8 +287,9 @@ class BremseRoutenTest {
             assertEquals("198.51.100.7", ip("198.51.100.7"))
             assertEquals("198.51.100.7", ip("203.0.113.1, 198.51.100.7"))
             assertEquals("198.51.100.7", ip("203.0.113.1", "198.51.100.7"))
-            // Der XFF-Wert ist nur ein Zählschlüssel: höchstens 64 Zeichen.
-            assertEquals("a".repeat(64), ip("a".repeat(500)))
+            // Der XFF-Wert ist nur ein Zählschlüssel: höchstens 64 Zeichen. Kein IP-Literal (Entscheid 19): Gegenstelle.
+            assertEquals("127.0.0.1", ip("a".repeat(500)))
+            assertEquals(("fe80::1%" + "z".repeat(100)).take(64), ip("fe80::1%" + "z".repeat(100)))
         } finally {
             server.stop(0, 0)
         }
