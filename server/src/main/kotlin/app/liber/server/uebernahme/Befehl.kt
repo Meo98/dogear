@@ -1,7 +1,18 @@
 package app.liber.server.uebernahme
 
+import app.liber.server.Dienstsperre
 import app.liber.server.Einstellungen
+import app.liber.server.anfrage.AnfrageDb
+import app.liber.server.backend.AbsIdQuelle
+import app.liber.server.bibliothek.BibliothekDb
+import app.liber.server.bibliothek.NativeDienst
+import app.liber.server.bibliothek.scan.ScanBericht
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
+import java.nio.file.Files
 
 /** Exit-Codes des Unterbefehls `uebernahme`. */
 object Ausgang {
@@ -52,8 +63,9 @@ fun uebernahmeBefehl(
                 hilfe(aus, ort)
                 Ausgang.OK
             }
+            listOf("--neu-lesen") -> neuLesen(einst, aus)
             listOf("--probe"), listOf("--probe", "--json"), listOf("--echt"), listOf("--zurueck"),
-            listOf("--aufraeumen"), listOf("--neu-lesen"),
+            listOf("--aufraeumen"),
             -> {
                 // Die Zweige kommen mit den folgenden Teilen der Etappe dazu.
                 fehler.println("${args.first()} ist in dieser Fassung noch nicht umgesetzt")
@@ -70,6 +82,43 @@ fun uebernahmeBefehl(
         e.ausgang
     }
 }
+
+/**
+ * `--neu-lesen` (Task 2): liest jedes Buch in `liber.db` einmal neu, damit die Namensaufteilung aus Etappe 2 vor dem
+ * Vergleich überall gilt. Nimmt die [Dienstsperre] (sonst [Ausgang.SERVER_LAEUFT]), startet weder Watcher noch Zeitplan
+ * und legt keine neuen Bücher an: Die [AbsIdQuelle] wirft, neue Kandidaten warten (`wartet_auf_abs`, F18) und der
+ * Server nimmt sie später auf. Gibt den Bericht ohne Pfade aus; [Ausgang.ABWEICHUNG], wenn Bücher ungültig sind.
+ */
+private fun neuLesen(einst: Einstellungen, aus: PrintStream): Int {
+    val sperre = Dienstsperre.nehmen(einst.stateDir) ?: throw UebernahmeFehler(SERVER_LAEUFT_TEXT, Ausgang.SERVER_LAEUFT)
+    return sperre.use {
+        val dbPfad = einst.stateDir.resolve("liber.db")
+        // Nie eine leere liber.db anlegen: ohne Datenbank gibt es nichts neu zu lesen.
+        if (!Files.isRegularFile(dbPfad)) throw UebernahmeFehler("Keine liber.db unter ${einst.stateDir} – nichts neu zu lesen")
+        AnfrageDb(dbPfad).use { anfragen ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val dienst = NativeDienst(
+                BibliothekDb(anfragen), einst, scope,
+                istAdmin = { false },
+                absIds = AbsIdQuelle { throw IllegalStateException("Übernahme-Werkzeug legt keine neuen Bücher an") },
+            )
+            try {
+                val bericht = runBlocking { dienst.scanner.allesNeuLesen() }
+                aus.println(berichtText(bericht))
+                if (bericht.ungueltig > 0) Ausgang.ABWEICHUNG else Ausgang.OK
+            } finally {
+                // Bricht auch geplante Nach-Teilscans im scope ab, bevor die Datenbank zugeht (F18).
+                dienst.stoppen()
+            }
+        }
+    }
+}
+
+/** Ein Bericht ohne Pfade (Review Focus 5): ausgelassene Wurzeln nur als Zahl. */
+private fun berichtText(b: ScanBericht): String =
+    "Neu gelesen: geändert ${b.geaendert}, verschoben ${b.verschoben}, unverändert ${b.unveraendert}, " +
+        "ungültig ${b.ungueltig}, fehlt ${b.fehlt}, neu ${b.neu}, zurückgestellt ${b.zurueckgestellt}, " +
+        "Wurzeln ausgelassen ${b.uebersprungen.size}"
 
 private fun hilfe(aus: PrintStream, ort: UebernahmeOrt) {
     aus.println(

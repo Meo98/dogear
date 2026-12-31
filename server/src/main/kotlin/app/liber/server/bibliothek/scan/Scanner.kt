@@ -206,8 +206,16 @@ class Scanner(
     /** Läuft alle Wurzeln ab. */
     suspend fun vollscan(): ScanBericht = vollscanMit {}
 
-    /** [vollscan]; [beginnt] läuft, sobald der Lauf die Sperre hat. */
-    private suspend fun vollscanMit(beginnt: () -> Unit): ScanBericht = exklusiv {
+    /**
+     * Ein [vollscan], der jedes vorhandene Buch als geändert behandelt (Etappe 3, `--neu-lesen`): Alle werden neu
+     * extrahiert, auch ohne Dateiänderung, damit neue Leseregeln (z. B. die Namensaufteilung) überall gelten. Es gilt
+     * alles wie beim Vollscan: dieselbe Sperre, Felder in `von_hand` bleiben, die Spurfolge bleibt nach Ruling 8,
+     * und neue Bücher bekommen ihre ID wie sonst (mit einer werfenden [AbsIdQuelle] also keine, sie warten).
+     */
+    suspend fun allesNeuLesen(): ScanBericht = vollscanMit(alleNeu = true) {}
+
+    /** [vollscan]; [beginnt] läuft, sobald der Lauf die Sperre hat. Mit [alleNeu] siehe [allesNeuLesen]. */
+    private suspend fun vollscanMit(alleNeu: Boolean = false, beginnt: () -> Unit): ScanBericht = exklusiv {
         beginnt()
         val jetzt = uhr()
         val zeilen = db.zeilen()
@@ -231,7 +239,7 @@ class Scanner(
                 else -> gelistet += Gelistet(w, lauf.kandidaten, lauf.vollstaendig) { true }
             }
         }
-        laufen(jetzt, zeilen, gelistet, unsicher, nachtraeglich = true).copy(uebersprungen = uebersprungen)
+        laufen(jetzt, zeilen, gelistet, unsicher, nachtraeglich = true, alleNeu = alleNeu).copy(uebersprungen = uebersprungen)
     }
 
     /**
@@ -307,6 +315,7 @@ class Scanner(
      * markieren. Zeilen von Wurzeln in [unsicher] (offline, leer) oder von unvollständig gelisteten
      * Wurzeln gelten als vorhanden, damit kein Kandidat ihre IDs über ino oder Fingerprint nimmt (E15).
      * Mit [nachtraeglich] (Vollscan) werden danach Bücher mit eigener ID auf ihre ABS-ID umgeschlüsselt (I1).
+     * Mit [alleNeu] wird jedes wiedererkannte Buch neu extrahiert, auch mit unveränderten Dateien ([allesNeuLesen]).
      */
     private suspend fun laufen(
         jetzt: Long,
@@ -314,6 +323,7 @@ class Scanner(
         gelistet: List<Gelistet>,
         unsicher: Set<Long>,
         nachtraeglich: Boolean,
+        alleNeu: Boolean = false,
     ): ScanBericht {
         val nachWurzel = wurzeln.associateBy { it.id }
         val gelistetNach = gelistet.associateBy { it.wurzel.id }
@@ -401,7 +411,7 @@ class Scanner(
         val nachlaufZiele = HashSet<Pair<Long, String>>()
         for (stapel in arbeiten.chunked(STAPEL)) {
             val ergebnisse = coroutineScope {
-                stapel.map { a -> async(arbeiter) { bearbeiten(a, jetzt, fingerprints, neueIds) } }.awaitAll()
+                stapel.map { a -> async(arbeiter) { bearbeiten(a, jetzt, fingerprints, neueIds, alleNeu) } }.awaitAll()
             }.filterNotNull()
             if (ergebnisse.any { it.speicherung != null }) vorSchreiben?.invoke()
             stapelweise(ergebnisse.mapNotNull { it.speicherung }, { it.zeile.buch.relPfad }, db::speichernStapel)
@@ -647,8 +657,11 @@ class Scanner(
         }
     }
 
-    /** Bearbeitet einen Kandidaten; null, wenn er in diesem Lauf liegen bleibt (ausgelastet, Fehler). */
-    private suspend fun bearbeiten(a: Arbeit, jetzt: Long, fingerprints: Map<Kandidat, String>, neueIds: NeueIds): Ergebnis? {
+    /**
+     * Bearbeitet einen Kandidaten; null, wenn er in diesem Lauf liegen bleibt (ausgelastet, Fehler).
+     * Mit [alleNeu] gilt ein bekanntes Buch nie als unverändert und wird neu extrahiert.
+     */
+    private suspend fun bearbeiten(a: Arbeit, jetzt: Long, fingerprints: Map<Kandidat, String>, neueIds: NeueIds, alleNeu: Boolean): Ergebnis? {
         val k = a.k
         val alt = a.alt
         val altDateien = alt?.let { db.dateien(it.buch.id) }.orEmpty()
@@ -657,7 +670,7 @@ class Scanner(
         // ungültig, auch ohne Dateiänderung, sobald sein Abstand um ist (höchstens ERNEUT_MAX Versuche).
         val unveraendert = alt != null && alt.istDatei == k.istDatei && gleicheDateien(altDateien, k)
         val erneutFaellig = alt != null && alt.erneutLesen && (alt.erneutAb ?: 0) <= jetzt
-        val dateienGleich = unveraendert && !erneutFaellig
+        val dateienGleich = unveraendert && !erneutFaellig && !alleNeu
         // Bisherige Versuche zählen nur ohne Dateiänderung; eine geänderte Datei beginnt von vorn.
         val bisherVersuche = if (alt != null && unveraendert) alt.erneutVersuche else 0
         val fingerprint = if (dateienGleich && alt?.fingerprint != null && alt.fingerprint.substringBefore(':') == summe.toString()) {
